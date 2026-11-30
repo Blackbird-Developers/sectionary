@@ -1,7 +1,7 @@
 // npm test (web): what a hide may do and what a review must say (lib/review-rules.ts), with no database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanReview, hiddenReason, hideChecks, ISSUES, type HideFacts } from "../lib/review-rules.ts";
+import { cleanReview, hiddenReason, hideChecks, ISSUES, placeAfterRecapture, sameBlock, sameContent, type HideFacts, type Placed } from "../lib/review-rules.ts";
 import { BLOCK_TYPES, STYLE_TAGS } from "./mcp/taxonomy.ts";
 
 const LISTS = { types: BLOCK_TYPES as readonly string[], tags: STYLE_TAGS as readonly string[] };
@@ -76,4 +76,45 @@ test("a type correction picks from the tagger's own lists, and nothing else", ()
   assert.ok("error" in cleanReview({ action: "retag", type: "hero", tags: "dark" }, LISTS), "tags not a list");
   assert.ok("error" in cleanReview({ action: "retag", type: "hero", scope: "section" }, LISTS), "one block at a time");
   assert.ok("error" in cleanReview({ action: "retag", type: "hero" }), "without the lists there is nothing to check against, so nothing is accepted");
+});
+
+// A page captured again (brief section 6): a hide or a hand-set type follows its block, or a person is asked.
+const TEXT = "Free shipping on every order over fifty pounds, returns within thirty days";
+const at = (id: string, top: number, height: number, more: Partial<Placed> = {}): Placed => ({ id, viewport: "desktop", top, height, typeHint: "banner", text: TEXT, ...more });
+
+test("after a recapture a block is itself when it is about where and what it was", () => {
+  const was = at("old", 2000, 400);
+  assert.ok(sameBlock(was, at("new", 2000, 400)), "nothing moved");
+  assert.ok(sameBlock(was, at("new", 2380, 440)), "a banner was added above and it grew a little");
+  assert.ok(sameBlock(at("old", 2000, 400, { typeHint: "banner-part" }), at("new", 2000, 400)), "a slice of a section is that section");
+  assert.ok(!sameBlock(was, at("new", 2000, 400, { viewport: "mobile" })), "the other viewport");
+  assert.ok(!sameBlock(was, at("new", 2000, 400, { typeHint: "footer" })), "another section");
+  assert.ok(!sameBlock(was, at("new", 2000, 700)), "nearly twice as tall");
+  assert.ok(!sameBlock(was, at("new", 3200, 400)), "far down the page from where it was");
+  assert.ok(!sameBlock(was, at("new", 2000, 400, { text: "Meet the team behind the brand and read how we started in a garage" })), "other words in the same place");
+  assert.ok(sameBlock(at("old", 9000, 300), at("new", 10200, 300)), "deep in a long page, more room to move");
+  assert.ok(sameBlock(at("old", 100, 30, { text: "" }), at("new", 100, 50, { text: "" })), "a short strip may change by 24px");
+});
+
+test("a blank block that now has content is not the block that was hidden", () => {
+  assert.ok(sameContent("", " "), "both empty");
+  assert.ok(sameContent("Sale", "New in"), "a label is not enough text to tell two blocks apart");
+  assert.ok(!sameContent("", TEXT), "empty then, loaded now");
+  assert.ok(sameContent(TEXT, TEXT.toUpperCase() + " today"), "the same words");
+  assert.ok(!sameBlock(at("old", 800, 600, { text: "" }), at("new", 800, 600)), "the capture worked this time: a person decides");
+});
+
+test("each old block gets at most one new one, the nearest first, and the rest a block to look at", () => {
+  const was = [at("a", 1000, 400), at("b", 1500, 400), at("gone", 5000, 2000, { text: "" })];
+  const now = [at("x", 1010, 400), at("y", 1490, 400), at("z", 5200, 600, { text: "Shop the look" }), at("m", 1000, 400, { viewport: "mobile" })];
+  const placed = placeAfterRecapture(was, now);
+  assert.equal(placed.get("a")?.same?.id, "x");
+  assert.equal(placed.get("b")?.same?.id, "y", "the second of two alike keeps its own place");
+  assert.equal(placed.get("gone")?.same, null, "a whole-page block cut properly this time matches nothing");
+  assert.equal(placed.get("gone")?.near?.id, "z", "the block now covering its place is the one to look at");
+  assert.deepEqual(placeAfterRecapture([at("a", 0, 100)], []).get("a"), { same: null, near: null }, "an empty capture");
+  // Two old blocks cannot both become one new block.
+  const two = placeAfterRecapture([at("a", 1000, 400), at("b", 1100, 400)], [at("x", 1090, 400)]);
+  assert.deepEqual([two.get("a")?.same?.id, two.get("b")?.same?.id], [undefined, "x"]);
+  assert.equal(two.get("a")?.near?.id, "x");
 });
