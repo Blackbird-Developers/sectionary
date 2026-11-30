@@ -172,9 +172,10 @@ async function main() {
       console.log(`${total} blocks hidden from the Blocks page${rows.length ? `: ${rows.map((r) => `${r.issue} ${r.n}`).join(", ")}` : ""}`);
       if (await hasReviews(sql)) {
         // People and agents together: who each hidden block's review came from (migration 0022).
+        // One pass over the hides in force, joined once: asking per hidden block is thousands of scans of block_reviews.
         const who = await sql`SELECT coalesce(v.kind, 'no review') AS kind, count(*)::int AS n FROM blocks b
-          LEFT JOIN LATERAL (SELECT r.reviewer_kind AS kind FROM block_reviews r WHERE r.action = 'hide' AND r.status = 'applied' AND r.applied_blocks @> ARRAY[b.id]
-            ORDER BY r.created_at DESC LIMIT 1) v ON true
+          LEFT JOIN (SELECT DISTINCT ON (x) x AS id, r.reviewer_kind AS kind FROM block_reviews r CROSS JOIN LATERAL unnest(r.applied_blocks) x
+            WHERE r.action = 'hide' AND r.status = 'applied' ORDER BY x, r.created_at DESC) v ON v.id = b.id
           WHERE b.wall_hidden GROUP BY 1 ORDER BY 2 DESC`;
         const name: Record<string, string> = { person: "by people", agent: "by agents", "no review": "with no review on record" };
         if (who.length) console.log(`  ${who.map((r) => `${r.n} ${name[r.kind as string] ?? r.kind}`).join(", ")}`);

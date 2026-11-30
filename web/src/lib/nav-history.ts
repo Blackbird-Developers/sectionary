@@ -41,8 +41,8 @@ function trail(pathname: string): string[] {
   return [...stack, pathname]; // arriving forward
 }
 
-/** The four sections of the top bar and tab bar, by their href. */
-export type Section = "/" | "/flows" | "/sites" | "/boards";
+/** The four sections of the top bar and tab bar, by their href, and the staff's review queue. */
+export type Section = "/" | "/flows" | "/sites" | "/boards" | "/review";
 
 /** Store and flow pages (/sites/<host>, /sites/<host>/flow) belong to whichever section led there. */
 const isDetail = (pathname: string) => /^\/sites\/[^/]+/.test(pathname);
@@ -50,7 +50,7 @@ const isDetail = (pathname: string) => /^\/sites\/[^/]+/.test(pathname);
 /** The section a page belongs to on its own, ignoring how the person got there. */
 function ownSection(pathname: string): Section | null {
   if (pathname === "/") return "/";
-  for (const s of ["/flows", "/sites", "/boards"] as const) if (pathname === s || pathname.startsWith(`${s}/`)) return s;
+  for (const s of ["/flows", "/sites", "/boards", "/review"] as const) if (pathname === s || pathname.startsWith(`${s}/`)) return s;
   return null;
 }
 

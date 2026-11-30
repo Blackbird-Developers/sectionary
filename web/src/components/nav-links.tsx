@@ -3,7 +3,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bookmark, LayoutGrid, Route, Store } from "lucide-react";
+import { Bookmark, Flag, LayoutGrid, Route, Store } from "lucide-react";
+import { useIsStaff } from "@/lib/account";
 import { currentSection, defaultSection, subscribeVisits } from "@/lib/nav-history";
 
 const NAV = [
@@ -12,6 +13,13 @@ const NAV = [
   { href: "/sites", label: "Sites", icon: Store },
   { href: "/boards", label: "Boards", icon: Bookmark },
 ];
+/** Staff only: the review queue (users.is_staff). The page and its data refuse everyone else on the server. */
+const REVIEW = { href: "/review", label: "Review", icon: Flag };
+
+/** The sections this viewer gets: the four, and Review after them for staff once the account has answered. */
+function useNav() {
+  return useIsStaff() ? [...NAV, REVIEW] : NAV;
+}
 
 /**
  * The section to mark as current. Store and flow pages keep the section the
@@ -25,15 +33,16 @@ function useSection() {
 }
 
 /**
- * The four sections, in the top bar from tablet width up. A client component
+ * The four sections (and Review, for staff), in the top bar from tablet width up. A client component
  * only to mark the current one, which screen readers announce ("current
  * page") and the pill picks up. On phones the same four are the tab bar below.
  */
 export function NavLinks() {
   const section = useSection();
+  const nav = useNav();
   return (
     <nav aria-label="Primary" className="ml-2 hidden items-center gap-0.5 md:flex">
-      {NAV.map((n) => (
+      {nav.map((n) => (
         <Link
           key={n.href}
           href={n.href}
@@ -54,13 +63,14 @@ export function NavLinks() {
  */
 export function MobileTabs() {
   const section = useSection();
+  const nav = useNav();
   return (
     <nav
       aria-label="Primary"
       className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
     >
       <div className="mx-auto flex h-14 max-w-[480px] items-stretch">
-        {NAV.map((n) => {
+        {nav.map((n) => {
           const current = section === n.href;
           const Icon = n.icon;
           return (
