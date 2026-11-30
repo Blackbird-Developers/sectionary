@@ -453,16 +453,21 @@ function Decision({
               ))}
             </div>
           </fieldset>
-          <textarea
-            ref={commentRef}
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            rows={2}
-            maxLength={2000}
-            placeholder="Comment (C) · Escape to leave"
-            aria-label="Comment"
-            className="w-full resize-none rounded-lg border bg-background px-2.5 py-1.5 outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-          />
+          {/* shrink-0: the panel scrolls when it is taller than the window. Without it this column squeezed the box to a sliver with a scrollbar. */}
+          <label className="flex shrink-0 flex-col gap-1.5">
+            <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+              Comment <Kbd>C</Kbd>
+            </span>
+            <textarea
+              ref={commentRef}
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              rows={2}
+              maxLength={2000}
+              placeholder={issue === "other" ? "Say what is wrong (needed with Other)" : "Optional"}
+              className="min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+            />
+          </label>
           <label className="flex items-start gap-2 text-[12px] text-muted-foreground">
             <input type="checkbox" checked={section} onChange={(e) => setSection(e.target.checked)} className="mt-0.5 accent-[var(--primary)]" />
             <span className="text-pretty">
