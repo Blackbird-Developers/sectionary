@@ -7,15 +7,24 @@
 //       any text with uuids in it, such as the review sheet's "Copy my ticks" output.
 //   npm run hide-blocks -- --unhide <file> [--apply]
 //       Bring back every block whose id is in the file.
+//   npm run hide-blocks -- --open [--apply]
+//       Hide every block with a hide review still open in block_reviews (a flag nobody has decided), the same
+//       way: the table holds answers in the shape of the file.
 //   npm run hide-blocks -- --status
-//       How many blocks are hidden, by issue.
+//       How many blocks are hidden, by issue, and by who (people in the app, agents, this script).
 //
 // Without --apply nothing is written: it says what would change. With --apply it writes, then rebuilds the wall's
 // set (wall_shown) so the Blocks page shows the change at once. Environment: DATABASE_URL (platform/.env).
+//
+// One history (migration 0022): --from --apply also writes each answer as a block_reviews row from an agent
+// (--reviewer <name>, default "agent"), next to the reviews people make in the app, and --unhide closes the hide
+// reviews it reverses. The rules are the app's (web/src/lib/review-rules.ts): a hide only takes a block off the
+// wall, never off its page, and hiding a blank, whole-page or cut-mid-section block opens a page retake.
 
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import postgres from "postgres";
+import { hiddenReason, PAGE_ISSUES } from "../../web/src/lib/review-rules.js";
 import { refreshWall } from "./wall.js";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -43,12 +52,37 @@ export function idsIn(text: string): Set<string> {
   return new Set((text.match(UUID) ?? []).map((id) => id.toLowerCase()));
 }
 
-/** What a hidden block records as its reason: short, and says it came from a review. */
+/** What a hidden block records as its reason: short, and says it came from a review. The app writes the same (hiddenReason). */
 export function reasonOf(a: ReviewAnswer): string {
-  const score = typeof a.score === "number" ? ` (${a.score}/5)` : "";
-  const why = (a.reason ?? "").replace(/\s+/g, " ").trim();
-  return `review: ${a.issue || "hide"}${score}${why ? `: ${why}` : ""}`.slice(0, 300);
+  return hiddenReason(a.issue, a.reason, a.score);
 }
+
+/** One answer as its block_reviews row (migration 0022): what the reviewer said, and what was done about it. */
+export interface ReviewRow { id: string; action: "keep" | "hide" | "retake"; issue: string | null; score: number | null; reason: string | null; status: "open" | "applied" | "rejected"; note: string | null }
+
+/**
+ * The review rows for a file of answers, the last answer for a block winning as in planHides. A
+ * hide is "applied" (or "rejected" when --except left the block alone), a keep is "applied", and a
+ * retake stays "open" until the crawler brings a new capture. Other actions are not reviews.
+ */
+export function planReviews(answers: ReviewAnswer[], except: Set<string> = new Set()): ReviewRow[] {
+  const last = new Map(answers.map((a) => [a.id.toLowerCase(), a]));
+  const rows: ReviewRow[] = [];
+  for (const [id, a] of last) {
+    if (a.action !== "keep" && a.action !== "hide" && a.action !== "retake") continue;
+    const score = typeof a.score === "number" && a.score >= 1 && a.score <= 5 ? Math.round(a.score) : null;
+    const left = a.action === "hide" && except.has(id);
+    rows.push({
+      id, action: a.action, issue: a.issue || null, score, reason: (a.reason ?? "").replace(/\s+/g, " ").trim().slice(0, 2000) || null,
+      status: a.action === "retake" ? "open" : left ? "rejected" : "applied",
+      note: a.action === "retake" ? null : a.action === "keep" ? "Kept on the wall." : left ? "Left on the wall (--except)." : "Hidden from the wall.",
+    });
+  }
+  return rows;
+}
+
+/** Whether hiding a block with this issue should also ask for a retake of its page (the app's rule). */
+export const opensRetake = (issue: string | null | undefined) => Boolean(issue && PAGE_ISSUES.includes(issue));
 
 /** The blocks to hide: answered "hide", not in `except`. The last answer for a block wins. */
 export function planHides(answers: ReviewAnswer[], except: Set<string> = new Set(), invalid = 0): HidePlan {
@@ -67,6 +101,59 @@ export function planHides(answers: ReviewAnswer[], except: Set<string> = new Set
 export const uuidArray = (ids: string[]) => `{${ids.join(",")}}`;
 /** A text[] parameter the same way, each value quoted (cast with ::text[]). */
 export const textArray = (values: string[]) => `{${values.map((v) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")}}`;
+/** A text[] or int[] parameter that may hold NULLs: quoted values, and NULL written bare. */
+export const nullableArray = (values: (string | number | null)[]) =>
+  `{${values.map((v) => (v == null ? "NULL" : typeof v === "number" ? String(v) : `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`)).join(",")}}`;
+
+type Sql = postgres.Sql;
+/** True when block_reviews exists: a database before migration 0022 is still served, without the history. */
+async function hasReviews(sql: Sql): Promise<boolean> {
+  const [{ there }] = await sql`SELECT to_regclass('public.block_reviews') IS NOT NULL AS there`;
+  return there === true;
+}
+
+const CAPTURE_KEY = (sql: Sql) => sql`jsonb_build_object('host', s.host, 'url', p.url, 'viewport', b.viewport, 'index', b.block_index,
+  'top', b.top, 'height', b.height, 'type', coalesce(b.block_type, b.type_hint))`;
+const JOINS = (sql: Sql) => sql`blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id`;
+
+/** Write the answers as review rows, once per reviewer, block and action. Returns how many were new. */
+async function recordReviews(sql: Sql, rows: ReviewRow[], reviewer: string): Promise<number> {
+  let written = 0;
+  for (let i = 0; i < rows.length; i += 1000) {
+    const part = rows.slice(i, i + 1000);
+    const res = await sql`INSERT INTO block_reviews (block_id, capture_key, reviewer_kind, reviewer_label, action, issue, score, comment,
+        status, resolved_by, resolved_at, resolution_note, applied_blocks)
+      SELECT b.id, ${CAPTURE_KEY(sql)}, 'agent', ${reviewer}, a.action, a.issue, a.score, a.reason, a.status,
+        CASE WHEN a.status = 'open' THEN NULL ELSE 'hide-blocks' END, CASE WHEN a.status = 'open' THEN NULL ELSE now() END, a.note,
+        CASE WHEN a.action = 'hide' AND a.status = 'applied' THEN ARRAY[b.id] ELSE '{}'::uuid[] END
+      FROM unnest(${uuidArray(part.map((r) => r.id))}::uuid[], ${textArray(part.map((r) => r.action))}::text[], ${nullableArray(part.map((r) => r.issue))}::text[],
+          ${nullableArray(part.map((r) => r.score))}::int[], ${nullableArray(part.map((r) => r.reason))}::text[], ${textArray(part.map((r) => r.status))}::text[],
+          ${nullableArray(part.map((r) => r.note))}::text[]) AS a(id, action, issue, score, reason, status, note)
+        JOIN ${JOINS(sql)} ON b.id = a.id
+      WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id = b.id AND r.reviewer_label = ${reviewer} AND r.action = a.action)`;
+    written += res.count;
+  }
+  return written;
+}
+
+/** A page retake for each page that had a block hidden for a page fault, unless one is already waiting. Returns how many were opened. */
+async function openRetakes(sql: Sql, hidden: { id: string; issue: string | null }[], reviewer: string): Promise<number> {
+  const faults = hidden.filter((h) => opensRetake(h.issue));
+  let opened = 0;
+  for (let i = 0; i < faults.length; i += 1000) {
+    const part = faults.slice(i, i + 1000);
+    const res = await sql`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_label, action, issue, comment, status)
+      SELECT DISTINCT ON (s.host, p.url) b.id, ${CAPTURE_KEY(sql)}, 'page', 'agent', ${reviewer}, 'retake', a.issue,
+        'Opened automatically: a block hidden as ' || a.issue || ' usually means the page was captured wrongly.', 'open'
+      FROM unnest(${uuidArray(part.map((h) => h.id))}::uuid[], ${nullableArray(part.map((h) => h.issue))}::text[]) AS a(id, issue)
+        JOIN ${JOINS(sql)} ON b.id = a.id
+      WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action = 'retake' AND r.status = 'open'
+        AND r.capture_key->>'host' = s.host AND r.capture_key->>'url' = p.url)
+      ORDER BY s.host, p.url, b.block_index`;
+    opened += res.count;
+  }
+  return opened;
+}
 
 async function main() {
   try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
@@ -83,6 +170,37 @@ async function main() {
         FROM blocks WHERE wall_hidden GROUP BY 1 ORDER BY 2 DESC`;
       const total = rows.reduce((t, r) => t + (r.n as number), 0);
       console.log(`${total} blocks hidden from the Blocks page${rows.length ? `: ${rows.map((r) => `${r.issue} ${r.n}`).join(", ")}` : ""}`);
+      if (await hasReviews(sql)) {
+        // People and agents together: who each hidden block's review came from (migration 0022).
+        const who = await sql`SELECT coalesce(v.kind, 'no review') AS kind, count(*)::int AS n FROM blocks b
+          LEFT JOIN LATERAL (SELECT r.reviewer_kind AS kind FROM block_reviews r WHERE r.action = 'hide' AND r.status = 'applied' AND r.applied_blocks @> ARRAY[b.id]
+            ORDER BY r.created_at DESC LIMIT 1) v ON true
+          WHERE b.wall_hidden GROUP BY 1 ORDER BY 2 DESC`;
+        const name: Record<string, string> = { person: "by people", agent: "by agents", "no review": "with no review on record" };
+        if (who.length) console.log(`  ${who.map((r) => `${r.n} ${name[r.kind as string] ?? r.kind}`).join(", ")}`);
+        const [waiting] = await sql`SELECT count(*) FILTER (WHERE action <> 'retake')::int AS flags, count(*) FILTER (WHERE action = 'retake')::int AS retakes
+          FROM block_reviews WHERE status IN ('open', 'needs_person')`;
+        console.log(`  ${waiting.flags} flags waiting for a decision, ${waiting.retakes} page retakes waiting for the crawler`);
+      }
+      return;
+    }
+
+    if (args.includes("--open")) {
+      if (!(await hasReviews(sql))) throw new Error("block_reviews does not exist yet: apply migration 0022 (npm run db:migrate)");
+      const open = await sql`SELECT r.id, r.block_id, r.issue, r.comment, r.score FROM block_reviews r JOIN blocks b ON b.id = r.block_id
+        WHERE r.status = 'open' AND r.action = 'hide' AND NOT b.wall_hidden ORDER BY r.created_at`;
+      console.log(`${open.length} open hide reviews on blocks still on the wall${apply ? "" : " · dry run, nothing changed (add --apply)"}`);
+      if (!apply || !open.length) return;
+      for (const r of open) {
+        await sql.begin(async (tx) => {
+          await tx`UPDATE blocks SET wall_hidden = true, wall_hidden_reason = ${hiddenReason(r.issue, r.comment, r.score)}, wall_hidden_at = now() WHERE id = ${r.block_id} AND NOT wall_hidden`;
+          await tx`UPDATE block_reviews SET status = 'applied', resolved_by = 'hide-blocks', resolved_at = now(), resolution_note = 'Hidden from the wall.',
+            applied_blocks = ARRAY[${r.block_id}::uuid], updated_at = now() WHERE id = ${r.id}`;
+        });
+      }
+      const retakes = await openRetakes(sql, open.map((r) => ({ id: r.block_id as string, issue: (r.issue as string | null) ?? null })), "hide-blocks");
+      console.log(`Hid ${open.length} blocks from the Blocks page (they stay on their store's page).${retakes ? ` Opened ${retakes} page retakes.` : ""}`);
+      await refreshWall(sql);
       return;
     }
 
@@ -100,12 +218,20 @@ async function main() {
         changed += res.count;
       }
       console.log(`Brought back ${changed} blocks.`);
+      if (changed && await hasReviews(sql)) {
+        // The hide reviews with nothing left hidden are closed, saying how.
+        for (let i = 0; i < ids.length; i += CHUNK) {
+          await sql`UPDATE block_reviews r SET status = 'rejected', resolution_note = concat_ws(' ', r.resolution_note, 'Brought back by hide-blocks --unhide.'), updated_at = now()
+            WHERE r.action = 'hide' AND r.status = 'applied' AND r.applied_blocks && ${uuidArray(ids.slice(i, i + CHUNK))}::uuid[]
+              AND NOT EXISTS (SELECT 1 FROM blocks x WHERE x.id = ANY(r.applied_blocks) AND x.wall_hidden)`;
+        }
+      }
       await refreshWall(sql);
       return;
     }
 
     const from = option("from");
-    if (!from) throw new Error("say what to hide: --from <answers.jsonl> (or --unhide <file>, or --status)");
+    if (!from) throw new Error("say what to hide: --from <answers.jsonl> (or --open, --unhide <file>, or --status)");
     const { answers, invalid } = parseAnswers(await readFile(from, "utf8"));
     const exceptFile = option("except");
     const except = exceptFile ? idsIn(await readFile(exceptFile, "utf8")) : new Set<string>();
@@ -132,6 +258,13 @@ async function main() {
       changed += res.count;
     }
     console.log(`Hid ${changed} blocks from the Blocks page (they stay on their store's page).`);
+    if (await hasReviews(sql)) {
+      const reviewer = option("reviewer") ?? "agent";
+      const written = await recordReviews(sql, planReviews(answers, except), reviewer);
+      const byId = new Map(answers.map((a) => [a.id.toLowerCase(), a]));
+      const retakes = await openRetakes(sql, plan.hide.map((h) => ({ id: h.id, issue: byId.get(h.id)?.issue ?? null })), reviewer);
+      console.log(`Recorded ${written} reviews from "${reviewer}" in block_reviews.${retakes ? ` Opened ${retakes} page retakes.` : ""}`);
+    }
     await refreshWall(sql);
   } finally {
     await sql.end({ timeout: 5 });

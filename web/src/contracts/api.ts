@@ -146,6 +146,8 @@ export type Account = {
   /** From Google sign-in; null for an email-only account. */
   name: string | null;
   avatarUrl: string | null;
+  /** Present and true for staff only: the app shows them the review controls. The server checks again on every review route. */
+  staff?: boolean;
 };
 /** Pro-only things the UI locks for Free and signed-out viewers ("open" is opening a block at all). */
 // "mcp": the MCP server at /api/mcp with an API key (SEC-31). Pro and Team (owner decision, 18 Nov 2026).

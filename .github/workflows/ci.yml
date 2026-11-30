@@ -58,7 +58,7 @@ jobs:
       - run: npm run build
 
   tests:
-    name: Tests (web unit, sign-in and boards acceptance, platform)
+    name: Tests (web unit, sign-in, boards and review acceptance, platform)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,6 +78,8 @@ jobs:
       - run: npm run account:acceptance
         working-directory: web
       - run: npm run boards:acceptance
+        working-directory: web
+      - run: npm run review:acceptance
         working-directory: web
       - run: npm test
         working-directory: platform

@@ -8,6 +8,7 @@ import { assetUrl } from "@/lib/data-source";
 import { blurOf, labelFor, thumbOf, type Block } from "@/lib/blocks";
 import { StoreIcon } from "@/components/store-icon";
 import { SaveToBoard } from "@/components/save-to-board";
+import { FlagControl, FlagMarker } from "@/components/flag-control";
 import { BlockClip } from "@/components/block-clip";
 import { PREVIEW_BLUR, usePreviewOnly } from "@/lib/account";
 
@@ -18,7 +19,8 @@ import { PREVIEW_BLUR, usePreviewOnly } from "@/lib/account";
  *
  * At rest the wall is only screenshots. Hovering or focusing a card brings up
  * three controls over it: the store's mark (to its profile), share, and Save.
- * They never show at rest, on any screen.
+ * They never show at rest, on any screen. Staff get a fourth, a flag beside
+ * Save, to review the block (components/flag-control.tsx).
  *
  * On the virtualised wall the height is already known (see lib/wall-layout.ts),
  * so it is passed in and the card fills it exactly rather than deriving its own
@@ -176,7 +178,11 @@ export function BlockCard({
         <StoreIcon host={block.host} brand={block.host} size={32} fill />
       </Link>
       <ShareControl block={block} kind={kind} className={cn("top-2 right-2", REVEAL)} />
-      <div className={cn("absolute right-2 bottom-2 z-20", REVEAL)}>
+      {/* Staff only, and unlike the controls it shows at rest: this block has a review waiting. */}
+      <FlagMarker blockId={block.id} className="absolute top-2 left-2 z-20" />
+      <div className={cn("absolute right-2 bottom-2 z-20 flex items-center gap-1.5", REVEAL)}>
+        {/* Staff only (FlagControl draws nothing for anyone else): flag the block, beside Save. */}
+        <FlagControl block={block} variant="card" />
         <SaveControl block={block} compact={narrow} />
       </div>
     </figure>
