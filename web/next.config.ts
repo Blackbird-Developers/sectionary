@@ -18,8 +18,24 @@ function migrationNames(): string {
   }
 }
 
+/**
+ * The site's own host (from NEXT_PUBLIC_SITE_URL, a build argument), for
+ * Server Actions. Next.js refuses a form post whose Origin is not the request's
+ * host; behind CloudFront the request reaches the server under the ECS
+ * address, not www.getblimp.ai, so without this every form (sign-in, welcome)
+ * fails with "Invalid Server Actions request". Empty when the URL is unset.
+ */
+function siteHosts(): string[] {
+  try {
+    return process.env.NEXT_PUBLIC_SITE_URL ? [new URL(process.env.NEXT_PUBLIC_SITE_URL).host] : [];
+  } catch {
+    return [];
+  }
+}
+
 const nextConfig: NextConfig = {
   env: { SECTIONARY_MIGRATIONS: migrationNames() },
+  experimental: { serverActions: { allowedOrigins: siteHosts() } },
   // A self-contained server in .next/standalone (server.js and only the
   // node_modules it uses), for the Docker image AWS ECS runs
   // (web/Dockerfile, docs/AWS.md). Vercel builds it the same as before.
