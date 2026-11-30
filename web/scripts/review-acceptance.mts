@@ -1,0 +1,288 @@
+// Block review acceptance (migration 22), deterministic:
+//
+//   npm run review:acceptance          # from web/
+//
+// A throwaway Postgres (PGlite, platform/src/local-db.ts) with every migration and the fixture
+// manifests imported. The app's own route handlers are called in process with real Request objects,
+// signed out, signed in as a customer and signed in as staff:
+//
+//  1. migration 22 applied: users.is_staff, block_reviews;
+//  2. signed out, and signed in without is_staff, every review route answers 404 and writes nothing;
+//     /api/account says `staff` to staff only; a write from another site is refused;
+//  3. a staff hide takes the block off the wall at once, with who, what and why on the record;
+//  4. the hidden block still opens by link and from a board it was saved on;
+//  5. hiding a "blank" block opens a page retake without being asked, once per page;
+//  6. keep brings a hidden block back and closes the hide;
+//  7. a flag waits; a decision hides it; undo puts both back;
+//  8. bad input is refused (other without a comment, an unknown issue, retag);
+//  9. one action hides a section on every page of a store;
+// 10. emptying a store's wall needs a confirmation, and the override is written down;
+// 11. the queue lists each pile with page context, and My reviews shows the answers;
+// 12. npm run hide-blocks shares the table: its answers become rows from an agent, --open applies the
+//     flags people left, --status counts people and agents together, --unhide closes what it reverses;
+// 13. nothing ever deletes a block or moves it off its page.
+// Exit 0 when every check passes.
+
+import { execFile } from "node:child_process";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { promisify } from "node:util";
+import { startLocalDb } from "../../platform/src/local-db.ts";
+
+const run = promisify(execFile);
+const here = import.meta.dirname;
+const platform = resolve(here, "../../platform");
+
+const local = await startLocalDb();
+Object.assign(process.env, { DATABASE_URL: local.url, DATABASE_POOL_MAX: "1", PLAN_GATES: "off", AUTH_ENCRYPTION_KEY: "acceptance-key" });
+
+let failed = 0;
+const check = (name: string, ok: boolean, detail = "") => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail && !ok ? `  (${detail})` : ""}`);
+  if (!ok) failed++;
+};
+const rows = async <T,>(text: string, params: unknown[] = []) => (await local.db.query<T>(text, params)).rows;
+const one = async <T,>(text: string, params: unknown[] = []) => (await rows<T>(text, params))[0];
+
+try {
+  await run("npm", ["run", "-s", "import", "--", resolve(here, "../../fixtures/manifests")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
+  const before = await one<{ blocks: number; pages: number }>("SELECT (SELECT count(*)::int FROM blocks) AS blocks, (SELECT count(*)::int FROM pages) AS pages");
+  const layout = async () => (await one<{ sum: string }>("SELECT md5(string_agg(id::text || capture_id::text || block_index::text || top::text, ',' ORDER BY id)) AS sum FROM blocks"))!.sum;
+  const pageLayout = await layout();
+  check("fixtures imported", before!.blocks > 20 && before!.pages > 2, JSON.stringify(before));
+
+  // ------------------------------------------------------------ 1. schema
+  const cols = await rows<{ table_name: string; column_name: string }>(
+    "SELECT table_name, column_name FROM information_schema.columns WHERE (table_name='users' AND column_name='is_staff') OR table_name='block_reviews'");
+  check("migration 22: users.is_staff and block_reviews", cols.some((c) => c.column_name === "is_staff") && ["capture_key", "status", "resolution_note", "applied_blocks", "checks"].every((n) => cols.some((c) => c.column_name === n)));
+
+  const accounts = await import("@/server/accounts");
+  const reviewsRoute = await import("@/app/api/reviews/route");
+  const reviewRoute = await import("@/app/api/reviews/[id]/route");
+  const queueRoute = await import("@/app/api/reviews/queue/route");
+  const flagsRoute = await import("@/app/api/reviews/flags/route");
+  const accountRoute = await import("@/app/api/account/route");
+  const blockRoute = await import("@/app/api/blocks/[id]/route");
+  const boardsRoute = await import("@/app/api/boards/route");
+  const boardRoute = await import("@/app/api/boards/[id]/route");
+  const itemsRoute = await import("@/app/api/boards/[id]/items/route");
+
+  const base = "http://app.test";
+  const req = (path: string, init: RequestInit & { cookie?: string; json?: unknown } = {}) => {
+    const headers = new Headers(init.headers);
+    if (init.cookie) headers.set("cookie", init.cookie);
+    if (init.json !== undefined) headers.set("content-type", "application/json");
+    return new Request(base + path, { ...init, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body });
+  };
+  const ctx = (params: Record<string, string>) => ({ params: Promise.resolve(params) }) as never;
+  const signIn = async (id: string, email: string) => {
+    await local.db.query("INSERT INTO auth.users (id) VALUES ($1)", [id]);
+    const user = await accounts.upsertUser(id, email);
+    const session = await accounts.createSession(user.id, "acceptance");
+    return `${accounts.SESSION_COOKIE}=${encodeURIComponent(session.token)}`;
+  };
+  const customer = await signIn("00000000-0000-4000-8000-000000000001", "customer@shop.test");
+  const staff = await signIn("00000000-0000-4000-8000-000000000002", "reviewer@blimp.test");
+  await local.db.query("UPDATE users SET is_staff=true WHERE email='reviewer@blimp.test'");
+
+  // A store with several pages, and blocks to work on: its first desktop blocks in page order.
+  const store = (await one<{ host: string; id: string }>(
+    "SELECT s.host, s.id FROM sites s JOIN pages p ON p.site_id=s.id GROUP BY s.id ORDER BY count(*) DESC, s.host LIMIT 1"))!;
+  const blocks = await rows<{ id: string; url: string; type: string }>(
+    `SELECT b.id, p.url, coalesce(b.block_type, b.type_hint) AS type FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+     WHERE p.site_id=$1 AND b.viewport='desktop' AND b.height < 600 ORDER BY p.url, b.block_index`, [store.id]);
+  // The block the wall shows for one of the store's sections, and four others, all different.
+  const wallBlock = (await one<{ id: string }>("SELECT w.id FROM wall_shown w JOIN blocks b ON b.id=w.id WHERE w.store_id=$1 AND b.height < 600 ORDER BY w.id LIMIT 1", [store.id]))!.id;
+  const [a, b, c] = blocks.filter((x) => x.id !== wallBlock);
+  // On another page than c, whose page gets a retake of its own below.
+  const d = blocks.find((x) => x.id !== wallBlock && x.url !== c.url && x.id !== a.id && x.id !== b.id)!;
+  check("a store with blocks to review, on more than one page", blocks.length >= 6 && Boolean(d), String(blocks.length));
+  const hidden = async (id: string) => (await one<{ wall_hidden: boolean }>("SELECT wall_hidden FROM blocks WHERE id=$1", [id]))!.wall_hidden;
+  const reviewCount = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews"))!.n;
+
+  // ------------------------------------------------------------ 2. only staff
+  const hide = { blockId: a.id, action: "hide", issue: "low-value", comment: "A bare line of text" };
+  for (const [who, cookie] of [["signed out", undefined], ["a customer", customer]] as const) {
+    const answers = [
+      await reviewsRoute.GET(req("/api/reviews?mine=1", { cookie })),
+      await reviewsRoute.GET(req(`/api/reviews?block=${a.id}`, { cookie })),
+      await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie, json: hide })),
+      await reviewRoute.PATCH(req(`/api/reviews/${a.id}`, { method: "PATCH", cookie, json: { decision: "hide" } }), ctx({ id: a.id })),
+      await queueRoute.GET(req("/api/reviews/queue?source=unreviewed", { cookie })),
+      await flagsRoute.GET(req("/api/reviews/flags", { cookie })),
+    ];
+    check(`${who}: every review route answers 404`, answers.every((r) => r.status === 404), answers.map((r) => r.status).join(" "));
+  }
+  check("refused requests wrote nothing", (await reviewCount()) === 0 && !(await hidden(a.id)));
+  const accountOf = async (cookie?: string) => (await (await accountRoute.GET(req("/api/account", { cookie }))).json()).account;
+  check("/api/account says staff to staff only", (await accountOf(staff))?.staff === true && !("staff" in (await accountOf(customer))) && (await accountOf()) === null);
+  let res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: hide, headers: { "sec-fetch-site": "cross-site" } }));
+  check("a write from another site is refused, staff cookie or not", res.status === 404 && !(await hidden(a.id)), String(res.status));
+
+  // ------------------------------------------------------------ 3. a hide
+  const onWall = async (id: string) => {
+    await local.db.query("SELECT refresh_wall_shown()");
+    return Boolean(await one("SELECT 1 FROM wall_shown WHERE id=$1", [id]));
+  };
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { ...hide, blockId: wallBlock }, headers: { "sec-fetch-site": "same-origin" } }));
+  let out = await res.json();
+  check("staff hide: 201, applied, and the block is hidden", res.status === 201 && out.review.status === "applied" && out.hidden === true && (await hidden(wallBlock)), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+  check("the record says who, what and why", out.review.reviewer.kind === "person" && out.review.reviewer.label === "reviewer@blimp.test" && out.review.issue === "low-value"
+    && out.review.comment === "A bare line of text" && out.review.resolvedBy === "reviewer@blimp.test" && /Hidden from the wall/.test(out.review.resolutionNote) && out.review.key.host === store.host);
+  check("the wall no longer shows it", !(await onWall(wallBlock)));
+  const reason = (await one<{ wall_hidden_reason: string }>("SELECT wall_hidden_reason FROM blocks WHERE id=$1", [wallBlock]))!.wall_hidden_reason;
+  check("the block carries the reason hide-blocks --status reads", reason === "review: low-value: A bare line of text", reason);
+
+  // ------------------------------------------------------------ 4. still opens
+  res = await blockRoute.GET(req(`/api/blocks/${wallBlock}`), ctx({ id: wallBlock }));
+  check("a hidden block still opens by its link", res.status === 200 && (await res.json()).id === wallBlock, String(res.status));
+  const board = await (await boardsRoute.POST(req("/api/boards", { method: "POST", cookie: customer, json: { name: "Saved before the hide" } }))).json();
+  await itemsRoute.POST(req(`/api/boards/${board.board.id}/items`, { method: "POST", cookie: customer, json: { blockId: b.id } }), ctx({ id: board.board.id }));
+  await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { ...hide, blockId: b.id } }));
+  const saved = await (await boardRoute.GET(req(`/api/boards/${board.board.id}`, { cookie: customer }), ctx({ id: board.board.id }))).json();
+  check("a block saved on a board is still on it, with its picture, after it is hidden", (await hidden(b.id)) && saved.items?.length === 1 && saved.items[0].block?.id === b.id && Boolean(saved.items[0].block?.src), JSON.stringify(saved).slice(0, 200));
+
+  // ------------------------------------------------------------ 5. a page fault opens a retake
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: c.id, action: "hide", issue: "blank" } }));
+  out = await res.json();
+  check("hiding a blank block opens a page retake without being asked", res.status === 201 && out.retake?.action === "retake" && out.retake.status === "open" && out.retake.scope === "page"
+    && out.retake.parentId === out.review.id && out.review.checks.some((k: { code: string }) => k.code === "page-fault"), JSON.stringify(out).slice(0, 300));
+  const samePage = blocks.find((x) => x.url === c.url && ![a.id, b.id, c.id, d.id, wallBlock].includes(x.id));
+  if (samePage) {
+    const again = await (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: samePage.id, action: "hide", issue: "blank" } }))).json();
+    check("a second blank block on the page does not open a second retake", again.retake === null && again.review.status === "applied");
+  }
+
+  // ------------------------------------------------------------ 6. bring back
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: wallBlock, action: "keep" } }));
+  out = await res.json();
+  const closed = await one<{ status: string; resolution_note: string }>("SELECT status, resolution_note FROM block_reviews WHERE action='hide' AND block_id=$1", [wallBlock]);
+  check("keep brings a hidden block back", res.status === 201 && out.hidden === false && !(await hidden(wallBlock)) && /Brought back/.test(out.review.resolutionNote));
+  check("the hide it reversed is closed, saying who brought it back", closed?.status === "rejected" && /Brought back by reviewer@blimp.test/.test(closed.resolution_note), JSON.stringify(closed));
+  check("the wall shows it again", await onWall(wallBlock));
+
+  // ------------------------------------------------------------ 7. flag, decide, undo
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: d.id, action: "hide", issue: "duplicate", apply: false } }));
+  const flag = (await res.json()).review;
+  check("a flag waits: open, block untouched", res.status === 201 && flag.status === "open" && !(await hidden(d.id)));
+  const flagged = (await (await flagsRoute.GET(req("/api/reviews/flags", { cookie: staff }))).json()).ids as string[];
+  check("the flagged block is marked for staff", flagged.includes(d.id) && !flagged.includes(wallBlock));
+  res = await reviewRoute.PATCH(req(`/api/reviews/${flag.id}`, { method: "PATCH", cookie: staff, json: { decision: "hide", note: "Agreed" } }), ctx({ id: flag.id }));
+  out = await res.json();
+  check("a decision hides it and answers the reviewer", res.status === 200 && out.review.status === "applied" && (await hidden(d.id)) && /Agreed/.test(out.review.resolutionNote));
+  res = await reviewRoute.PATCH(req(`/api/reviews/${flag.id}`, { method: "PATCH", cookie: staff, json: { decision: "keep" } }), ctx({ id: flag.id }));
+  check("a decided review cannot be decided twice", res.status === 409);
+  res = await reviewRoute.PATCH(req(`/api/reviews/${flag.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "open" } }), ctx({ id: flag.id }));
+  out = await res.json();
+  check("undo brings the block back and re-opens the flag", res.status === 200 && out.review.status === "open" && out.hidden === false && !(await hidden(d.id)));
+  res = await reviewRoute.PATCH(req(`/api/reviews/${flag.id}`, { method: "PATCH", cookie: staff, json: { decision: "retake" } }), ctx({ id: flag.id }));
+  out = await res.json();
+  check("retake instead: the flag closes with a note and a page retake waits", out.review.status === "rejected" && /retake/.test(out.review.resolutionNote) && out.retake?.status === "open" && !(await hidden(d.id)));
+  res = await reviewRoute.PATCH(req(`/api/reviews/${out.retake.id}`, { method: "PATCH", cookie: staff, json: { decision: "needs_person" } }), ctx({ id: out.retake.id }));
+  check("needs_person asks for a reason", res.status === 400);
+
+  // ------------------------------------------------------------ 8. bad input
+  const bad = async (json: unknown) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).status;
+  check("refused: other without a comment, an unknown issue, no issue, retag, an unknown block",
+    (await bad({ blockId: a.id, action: "hide", issue: "other" })) === 400 && (await bad({ blockId: a.id, action: "hide", issue: "ugly" })) === 400
+    && (await bad({ blockId: a.id, action: "hide" })) === 400 && (await bad({ blockId: a.id, action: "retag", issue: "wrong-type" })) === 400
+    && (await bad({ blockId: "00000000-0000-4000-8000-00000000dead", action: "hide", issue: "sliver" })) === 404 && !(await hidden(a.id)));
+
+  // ------------------------------------------------------------ 9. a section, once
+  const repeated = await one<{ id: string; section: string; viewport: string; n: number }>(
+    `SELECT (array_agg(b.id ORDER BY b.id))[1] AS id, regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '') AS section, b.viewport, count(*)::int AS n
+     FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+     WHERE p.site_id=$1 AND NOT b.wall_hidden GROUP BY 2, 3 HAVING count(*) > 1 ORDER BY n DESC, 2, 3 LIMIT 1`, [store.id]);
+  if (repeated) {
+    res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: repeated.id, action: "hide", issue: "overlay", scope: "section" } }));
+    out = await res.json();
+    const left = await one<{ n: number }>(
+      `SELECT count(*)::int AS n FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+       WHERE p.site_id=$1 AND b.viewport=$2 AND regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '')=$3 AND NOT b.wall_hidden`, [store.id, repeated.viewport, repeated.section]);
+    check(`one action hides a section on every page (${repeated.n} ${repeated.section} blocks)`, res.status === 201 && out.review.scope === "section" && out.review.hid === repeated.n && left!.n === 0, `${res.status} hid ${out.review?.hid} left ${left?.n}`);
+    res = await reviewRoute.PATCH(req(`/api/reviews/${out.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: out.review.id }));
+    const back = await one<{ n: number }>(
+      `SELECT count(*)::int AS n FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+       WHERE p.site_id=$1 AND b.viewport=$2 AND regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '')=$3 AND NOT b.wall_hidden`, [store.id, repeated.viewport, repeated.section]);
+    check("and undo brings every one of them back", res.status === 200 && back!.n === repeated.n, String(back?.n));
+  } else check("a store with a repeated section in the fixtures", false);
+
+  // ------------------------------------------------------------ 10. the last block of a store
+  const other = (await one<{ id: string; host: string }>("SELECT id, host FROM sites WHERE id<>$1 ORDER BY host LIMIT 1", [store.id]))!;
+  const last = (await one<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 ORDER BY b.id LIMIT 1", [other.id]))!.id;
+  await local.db.query("UPDATE blocks SET wall_hidden=true WHERE id<>$1 AND capture_id IN (SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id WHERE p.site_id=$2)", [last, other.id]);
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: last, action: "hide", issue: "sliver" } }));
+  out = await res.json();
+  check("emptying a store's wall needs a confirmation", res.status === 409 && out.code === "CONFIRM_REQUIRED" && out.checks.some((k: { code: string }) => k.code === "empties-store") && !(await hidden(last)), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: last, action: "hide", issue: "sliver", confirm: ["empties-store"] } }));
+  out = await res.json();
+  check("confirmed, it is done and the override is on the record", res.status === 201 && (await hidden(last)) && out.review.checks.some((k: { code: string; overridden?: boolean }) => k.code === "empties-store" && k.overridden === true));
+
+  // ------------------------------------------------------------ 11. the queue and My reviews
+  const queue = async (query: string) => (await queueRoute.GET(req(`/api/reviews/queue?${query}`, { cookie: staff }))).json();
+  await local.db.query("SELECT refresh_wall_shown()");
+  const hiddenPile = await queue(`source=hidden&host=${store.host}`);
+  check("queue: the hidden pile, with each block's reviews", hiddenPile.items.length > 0 && hiddenPile.items.every((i: { hidden: boolean; reviews: unknown[] }) => i.hidden && i.reviews.length > 0), JSON.stringify(hiddenPile).slice(0, 200));
+  const retakes = await queue("source=retakes");
+  check("queue: page retakes waiting", retakes.total === 2 && retakes.counts.retakes === 2, `${retakes.total} ${JSON.stringify(retakes.counts)}`);
+  const fresh = await queue("source=unreviewed&limit=50");
+  const reviewed = new Set((await rows<{ block_id: string }>("SELECT block_id FROM block_reviews WHERE block_id IS NOT NULL")).map((r) => r.block_id));
+  check("queue: not yet reviewed leaves out every reviewed block", fresh.items.length > 0 && fresh.items.every((i: { block: { id: string } }) => !reviewed.has(i.block.id)) && fresh.counts.unreviewed === fresh.total);
+  check("queue: each block comes with its place on the page and its neighbours",
+    fresh.items.every((i: { page: { at: number; of: number } }) => i.page.at >= 1 && i.page.at <= i.page.of)
+    && fresh.items.some((i: { page: { above: unknown; below: unknown } }) => i.page.above || i.page.below));
+  const mine = await (await reviewsRoute.GET(req("/api/reviews?mine=1", { cookie: staff }))).json();
+  check("My reviews: each with its status and what was done", mine.total >= 8 && mine.items.every((i: { review: { status: string; resolutionNote: string | null } }) => i.review.status === "open" || Boolean(i.review.resolutionNote)), String(mine.total));
+  const history = await (await reviewsRoute.GET(req(`/api/reviews?block=${wallBlock}`, { cookie: staff }))).json();
+  check("a block's history: hidden, then brought back", history.hidden === false && history.items.length === 2 && history.items[0].review.action === "keep" && history.items[1].review.action === "hide");
+
+  // ------------------------------------------------------------ 12. the script, on the same table
+  const third = (await one<{ id: string }>("SELECT id FROM sites WHERE id NOT IN ($1, $2) ORDER BY host LIMIT 1", [store.id, other.id]))!;
+  const [x, y, w] = await rows<{ id: string; url: string }>(
+    "SELECT b.id, p.url FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 AND b.viewport='mobile' ORDER BY p.url, b.block_index LIMIT 3", [third.id]);
+  // The agent's own retake is for a page of another store, so the one a blank hide opens is not mistaken for it.
+  const z = (await one<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 AND b.viewport='mobile' ORDER BY b.id LIMIT 1", [other.id]))!;
+  const dir = await mkdtemp(resolve(tmpdir(), "review-acceptance-"));
+  const answers = resolve(dir, "answers.jsonl");
+  await writeFile(answers, [
+    { id: x.id, action: "hide", issue: "blank", score: 1, reason: "grey card" },
+    { id: y.id, action: "keep", score: 3 },
+    { id: z.id, action: "retake", issue: "overlay", reason: "cookie banner" },
+  ].map((line) => JSON.stringify(line)).join("\n"));
+  const script = async (...args: string[]) => (await run("npm", ["run", "-s", "hide-blocks", "--", ...args], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+  let said = await script("--from", answers, "--reviewer", "acceptance-agent", "--apply");
+  const fromAgent = await rows<{ block_id: string; action: string; status: string; score: number | null; scope: string }>(
+    "SELECT block_id, action, status, score, scope FROM block_reviews WHERE reviewer_label='acceptance-agent' ORDER BY created_at, action");
+  const of = (id: string, action: string) => fromAgent.find((r) => r.block_id === id && r.action === action);
+  check("hide-blocks --from writes each answer as an agent's review", (await hidden(x.id)) && of(x.id, "hide")?.status === "applied" && of(y.id, "keep")?.status === "applied"
+    && of(y.id, "keep")?.score === 3 && of(z.id, "retake")?.status === "open", `${said.trim().split("\n").at(-1)} ${JSON.stringify(fromAgent)}`);
+  check("and its hide of a blank block opens a page retake too", fromAgent.some((r) => r.block_id === x.id && r.action === "retake" && r.scope === "page" && r.status === "open"));
+  await script("--from", answers, "--reviewer", "acceptance-agent", "--apply");
+  check("running it again records nothing twice", (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE reviewer_label='acceptance-agent'"))!.n === fromAgent.length);
+  const unsure = await queue("source=ai-unsure");
+  check("queue: the agent's middle score is in AI unsure", unsure.items.some((i: { block: { id: string } }) => i.block.id === y.id), JSON.stringify(unsure.counts));
+  const left = (await (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: w.id, action: "hide", issue: "low-value", apply: false } }))).json()).review;
+  said = await script("--open", "--apply");
+  const applied = await one<{ status: string; resolved_by: string }>("SELECT status, resolved_by FROM block_reviews WHERE id=$1", [left.id]);
+  check("hide-blocks --open applies a flag a person left open", (await hidden(w.id)) && applied?.status === "applied" && applied.resolved_by === "hide-blocks", said.trim());
+  said = await script("--status");
+  check("hide-blocks --status counts people and agents together", /by people/.test(said) && /by agents/.test(said) && /page retakes waiting/.test(said), said.trim());
+  const ticks = resolve(dir, "bring-back.txt");
+  await writeFile(ticks, `bring this one back: ${x.id}`);
+  await script("--unhide", ticks, "--apply");
+  check("hide-blocks --unhide brings a block back and closes its hide review", !(await hidden(x.id))
+    && (await one<{ status: string }>("SELECT status FROM block_reviews WHERE reviewer_label='acceptance-agent' AND block_id=$1 AND action='hide'", [x.id]))?.status === "rejected");
+
+  // ------------------------------------------------------------ 13. nothing leaves its page
+  const after = await one<{ blocks: number; pages: number }>("SELECT (SELECT count(*)::int FROM blocks) AS blocks, (SELECT count(*)::int FROM pages) AS pages");
+  check("no block was deleted or moved on its page by any of this", after!.blocks === before!.blocks && after!.pages === before!.pages && (await layout()) === pageLayout);
+} catch (error) {
+  console.error(error);
+  failed++;
+} finally {
+  await local.stop();
+}
+
+console.log(failed ? `\n${failed} check(s) failed` : "\nAll review checks passed");
+process.exit(failed ? 1 : 0);

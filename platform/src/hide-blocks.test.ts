@@ -1,7 +1,7 @@
 // npm test: which blocks npm run hide-blocks hides, from a review's answers (no database).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { idsIn, parseAnswers, planHides, reasonOf, textArray, uuidArray } from "./hide-blocks.js";
+import { idsIn, nullableArray, opensRetake, parseAnswers, planHides, planReviews, reasonOf, textArray, uuidArray } from "./hide-blocks.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -51,4 +51,31 @@ test("a reason is short, on one line and says it came from a review", () => {
 test("array literals: uuids as they are, text quoted with quotes and backslashes escaped", () => {
   assert.equal(uuidArray([A, B]), `{${A},${B}}`);
   assert.equal(textArray(['say "hi"', "a\\b", "x,y"]), '{"say \\"hi\\"","a\\\\b","x,y"}');
+});
+
+test("every answer becomes a review row: a hide applied (or left alone by --except), a keep applied, a retake waiting", () => {
+  const rows = planReviews([
+    { id: A, action: "hide", issue: "text-only", score: 2, reason: "bare\nline" },
+    { id: B, action: "hide", issue: "logo-strip", score: 9 },
+    { id: C, action: "retake", issue: "blank" },
+    { id: "44444444-4444-4444-8444-444444444444", action: "keep", score: 4 },
+    { id: "55555555-5555-4555-8555-555555555555", action: "skip" },
+  ], new Set([B]));
+  assert.deepEqual(rows.map((r) => [r.action, r.status, r.note]), [
+    ["hide", "applied", "Hidden from the wall."],
+    ["hide", "rejected", "Left on the wall (--except)."],
+    ["retake", "open", null],
+    ["keep", "applied", "Kept on the wall."],
+  ]);
+  assert.equal(rows[0].reason, "bare line");
+  assert.equal(rows[1].score, null, "a score outside 1 to 5 is dropped, not stored");
+});
+
+test("the app's rule decides which hides ask for a page retake", () => {
+  assert.deepEqual(["blank", "whole-page", "cut-mid-section", "sliver", "low-value", "just-image", null].map(opensRetake), [true, true, true, false, false, false, false]);
+});
+
+test("array literals with NULLs: values quoted, NULL bare, numbers as they are", () => {
+  assert.equal(nullableArray(["a", null, 'b "c"']), '{"a",NULL,"b \\"c\\""}');
+  assert.equal(nullableArray([2, null, 5]), "{2,NULL,5}");
 });

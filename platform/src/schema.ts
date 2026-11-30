@@ -74,7 +74,9 @@ export const users = pgTable("users", {
   plan: text("plan").notNull().default("free"), planStatus: text("plan_status"), planSeats: integer("plan_seats").notNull().default(1),
   planRenewsAt: timestamp("plan_renews_at", { withTimezone: true }), planCancelAt: timestamp("plan_cancel_at", { withTimezone: true }),
   planEventAt: timestamp("plan_event_at", { withTimezone: true }), paddleCustomerId: text("paddle_customer_id"), paddleSubscriptionId: text("paddle_subscription_id"),
-  lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }), ...timestamps,
+  lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
+  // May review blocks (migration 22). Set by hand; checked on the server by every review route.
+  isStaff: boolean("is_staff").notNull().default(false), ...timestamps,
 }, (t) => [uniqueIndex("users_email_uidx").on(sql`lower(${t.email})`), index("users_paddle_customer_idx").on(t.paddleCustomerId), index("users_paddle_subscription_idx").on(t.paddleSubscriptionId)]);
 export const sessions = pgTable("sessions", {
   tokenHash: text("token_hash").primaryKey(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), userAgent: text("user_agent"),
@@ -115,6 +117,19 @@ export const captureDiffs = pgTable("capture_diffs", {
   changedBlockCount: integer("changed_block_count").notNull().default(0),
   summary: jsonb("summary").notNull().default({}), ...timestamps,
 }, (t) => [index("capture_diffs_page_idx").on(t.pageId), index("capture_diffs_from_idx").on(t.fromCaptureId), index("capture_diffs_to_idx").on(t.toCaptureId)]);
+
+// One review of a block by a person or an agent (migration 22): what is wrong, what to do, and what was done about it.
+// capture_key ({ host, url, viewport, index, top, height, type }) outlives the block row, which a recapture replaces.
+export const blockReviews = pgTable("block_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
+  captureKey: jsonb("capture_key").notNull(), scope: text("scope").notNull().default("block"), parentId: uuid("parent_id"),
+  reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
+  action: text("action").notNull(), issue: text("issue"), score: integer("score"), comment: text("comment"),
+  proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),
+  status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
+  checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]), ...timestamps,
+}, (t) => [index("block_reviews_status_idx").on(t.status, t.createdAt), index("block_reviews_block_idx").on(t.blockId), index("block_reviews_reviewer_idx").on(t.reviewerId, t.createdAt)]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

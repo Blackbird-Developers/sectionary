@@ -6,6 +6,7 @@ import { ArrowDown, ArrowLeft, ArrowRight, Check, Copy, ExternalLink, Link2, Loc
 import { Button } from "@/components/ui/button";
 import { StoreIcon } from "@/components/store-icon";
 import { SaveToBoard } from "@/components/save-to-board";
+import { FlagControl } from "@/components/flag-control";
 import { BlockClip } from "@/components/block-clip";
 import { useViewCheck, ViewLimitPanel } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
@@ -218,6 +219,8 @@ function Window({
           <div className="ml-auto flex items-center gap-1">
             {toolbar && <div className="mr-2 hidden items-center gap-2 sm:flex">{toolbar}</div>}
             {pairSwitch && <ViewportSwitch value={viewport} onChange={setViewport} size="sm" className="mr-2 hidden sm:inline-flex" />}
+            {/* Staff only: flag the block shown, beside the Web / Mobile switch. Never on a client's shared board. */}
+            {!shared && <FlagControl key={block.id} block={block} variant="bar" />}
             <CopyLink />
             {sourceOk ? (
               <a

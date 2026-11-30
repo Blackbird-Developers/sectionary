@@ -28,18 +28,20 @@ export type SessionUser = { id: string; email: string; plan: Plan; planStatus: s
   /** When the questions after the first sign-in were answered or skipped, or null when they have not been asked yet. */
   onboardedAt: string | null;
   /** From Google sign-in; null for an email-only account. */
-  name: string | null; avatarUrl: string | null };
+  name: string | null; avatarUrl: string | null;
+  /** May review blocks (users.is_staff, migration 22). Set by hand in the database. */
+  isStaff: boolean };
 
 const userColumns = (sql: ReturnType<typeof database>) =>
   sql`u.id, u.email, u.plan, u.plan_status, u.plan_seats, u.plan_renews_at, u.plan_cancel_at, u.paddle_customer_id, u.paddle_subscription_id,
-    u.trial_ends_at, u.totp_enabled_at, u.onboarded_at, u.name, u.avatar_url`;
+    u.trial_ends_at, u.totp_enabled_at, u.onboarded_at, u.name, u.avatar_url, u.is_staff`;
 
 const toUser = (r: Record<string, unknown>): SessionUser => ({
   id: r.id as string, email: (r.email as string) ?? "", plan: r.plan as Plan, planStatus: (r.plan_status as string | null) ?? null,
   seats: Number(r.plan_seats ?? 1), renewsAt: iso(r.plan_renews_at), cancelAt: iso(r.plan_cancel_at),
   paddleCustomerId: (r.paddle_customer_id as string | null) ?? null, paddleSubscriptionId: (r.paddle_subscription_id as string | null) ?? null,
   trialEndsAt: iso(r.trial_ends_at), twoStepSince: iso(r.totp_enabled_at), onboardedAt: iso(r.onboarded_at),
-  name: (r.name as string | null) ?? null, avatarUrl: (r.avatar_url as string | null) ?? null,
+  name: (r.name as string | null) ?? null, avatarUrl: (r.avatar_url as string | null) ?? null, isStaff: r.is_staff === true,
 });
 
 /**
@@ -127,7 +129,7 @@ export function sessionCookie(token: string, expires: Date): string {
 export function toAccount(user: SessionUser, access: Plan): Account {
   return { id: user.id, email: user.email, plan: user.plan, planStatus: user.planStatus, seats: user.seats,
     renewsAt: user.renewsAt, cancelAt: user.cancelAt, trialEndsAt: user.trialEndsAt, access, twoStep: Boolean(user.twoStepSince),
-    onboarded: Boolean(user.onboardedAt), name: user.name, avatarUrl: user.avatarUrl };
+    onboarded: Boolean(user.onboardedAt), name: user.name, avatarUrl: user.avatarUrl, ...(user.isStaff && { staff: true }) };
 }
 
 export type Onboarding = { role: string | null; pages: string[]; industries: string[] };

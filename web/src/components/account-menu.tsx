@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreditCard, KeyRound, LayoutGrid, LogOut, ShieldCheck } from "lucide-react";
+import { CreditCard, Flag, KeyRound, LayoutGrid, LogOut, ShieldCheck } from "lucide-react";
 import { logOutAction } from "@/app/(app)/account/actions";
 import { useAccount } from "@/lib/account";
 import { openSignIn } from "@/lib/sign-in";
@@ -112,6 +112,8 @@ function Menu({ account }: { account: Account }) {
             <Link href="/account#security" className={item}><ShieldCheck />Account &amp; security</Link>
             <Link href="/account#api-keys" className={item}><KeyRound />API keys &amp; MCP</Link>
             <Link href="/account#plan" className={item}><CreditCard />Plan &amp; billing</Link>
+            {/* Staff only; the page itself answers 404 to anyone else. */}
+            {account.staff && <Link href="/review" className={item}><Flag />Review blocks</Link>}
           </nav>
           <div className="my-1 h-px bg-border" />
           <button type="button" onClick={logOut} disabled={leaving} className={cn(item, "w-full disabled:opacity-60")}>
