@@ -6,9 +6,9 @@ import { Check, EyeOff, Flag, RotateCcw, Tag, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
-import { labelFor, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, type Block } from "@/lib/blocks";
 import { ACTION_LABEL, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
-import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, subscribeFlagged, type BlockState, type NewReview } from "@/lib/reviews";
+import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type NewReview } from "@/lib/reviews";
 
 /** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
 export const RetagPicker = lazy(() => import("@/components/retag-picker"));
@@ -115,6 +115,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
       reviewApi.ofBlock(block.id).then(
         (s) => {
           setState(s);
+          setKnownType(block.id, s.type);
           setFlagged(block.id, s.items.some((i) => i.review.status === "open" || i.review.status === "needs_person"));
         },
         (e: Error) => setError(e.message),
@@ -164,7 +165,8 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
     send({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: comment.trim() || undefined, apply });
   const pageFault = Boolean(issue && PAGE_ISSUES.includes(issue));
   const ready = Boolean(issue) && !(issue === "other" && !comment.trim()) && !busy;
-  const kind = labelFor(block.typeHint);
+  // The section a whole-store hide covers is the block's type as the server has it now.
+  const kind = labelFor(state?.type ?? typeOf(block));
 
   return (
     <div

@@ -10,7 +10,7 @@ import { useViewCheck, ViewLimitPanel } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { assetUrl } from "@/lib/data-source";
 import { cn } from "@/lib/utils";
-import { blockAt, blockTop, captureFiles, labelFor, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { blockAt, blockTop, captureFiles, labelFor, typeOf, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
 import type { ProfilePage } from "@/lib/site-profile";
 import type { Viewport } from "@/contracts/block";
 
@@ -636,7 +636,7 @@ function BlockStack({ blocks, pageW, onBlock }: { blocks: Block[]; pageW: number
             type="button"
             data-at={i}
             onClick={() => onBlock(i)}
-            aria-label={`${labelFor(block.typeHint)}, block ${i + 1} of ${blocks.length}: open it`}
+            aria-label={`${labelFor(typeOf(block))}, block ${i + 1} of ${blocks.length}: open it`}
             className="group relative mx-auto block cursor-zoom-in outline-none"
             style={{ width: `${Math.min(100, (block.w / pageW) * 100)}%` }}
           >
@@ -649,7 +649,7 @@ function BlockStack({ blocks, pageW, onBlock }: { blocks: Block[]; pageW: number
               className="pointer-events-none absolute inset-0 opacity-0 ring-2 ring-primary ring-inset transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
             >
               <span className="absolute top-2 left-2 rounded-full bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground shadow-sm">
-                {labelFor(block.typeHint)}
+                {labelFor(typeOf(block))}
               </span>
             </span>
           </button>

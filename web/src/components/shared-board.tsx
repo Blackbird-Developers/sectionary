@@ -6,7 +6,7 @@ import { Logo } from "@/components/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
-import { labelFor, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, type Block } from "@/lib/blocks";
 import { BlockViewer } from "@/components/block-viewer";
 
 export type SharedItem = { note: string | null; block: Block };
@@ -100,7 +100,7 @@ function SharedCard({ item, n, onOpen }: { item: SharedItem; n: number; onOpen: 
         type="button"
         onClick={onOpen}
         className="group block overflow-hidden rounded-lg border bg-card text-left outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-3 focus-visible:ring-ring/50"
-        aria-label={`Reference ${n}: ${labelFor(block.typeHint)} from ${block.host}. Open full size`}
+        aria-label={`Reference ${n}: ${labelFor(typeOf(block))} from ${block.host}. Open full size`}
       >
         {/* Tall blocks are cropped to a card; the full block opens on tap. */}
         <div className={cn("relative w-full overflow-hidden", mobile && "mx-auto max-w-[260px]")} style={{ aspectRatio: `${block.w} / ${Math.min(block.h, block.w * (mobile ? 2 : 1.1))}`, background: block.bg }}>
@@ -123,7 +123,7 @@ function SharedCard({ item, n, onOpen }: { item: SharedItem; n: number; onOpen: 
         <p className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
           <span className="font-mono tabular-nums">{String(n).padStart(2, "0")}</span>
           <span className="truncate">
-            {labelFor(block.typeHint)} · {block.host}
+            {labelFor(typeOf(block))} · {block.host}
           </span>
           {mobile ? <Smartphone className="ml-auto size-3 shrink-0" aria-label="Phone" /> : <Monitor className="ml-auto size-3 shrink-0" aria-label="Desktop" />}
         </p>

@@ -9,7 +9,7 @@ import { useSlidingThumb } from "@/components/viewport-switch";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { PREVIEW_BLUR, usePreviewOnly } from "@/lib/account";
-import { labelFor, PAGE_TYPE_LABEL, thumbOf, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, PAGE_TYPE_LABEL, thumbOf, type Block } from "@/lib/blocks";
 import { industryLabel, platformLabel } from "@/lib/stores";
 import { loadSiteView } from "@/lib/load-blocks";
 import type { SavedTab } from "@/lib/boards";
@@ -97,7 +97,7 @@ const pathOf = (url: string) => url.replace(/^https?:\/\/[^/]+/, "") || "/";
  */
 export function SavedBlockCard({ block, onOpen, actions }: { block: Block; onOpen: () => void; actions?: React.ReactNode }) {
   const mobile = block.viewport === "mobile";
-  const name = labelFor(block.typeHint);
+  const name = labelFor(typeOf(block));
   return (
     <article className="group/card relative flex min-w-0 flex-col gap-2">
       <button

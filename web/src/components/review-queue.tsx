@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import { ACTION_LABEL, isIssue, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue } from "@/lib/review-rules";
-import { reviewApi, ReviewApiError, setFlagged, type Neighbour, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
+import { reviewApi, ReviewApiError, setFlagged, setKnownType, type Neighbour, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
  * /review · the staff queue: one block at a time, large, between the blocks cut above and below it
@@ -185,6 +185,7 @@ function Queue() {
 
   const decided = (key: string, result: Result, out: ReviewOutcome, blockId: string, now?: Tagging) => {
     patch(key, { result, hidden: out.hidden, ...now });
+    if (now) setKnownType(blockId, now.type);
     setFlagged(blockId, out.review.status === "open" || Boolean(out.retake));
     setLast(key);
     setNotice(null);
@@ -199,6 +200,7 @@ function Queue() {
     try {
       const out = await reviewApi.decide(target.result.reviewId, { decision: "undo", to: target.result.to });
       patch(keyOfEntry(target), { result: undefined, hidden: out.hidden, ...target.result.before });
+      if (target.result.before) setKnownType(target.block.id, target.result.before.type);
       setFlagged(target.block.id, out.review.status === "open");
       setAt(entries.indexOf(target));
       setLast(null);

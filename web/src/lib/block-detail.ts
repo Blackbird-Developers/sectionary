@@ -10,6 +10,7 @@
 
 import type { Block, Viewport } from "@/contracts/block";
 import type { BlockIndex } from "./block-source.ts";
+import { typeOf } from "./blocks.ts";
 import { bucketFor } from "./colour.ts";
 
 /** "product-grid-part" and "product-grid" are the same kind of block. */
@@ -42,7 +43,7 @@ export type DetailIndex = {
   byId: Map<string, Block>;
   /** Every block of a page, both viewports, in capture order. */
   byPage: Map<string, Block[]>;
-  /** Every block of a base type and viewport, for "similar". */
+  /** Every block of a base type (typeOf: the tagged type when there is one) and viewport, for "similar". */
   byType: Map<string, Block[]>;
   /** Every capture of one block id, oldest first. */
   captures: Map<string, Block[]>;
@@ -70,7 +71,7 @@ export function detailIndex(index: BlockIndex): DetailIndex {
   }
   for (const block of built.byId.values()) {
     push(built.byPage, pageKeyOf(block), block);
-    push(built.byType, `${block.viewport}:${baseType(block.typeHint)}`, block);
+    push(built.byType, `${block.viewport}:${baseType(typeOf(block))}`, block);
   }
   for (const list of built.captures.values()) {
     if (list.length > 1) list.sort((a, b) => (capturedAtOf(a) ?? "").localeCompare(capturedAtOf(b) ?? ""));
@@ -108,7 +109,7 @@ export function counterpartOf(detail: DetailIndex, block: Block): Block | null {
  * One per store, so a single store's twenty product pages cannot fill the row.
  */
 export function similarTo(detail: DetailIndex, block: Block, limit = 12): Block[] {
-  const pool = detail.byType.get(`${block.viewport}:${baseType(block.typeHint)}`) ?? [];
+  const pool = detail.byType.get(`${block.viewport}:${baseType(typeOf(block))}`) ?? [];
   const bucket = bucketFor(block.bg);
   const ratio = block.h / block.w;
 

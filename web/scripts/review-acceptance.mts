@@ -310,11 +310,17 @@ try {
     `${res.status} ${JSON.stringify(now)}`);
   check("the record says what was set, what it replaced and why", out.review.action === "retag" && out.review.proposedType === wanted && out.review.issue === "wrong-type"
     && out.review.resolutionNote === `Type set to ${wanted} (was ${e.type}).` && JSON.stringify(now.tags) === JSON.stringify(was.tags), out.review.resolutionNote);
+  // The block as every list sends it (toBlock): its label, its "Found in" chip and "similar" read blockType.
+  const { findBlock } = await import("@/server/blocks");
+  const sent = await findBlock(e.id, "http://localhost");
+  const captured = (await one<{ type_hint: string }>("SELECT type_hint FROM blocks WHERE id=$1", [e.id]))!.type_hint;
+  check("the block is sent with the corrected type, its capture name untouched", sent?.blockType === wanted && sent.typeHint === captured, JSON.stringify({ blockType: sent?.blockType, typeHint: sent?.typeHint }));
   const shown = await (await reviewsRoute.GET(req(`/api/reviews?block=${e.id}`, { cookie: staff }))).json();
   check("the panel is told the type is now a person's", shown.type === wanted && shown.tagSource === "manual" && shown.items[0].review.proposedType === wanted);
   res = await reviewRoute.PATCH(req(`/api/reviews/${out.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: out.review.id }));
   now = await tagging(e.id);
   check("undo gives the block back exactly what it had, and back to the tagger", res.status === 200 && JSON.stringify(now) === JSON.stringify(was), JSON.stringify(now));
+  check("and the block is sent as it was before", ((await findBlock(e.id, "http://localhost"))?.blockType ?? null) === was.block_type);
   check("refused: a type or a style tag outside the taxonomy, or no type",
     (await bad({ blockId: e.id, action: "retag", type: "my-own-type" })) === 400 && (await bad({ blockId: e.id, action: "retag", type: "hero", tags: ["shiny"] })) === 400
     && (await bad({ blockId: e.id, action: "retag" })) === 400 && JSON.stringify(await tagging(e.id)) === JSON.stringify(was));

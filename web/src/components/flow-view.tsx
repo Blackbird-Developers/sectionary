@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { PREVIEW_BLUR, useAccess, usePreviewOnly } from "@/lib/account";
 import { assetUrl } from "@/lib/data-source";
 import { loadPageBlocks, loadSiteView, wallSource } from "@/lib/load-blocks";
-import { labelFor, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
 import { platformLabel } from "@/lib/stores";
 import { cartStateOf, flowOf, pageView, FLOW_STEPS, type CartState, type Flow, type FlowStep, type FlowStepType, type PageView, type Viewport } from "@/lib/flows";
 import { BackLink } from "@/components/back-link";
@@ -874,7 +874,7 @@ function PageBody({ page, shown, markers, onBlock }: { page: ProfilePage; shown:
   return (
     <ol aria-label="Blocks on this page" className="bg-card">
       {shown.blocks.map((b, i) => {
-        const name = labelFor(b.typeHint);
+        const name = labelFor(typeOf(b));
         return (
           <li key={b.id}>
             <Link

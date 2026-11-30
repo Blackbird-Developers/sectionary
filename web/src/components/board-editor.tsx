@@ -12,7 +12,7 @@ import { EmptyTab, GRID } from "@/components/saved-library";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { boardStore, itemKey, tabOf, type SavedTab } from "@/lib/boards";
-import { labelFor, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, type Block } from "@/lib/blocks";
 import { markReturn } from "@/lib/return-to";
 import type { Board, BoardItem } from "@/contracts/api";
 
@@ -355,7 +355,7 @@ function ItemList({
   const move = (from: number, to: number) => {
     onMove(from, to);
     const item = items[from];
-    const name = item?.block ? labelFor(item.block.typeHint) : item?.site?.brand;
+    const name = item?.block ? labelFor(typeOf(item.block)) : item?.site?.brand;
     if (live.current && name) live.current.textContent = `${name} moved to position ${to + 1} of ${items.length}.`;
   };
 
@@ -408,7 +408,7 @@ function ItemList({
                 <Link
                   href={`/?open=${encodeURIComponent(b.id)}`}
                   onClick={() => markReturn(b.id)}
-                  aria-label={`Open ${labelFor(b.typeHint)} from ${b.host}`}
+                  aria-label={`Open ${labelFor(typeOf(b))} from ${b.host}`}
                   className="w-24 shrink-0 cursor-zoom-in overflow-hidden rounded-md border outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring sm:w-44"
                   style={{ background: b.bg }}
                 >
@@ -430,7 +430,7 @@ function ItemList({
               )}
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-[12px]">
-                  <span className="font-medium">{b ? labelFor(b.typeHint) : it.site ? it.site.brand : "Block"}</span>
+                  <span className="font-medium">{b ? labelFor(typeOf(b)) : it.site ? it.site.brand : "Block"}</span>
                   <span className="min-w-0 truncate text-muted-foreground">
                     {b ? `${b.host} · ${b.viewport === "mobile" ? "mobile" : "web"}` : it.site ? `${it.site.host} · site` : ""}
                   </span>

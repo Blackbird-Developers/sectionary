@@ -9,6 +9,7 @@ import { useAccess } from "@/lib/account";
 import { TimeMachineControls, type TimeMachine } from "@/components/time-machine";
 import { cn } from "@/lib/utils";
 import { labelFor, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { useBlockType } from "@/lib/reviews";
 import { platformLabel } from "@/lib/stores";
 import { bucketFor, COLOUR_LABEL } from "@/lib/colour";
 import { countOf, type TechCounts, type TechKey } from "@/lib/tech";
@@ -65,6 +66,7 @@ export function BlockInfoPanel({
   const access = useAccess();
   const bucket = bucketFor(focus.bg);
   const pageLabel = PAGE_TYPE_LABEL[focus.pageType] ?? focus.pageType;
+  const kind = useBlockType(focus);
   return (
     <>
       {tabs.length > 1 && (
@@ -129,7 +131,7 @@ export function BlockInfoPanel({
               {focus.pageTitle && <span className="block truncate text-[12px] text-muted-foreground">{focus.pageTitle}</span>}
             </dd>
             <dt className="text-muted-foreground">Block</dt>
-            <dd>{labelFor(focus.typeHint)}</dd>
+            <dd>{labelFor(kind)}</dd>
             <dt className="text-muted-foreground">Style</dt>
             <dd>
               {platformLabel(focus.platform)}

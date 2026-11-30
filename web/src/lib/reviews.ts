@@ -1,4 +1,6 @@
+import { useSyncExternalStore } from "react";
 import type { Block } from "@/contracts/block";
+import { typeOf } from "@/lib/blocks";
 import type { ReviewCheck, ReviewRecord } from "@/lib/review-rules";
 
 // Block reviews in the browser (staff only): the shapes /api/reviews answers with, and the calls.
@@ -89,3 +91,42 @@ export function setFlagged(blockId: string, on: boolean): void {
 }
 export const subscribeFlagged = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const flaggedSnapshot = () => snapshot;
+
+// Types a reviewer set (or the flag panel read) in this browser. The wall's blocks were fetched
+// before the correction and the API answers from a cache for ten minutes after it (server/
+// response-cache.ts), so without this the block would keep its old name, and go back to it on a
+// reload. Kept for half an hour, across tabs and reloads: by then every answer has the new type.
+const TYPES_KEY = "blimp:block-types";
+const TYPES_KEEP_MS = 30 * 60_000;
+const types = new Map<string, { type: string; at: number }>();
+const typeListeners = new Set<() => void>();
+if (typeof window !== "undefined") {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(TYPES_KEY) ?? "{}") as Record<string, { type: string; at: number }>;
+    for (const [id, entry] of Object.entries(saved)) {
+      if (typeof entry?.type === "string" && Date.now() - entry.at < TYPES_KEEP_MS) types.set(id, entry);
+    }
+  } catch {
+    // No storage, or not ours: start empty.
+  }
+}
+
+/** Record a block's type as the server has it now: after a correction, its undo, or a read of the block. */
+export function setKnownType(blockId: string, type: string): void {
+  if (types.get(blockId)?.type === type) return;
+  types.set(blockId, { type, at: Date.now() });
+  try {
+    window.localStorage.setItem(TYPES_KEY, JSON.stringify(Object.fromEntries([...types].filter(([, e]) => Date.now() - e.at < TYPES_KEEP_MS))));
+  } catch {
+    // Storage is full or off: the correction still shows until the page is left.
+  }
+  typeListeners.forEach((l) => l());
+}
+const subscribeTypes = (listener: () => void) => { typeListeners.add(listener); return () => { typeListeners.delete(listener); }; };
+
+/** The type to name a block by: what this browser saw set in the last half hour, else the block's own (typeOf). */
+export function useBlockType(block: Pick<Block, "id" | "typeHint" | "blockType">): string {
+  // One block's entry is the snapshot, so a correction redraws that block's labels and no other card.
+  const known = useSyncExternalStore(subscribeTypes, () => types.get(block.id)?.type, () => undefined);
+  return known ?? typeOf(block);
+}

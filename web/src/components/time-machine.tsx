@@ -7,7 +7,7 @@ import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { API_MODE, assetUrl } from "@/lib/data-source";
 import type { BlockHistory } from "@/contracts/api";
-import { labelFor, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, type Block } from "@/lib/blocks";
 
 type Capture = BlockHistory["captures"][number];
 type Mode = "side" | "swipe";
@@ -58,13 +58,13 @@ function Shot({ capture, view, block }: { capture: Capture; view: View; block: B
   if (!shot) {
     return (
       <div className="grid aspect-[4/3] place-items-center rounded-md border border-dashed p-4 text-center text-[12px] text-muted-foreground">
-        {view === "page" ? "No full-page screenshot for this capture." : `No ${labelFor(block.typeHint).toLowerCase()} on the page that day.`}
+        {view === "page" ? "No full-page screenshot for this capture." : `No ${labelFor(typeOf(block)).toLowerCase()} on the page that day.`}
       </div>
     );
   }
   return (
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={assetUrl(shot.src)} alt={`${view === "page" ? "Full page" : labelFor(block.typeHint)} on ${date(capture.capturedAt)}`} width={shot.w} height={shot.h} className="block h-auto w-full" style={{ background: capture.block?.bg }} />
+    <img src={assetUrl(shot.src)} alt={`${view === "page" ? "Full page" : labelFor(typeOf(block))} on ${date(capture.capturedAt)}`} width={shot.w} height={shot.h} className="block h-auto w-full" style={{ background: capture.block?.bg }} />
   );
 }
 

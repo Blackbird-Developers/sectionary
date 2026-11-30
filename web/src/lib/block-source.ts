@@ -16,7 +16,7 @@ import type { BlocksQuery, BlocksResponse } from "@/contracts/api";
 // Relative, not "@/lib/colour": this is a value import, so Node cannot strip
 // it the way it strips the type imports above, and it does not know the alias.
 import { bucketFor } from "./colour.ts";
-import { shownBlocks } from "./blocks.ts";
+import { shownBlocks, typeOf } from "./blocks.ts";
 
 /**
  * BlocksQuery as SEC-16 needs it. Three gaps against contract v1, all of them
@@ -89,7 +89,7 @@ function dimensions(query: WallQuery): Dimension[] {
   const q = query.q?.trim().toLowerCase() ?? "";
   return [
     { key: "page", wanted: values(query.page), faceted: true, of: (b) => [b.pageType] },
-    { key: "block", wanted: values(query.block), faceted: true, of: (b) => [b.typeHint] },
+    { key: "block", wanted: values(query.block), faceted: true, of: (b) => [typeOf(b)] },
     { key: "vp", wanted: values(query.vp), faceted: true, of: (b) => [b.viewport] },
     { key: "platform", wanted: values(query.platform), faceted: true, of: (b) => (b.platform ? [b.platform] : []) },
     { key: "theme", wanted: values(query.theme), faceted: true, of: (b) => (b.theme ? [b.theme] : []) },
@@ -112,7 +112,7 @@ function dimensions(query: WallQuery): Dimension[] {
       wanted: q ? [q] : [],
       faceted: false,
       // Matching happens in passes() below; the values here are what we search.
-      of: (b) => [b.headline ?? "", b.text, b.typeHint],
+      of: (b) => [b.headline ?? "", b.text, b.typeHint, b.blockType ?? ""],
     },
   ];
 }
