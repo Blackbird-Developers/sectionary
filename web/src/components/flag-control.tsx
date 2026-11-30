@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { Check, EyeOff, Flag, RotateCcw, Undo2 } from "lucide-react";
+import { Check, EyeOff, Flag, RotateCcw, Tag, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { labelFor, type Block } from "@/lib/blocks";
 import { ACTION_LABEL, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
-import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, subscribeFlagged, type NewReview, type ReviewListItem } from "@/lib/reviews";
+import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, subscribeFlagged, type BlockState, type NewReview } from "@/lib/reviews";
+
+/** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
+export const RetagPicker = lazy(() => import("@/components/retag-picker"));
 
 /**
  * Whether a block has a review waiting, for the marker staff see on the wall. One request per page
@@ -96,7 +99,9 @@ export function FlagMarker({ blockId, className }: { blockId: string; className?
 type Done = { text: string; reviewId: string };
 
 function FlagPanel({ block, up }: { block: Block; up: boolean }) {
-  const [state, setState] = useState<{ hidden: boolean; reason: string | null; items: ReviewListItem[] } | null>(null);
+  const [state, setState] = useState<BlockState | null>(null);
+  // Correcting the type: the picker takes the place of the form.
+  const [retagging, setRetagging] = useState(false);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [comment, setComment] = useState("");
   const [section, setSection] = useState(false);
@@ -126,6 +131,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
     try {
       const out = await reviewApi.create(body);
       setConfirm(null);
+      setRetagging(false);
       setDone({ text: summary(out.review, out.retake), reviewId: out.review.id });
       await refresh();
     } catch (e) {
@@ -154,6 +160,8 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
     blockId: block.id, action, issue, comment: comment.trim() || undefined, apply,
     ...(action === "hide" && section && { scope: "section" as const }),
   });
+  const retag = (type: string, tags: string[] | undefined, apply: boolean) =>
+    send({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: comment.trim() || undefined, apply });
   const pageFault = Boolean(issue && PAGE_ISSUES.includes(issue));
   const ready = Boolean(issue) && !(issue === "other" && !comment.trim()) && !busy;
   const kind = labelFor(block.typeHint);
@@ -186,6 +194,13 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
         </div>
       )}
 
+      {state && (
+        <p className="mt-2 text-[12px] text-muted-foreground">
+          Type: <span className="font-medium text-foreground">{labelFor(state.type)}</span>
+          {state.tagSource === "manual" ? " · set by hand, kept from the tagger" : state.blockType ? " · from the tagger" : " · not tagged yet, named at capture"}
+        </p>
+      )}
+
       {done ? (
         <div className="mt-3 flex items-start gap-2">
           <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
@@ -213,6 +228,19 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
               Cancel
             </Button>
           </div>
+        </div>
+      ) : retagging ? (
+        <div className="mt-3">
+          <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
+            <RetagPicker
+              current={state?.blockType ?? null}
+              tags={state?.tags ?? []}
+              busy={busy}
+              onPick={(type, tags) => retag(type, tags, true)}
+              onSuggest={(type, tags) => retag(type, tags, false)}
+              onCancel={() => setRetagging(false)}
+            />
+          </Suspense>
         </div>
       ) : (
         <>
@@ -266,6 +294,9 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
             <Button size="sm" variant="ghost" disabled={!ready || state?.hidden === true} onClick={() => send(review("hide", false))} title="Leave it on the wall and put it in the queue for someone to decide">
               <Flag /> Flag only
             </Button>
+            <Button size="sm" variant="ghost" disabled={busy || !state} onClick={() => setRetagging(true)} title="The block is fine but its type is wrong: pick the right one">
+              <Tag /> Correct type
+            </Button>
           </div>
         </>
       )}
@@ -298,7 +329,8 @@ export function ReviewLine({ review: r }: { review: ReviewRecord }) {
   return (
     <>
       <span className="font-medium">{ACTION_LABEL[r.action]}</span>
-      {r.issue && <span> · {issueLabel(r.issue)}</span>}
+      {r.proposedType && <span> → {labelFor(r.proposedType)}</span>}
+      {r.issue && !(r.action === "retag" && r.issue === "wrong-type") && <span> · {issueLabel(r.issue)}</span>}
       {r.score != null && <span className="font-mono text-[11px] tabular-nums"> ({r.score}/5)</span>}
       <span className="text-muted-foreground">
         {" "}

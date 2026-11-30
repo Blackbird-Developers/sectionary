@@ -2,6 +2,7 @@ import type postgres from "postgres";
 import { blockColumns, blockJoins, LATEST, toBlock, UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
 import { refreshWallSoon } from "@/server/wall";
+import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
   cleanReview, hiddenReason, hideChecks, isIssue,
   type CaptureKey, type ReviewCheck, type ReviewRecord, type ReviewStatus,
@@ -38,6 +39,9 @@ export function reviewErrorResponse(error: unknown) {
   return Response.json({ error: error.message, code: error.code, ...(error.checks && { checks: error.checks }) }, { status: error.status, headers: { "cache-control": "no-store" } });
 }
 
+/** What a retag may set: the tagger's own closed lists. */
+const TAG_LISTS = { types: BLOCK_TYPES as readonly string[], tags: STYLE_TAGS as readonly string[] };
+
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : d == null ? null : String(d));
 const idOf = (by: Reviewer) => (by.kind === "person" ? by.id : null);
 /** A jsonb parameter. Not a JSON string cast in SQL: the driver would encode the string again and store it as one. */
@@ -49,7 +53,8 @@ export function toReview(r: Record<string, unknown>): ReviewRecord {
     scope: r.scope as ReviewRecord["scope"], parentId: (r.parent_id as string | null) ?? null,
     reviewer: { kind: r.reviewer_kind as "person" | "agent", label: r.reviewer_label as string },
     action: r.action as ReviewRecord["action"], issue: (r.issue as string | null) ?? null, score: (r.score as number | null) ?? null,
-    comment: (r.comment as string | null) ?? null, status: r.status as ReviewStatus,
+    comment: (r.comment as string | null) ?? null, proposedType: (r.proposed_type as string | null) ?? null,
+    proposedTags: Array.isArray(r.proposed_tags) ? (r.proposed_tags as string[]) : null, status: r.status as ReviewStatus,
     resolvedBy: (r.resolved_by as string | null) ?? null, resolvedAt: iso(r.resolved_at), resolutionNote: (r.resolution_note as string | null) ?? null,
     checks: Array.isArray(r.checks) ? (r.checks as ReviewCheck[]) : [], hid: Array.isArray(r.applied_blocks) ? r.applied_blocks.length : 0,
     createdAt: iso(r.created_at)!,
@@ -62,12 +67,14 @@ const SECTION = (sql: Sql) => sql`regexp_replace(coalesce(b.block_type, b.type_h
 type Facts = {
   id: string; viewport: string; index: number; top: number; height: number; hidden: boolean; type: string; section: string;
   url: string; siteId: string; host: string; pageHeight: number | null;
+  /** The tagger's or a reviewer's type (null when untagged), its style tags, and whose they are. */
+  blockType: string | null; tags: string[]; tagSource: string;
 };
 
 /** What the rules need to know about a block, read inside the transaction that will change it. */
 async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null> {
   const [r] = await tx`SELECT b.id, b.viewport, b.block_index, b.top, b.height, b.wall_hidden, coalesce(b.block_type, b.type_hint) AS type, ${SECTION(sql)} AS section,
-      p.url, s.id AS site_id, s.host,
+      p.url, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
       (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS cut_height,
       (CASE WHEN b.viewport='mobile' THEN c.mobile ELSE c.desktop END)->>'fullHeight' AS full_height
     FROM ${blockJoins(sql)} WHERE b.id=${blockId}`;
@@ -75,7 +82,8 @@ async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null>
   const full = Number(r.full_height);
   const pageHeight = Math.max(Number.isFinite(full) ? full : 0, Number(r.cut_height) || 0);
   return { id: r.id, viewport: r.viewport, index: r.block_index, top: r.top, height: r.height, hidden: r.wall_hidden, type: r.type, section: r.section,
-    url: r.url, siteId: r.site_id, host: r.host, pageHeight: pageHeight > 0 ? pageHeight : null };
+    url: r.url, siteId: r.site_id, host: r.host, pageHeight: pageHeight > 0 ? pageHeight : null,
+    blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source as string };
 }
 
 const keyOf = (f: Facts): CaptureKey => ({ host: f.host, url: f.url, viewport: f.viewport, index: f.index, top: f.top, height: f.height, type: f.type });
@@ -103,6 +111,20 @@ async function applyHide(sql: Sql, tx: Tx, f: Facts, issue: string | null, comme
     ? `Hid ${ids.length} ${f.section} block${ids.length === 1 ? "" : "s"} of ${f.host} (${f.viewport}) from the wall.`
     : ids.length ? "Hidden from the wall." : "It was already hidden.";
   return { ids, note, checks: checks.map((c) => (c.confirm ? { ...c, overridden: true } : c)) };
+}
+
+/**
+ * Set a block's type (and style tags, when given) by hand, and lock them: tag_source 'manual' keeps
+ * both taggers off it from here on (migration 0023). Returns what it had before, for undo.
+ */
+async function applyRetag(tx: Tx, f: Facts, type: string, tags: string[] | null) {
+  await tx`UPDATE blocks SET block_type=${type}, tags=${pgArray(tags ?? f.tags)}::text[], tag_source='manual', tag_locked_at=now(), updated_at=now() WHERE id=${f.id}`;
+  return {
+    note: f.type === type ? `Type confirmed as ${type}, and kept from the tagger.` : `Type set to ${type} (was ${f.type}).`,
+    previous: { type: f.blockType, tags: f.tags, source: f.tagSource },
+    // The wall groups and filters by type: only a changed one needs its set rebuilt.
+    changed: f.blockType !== type,
+  };
 }
 
 /** Bring blocks back to the wall, and close the hide reviews that have nothing left hidden. */
@@ -145,7 +167,7 @@ const wallChanged = refreshWallSoon;
 export async function createReview(by: Reviewer, input: Record<string, unknown>): Promise<ReviewOutcome> {
   const blockId = typeof input.blockId === "string" ? input.blockId : "";
   if (!UUID.test(blockId)) throw new ReviewError("Block not found", 404, "NOT_FOUND");
-  const clean = cleanReview(input);
+  const clean = cleanReview(input, TAG_LISTS);
   if ("error" in clean) throw new ReviewError(clean.error, 400, "BAD_REQUEST");
   const apply = input.apply !== false;
   const confirmed = Array.isArray(input.confirm) ? input.confirm.map(String) : [];
@@ -154,15 +176,23 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
     const f = await factsOf(sql, tx, blockId);
     if (!f) throw new ReviewError("Block not found", 404, "NOT_FOUND");
     const key = keyOf(f);
-    const insert = async (v: { scope: string; status: ReviewStatus; note: string | null; checks: ReviewCheck[]; ids: string[] }) => {
+    const insert = async (v: { scope: string; status: ReviewStatus; note: string | null; checks: ReviewCheck[]; ids: string[]; previous?: { type: string | null; tags: string[]; source: string } }) => {
       const done = v.status !== "open";
       const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
-          status, resolved_by, resolved_by_id, resolved_at, resolution_note, checks, applied_blocks)
+          status, resolved_by, resolved_by_id, resolved_at, resolution_note, checks, applied_blocks, proposed_type, proposed_tags, previous_type, previous_tags, previous_source)
         VALUES (${f.id}, ${json(key)}, ${v.scope}, ${by.kind}, ${idOf(by)}, ${by.label}, ${clean.action}, ${clean.issue}, ${clean.comment},
-          ${v.status}, ${done ? by.label : null}, ${done ? idOf(by) : null}, ${done ? sql`now()` : null}, ${v.note}, ${json(v.checks)}, ${pgArray(v.ids)}::uuid[])
+          ${v.status}, ${done ? by.label : null}, ${done ? idOf(by) : null}, ${done ? sql`now()` : null}, ${v.note}, ${json(v.checks)}, ${pgArray(v.ids)}::uuid[],
+          ${clean.type}, ${clean.tags ? sql`${pgArray(clean.tags)}::text[]` : null},
+          ${v.previous?.type ?? null}, ${v.previous ? sql`${pgArray(v.previous.tags)}::text[]` : null}, ${v.previous?.source ?? null})
         RETURNING *`;
       return toReview(row);
     };
+
+    if (clean.action === "retag" && apply) {
+      const done = await applyRetag(tx, f, clean.type!, clean.tags);
+      const review = await insert({ scope: "block", status: "applied", note: done.note, checks: [], ids: [f.id], previous: done.previous });
+      return { review, retake: null, hidden: f.hidden, changed: done.changed };
+    }
 
     if (clean.action === "hide" && apply) {
       const done = await applyHide(sql, tx, f, clean.issue, clean.comment, clean.scope, confirmed);
@@ -176,7 +206,7 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       const review = await insert({ scope: "block", status: "applied", note: back.length ? "Brought back to the wall." : "Kept on the wall.", checks: [], ids: back });
       return { review, retake: null, hidden: false, changed: back.length > 0 };
     }
-    // A hide recorded as a flag, or a page retake: both wait.
+    // A hide or a retag recorded as a flag, or a page retake: all wait.
     const review = await insert({ scope: clean.action === "retake" ? "page" : clean.scope, status: "open", note: null, checks: [], ids: [] });
     return { review, retake: null, hidden: f.hidden, changed: false };
   });
@@ -220,6 +250,15 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
         const review = await close(to, undone, sql`, applied_blocks='{}', checks='[]'`);
         return { review, retake: null, hidden: await hiddenNow(), changed: back.length > 0 };
       }
+      if (row.action === "retag" && row.status === "applied") {
+        // Back to the type, the tags and the owner (the tagger, or an earlier correction) it had before.
+        const source = (row.previous_source as string | null) ?? "ai";
+        await tx`UPDATE blocks SET block_type=${(row.previous_type as string | null) ?? null}, tags=${pgArray((row.previous_tags as string[] | null) ?? [])}::text[],
+            tag_source=${source}, tag_locked_at=${source === "manual" ? sql`tag_locked_at` : null}, updated_at=now()
+          WHERE id=ANY(${pgArray(applied)}::uuid[])`;
+        const review = await close(to, undone, sql`, applied_blocks='{}'`);
+        return { review, retake: null, hidden: await hiddenNow(), changed: true };
+      }
       if (row.action === "keep" && row.status === "applied" && applied.length) {
         // It brought blocks back: hide them again, for the reason the hide it reversed gave.
         const [was] = await tx`SELECT id, issue, comment, score FROM block_reviews WHERE action='hide' AND applied_blocks && ${pgArray(applied)}::uuid[] ORDER BY created_at DESC LIMIT 1`;
@@ -248,8 +287,21 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const retake = cause ? await openRetake(tx, by, { blockId: f.id, key: keyOf(f), issue, comment: `Opened automatically: ${cause.message}`, parentId: id }) : null;
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
+    if (decision === "retag") {
+      if (row.action === "retake") throw new ReviewError("A page retake cannot be turned into a type correction. Flag the block itself.", 400, "BAD_REQUEST");
+      const f = blockId ? await factsOf(sql, tx, blockId) : null;
+      if (!f) throw new ReviewError("The block was replaced by a newer capture.", 409, "BLOCK_GONE");
+      // The decider's own pick, or what the flag proposed.
+      const clean = cleanReview({ action: "retag", type: input.type ?? row.proposed_type, tags: input.tags ?? row.proposed_tags ?? undefined, issue: row.issue }, TAG_LISTS);
+      if ("error" in clean) throw new ReviewError(clean.error, 400, "BAD_REQUEST");
+      const done = await applyRetag(tx, f, clean.type!, clean.tags);
+      const review = await close("applied", note ? `${done.note} ${note}` : done.note,
+        sql`, action='retag', issue=${clean.issue}, scope='block', proposed_type=${clean.type}, proposed_tags=${clean.tags ? sql`${pgArray(clean.tags)}::text[]` : null},
+          previous_type=${done.previous.type}, previous_tags=${pgArray(done.previous.tags)}::text[], previous_source=${done.previous.source}, applied_blocks=${pgArray([f.id])}::uuid[]`);
+      return { review, retake: null, hidden: f.hidden, changed: done.changed };
+    }
     if (decision === "keep") {
-      const review = await close("rejected", note ?? (row.action === "retake" ? "No retake needed." : "Kept on the wall."));
+      const review = await close("rejected", note ?? (row.action === "retake" ? "No retake needed." : row.action === "retag" ? "Type left as it is." : "Kept on the wall."));
       return { review, retake: null, hidden: await hiddenNow(), changed: false };
     }
     if (decision === "retake") {
@@ -263,7 +315,7 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const review = await close("needs_person", note);
       return { review, retake: null, hidden: await hiddenNow(), changed: false };
     }
-    throw new ReviewError("decision must be hide, keep, retake, needs_person or undo", 400, "BAD_REQUEST");
+    throw new ReviewError("decision must be hide, keep, retake, retag, needs_person or undo", 400, "BAD_REQUEST");
   });
   if (outcome.changed) wallChanged(sql);
   return outcome;
@@ -293,11 +345,14 @@ export async function listReviews(q: { reviewerId?: string; blockId?: string; st
   };
 }
 
-/** Whether a block is hidden from the wall now; null when there is no such block. */
-export async function blockHidden(blockId: string): Promise<{ hidden: boolean; reason: string | null } | null> {
+/** A block as the flag panel needs it: hidden from the wall or not, its type and style tags, and whose those are. Null when there is no such block. */
+export async function blockState(blockId: string): Promise<{ hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual" } | null> {
   if (!UUID.test(blockId)) return null;
-  const [r] = await database()`SELECT wall_hidden, wall_hidden_reason FROM blocks WHERE id=${blockId}`;
-  return r ? { hidden: r.wall_hidden === true, reason: (r.wall_hidden_reason as string | null) ?? null } : null;
+  const [r] = await database()`SELECT wall_hidden, wall_hidden_reason, block_type, type_hint, tags, tag_source FROM blocks WHERE id=${blockId}`;
+  return r ? {
+    hidden: r.wall_hidden === true, reason: (r.wall_hidden_reason as string | null) ?? null, type: (r.block_type as string | null) ?? (r.type_hint as string),
+    blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source === "manual" ? "manual" : "ai",
+  } : null;
 }
 
 /** The blocks with a review waiting, for the marker staff see on the wall. */
@@ -307,7 +362,7 @@ export async function flaggedBlockIds(): Promise<string[]> {
 }
 
 export const QUEUE_SOURCES: readonly QueueSource[] = ["open", "retakes", "hidden", "unreviewed", "ai-unsure"];
-export type QueueQuery = { source: QueueSource; host?: string; page?: string; block?: string; issue?: string; vp?: string; limit?: number; offset?: number };
+export type QueueQuery = { source: QueueSource; host?: string; page?: string; block?: string; issue?: string; vp?: string; by?: string; limit?: number; offset?: number };
 
 // The queue never reads the blocks table to decide what is in a pile. On production one pass over
 // blocks takes 3 to 19 s (the notes in migration 0018), and the first version made up to three at
@@ -344,7 +399,8 @@ export async function reviewCounts(): Promise<Record<QueueSource, number>> {
  *   unreviewed  blocks on the wall nobody has reviewed, in the wall's own order
  *   ai-unsure   an agent's answers it was not sure of (a middle score, or "needs a person") with no person's review since
  *
- * Filters read what the pile is picked from: a review's capture_key (where the reviewed block
+ * `by` ("agent" or "person") keeps one kind of reviewer's reviews: on the hidden pile, "agent" is
+ * what an AI review hid. Filters read what the pile is picked from: a review's capture_key (where the reviewed block
  * sat), or wall_shown's own columns. A section hide covers blocks on several pages; the page-type
  * filter goes by the page of the block that was flagged.
  */
@@ -359,6 +415,8 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
     q.block ? sql`regexp_replace(r.capture_key->>'type', '-part$', '')=${q.block}` : null,
     q.page ? sql`EXISTS (SELECT 1 FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=r.capture_key->>'host' AND p.url=r.capture_key->>'url' AND p.type=${q.page})` : null,
     q.issue ? sql`r.issue=${q.issue}` : null,
+    // Whose review it is. On the hidden pile, "agent" is what an AI review hid.
+    q.by === "agent" || q.by === "person" ? sql`r.reviewer_kind=${q.by}` : null,
   ]);
   const reviews = (cond: postgres.Fragment) => ({
     from: sql`FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${cond} AND ${byReview}`,
@@ -393,7 +451,7 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
       WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND ${side === "above" ? sql`x.block_index < b.block_index ORDER BY x.block_index DESC` : sql`x.block_index > b.block_index ORDER BY x.block_index`}
       LIMIT 1) ${sql(side)} ON true`;
   const [rows, history] = await Promise.all([
-    sql`SELECT ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, c.captured_at,
+    sql`SELECT ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, b.block_type, b.tags, b.tag_source, c.captured_at,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS page_blocks,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND x.block_index<=b.block_index) AS page_at,
         above.id AS a_id, above.thumbnail_key AS a_thumb, above.image_key AS a_src, above.width AS a_w, above.height AS a_h, above.background AS a_bg, above.type AS a_type,
@@ -417,6 +475,9 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
     items.push({
       block: { ...toBlock(r), top: r.top as number },
       type: r.type as string,
+      blockType: (r.block_type as string | null) ?? null,
+      tags: (r.tags as string[] | null) ?? [],
+      tagSource: r.tag_source === "manual" ? "manual" : "ai",
       hidden: r.wall_hidden === true,
       hiddenReason: (r.wall_hidden_reason as string | null) ?? null,
       capturedAt: iso(r.captured_at),

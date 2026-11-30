@@ -43,7 +43,7 @@ test("every migration applies on a fresh Postgres 17, in order", () => {
     "0009_accounts_billing.sql", "0010_trial_two_step.sql", "0011_security_hardening.sql", "0012_app_role.sql", "0013_api_keys.sql",
     "0014_design_metadata.sql", "0015_block_clips.sql", "0016_saved_library_and_sites.sql",
     "0017_wall_covering_indexes.sql", "0018_wall_shown.sql", "0019_blocks_wall_hidden.sql",
-    "0020_onboarding.sql", "0021_onboarding_existing_accounts.sql", "0022_block_reviews.sql",
+    "0020_onboarding.sql", "0021_onboarding_existing_accounts.sql", "0022_block_reviews.sql", "0023_manual_tags.sql",
   ]);
 });
 
@@ -135,4 +135,26 @@ test("the ledger and the eval's latest answers read back what was stored", async
   assert.equal(answers.get(ids[2])?.blockType, "buy-box");
   assert.equal(answers.get(ids[0])?.blockType, "subscription-picker");
   assert.equal(answers.get(ids[1])?.status, "errored"); // msgbatch_2 is its latest
+});
+
+test("a type a person set is never submitted and never overwritten, until it is handed back to the AI", async () => {
+  // A reviewer corrects the block (a retag review, migration 0023).
+  await sql`UPDATE blocks SET block_type = 'hero', tags = '{minimal}', tag_source = 'manual', tag_locked_at = now() WHERE id = ${ids[2]}`;
+  assert.ok(!(await blockInputs(sql, { limit: 10 })).some((b) => b.id === ids[2]), "a run does not pick it up");
+  assert.equal((await blockInputs(sql, { limit: 10, ids: [ids[2]] })).length, 0, "not even when named");
+  assert.equal((await blockInputs(sql, { limit: 10, ids: [ids[2]], locked: true })).length, 1, "the eval, and --retag-locked, may ask about it");
+
+  // An answer that arrives after the correction, from a batch newer than the block's tags.
+  await sql`INSERT INTO tag_batches (id, model, prompt_version, request_count, estimated_cost_usd, submitted_at, run_label) VALUES ('msgbatch_later', 'claude-sonnet-5-5', 'tagger-v1.0', 1, 0.004, now() + interval '1 hour', 'lock')`;
+  await sql`INSERT INTO tag_requests (batch_id, custom_id, block_id, input_hash, estimated_cost_usd) VALUES ('msgbatch_later', ${customIdOf(ids[2])}, ${ids[2]}, 'h-later', 0.004)`;
+  await applyOutcome(sql, "msgbatch_later", customIdOf(ids[2]), ok(tags("footer")), 0.003, "claude-sonnet-5-5");
+  let [b] = await sql`SELECT block_type, tags, tag_source, tag_locked_at IS NOT NULL AS locked FROM blocks WHERE id = ${ids[2]}`;
+  assert.deepEqual(b, { block_type: "hero", tags: ["minimal"], tag_source: "manual", locked: true });
+  const [req] = await sql`SELECT status, response->>'block_type' AS answered FROM tag_requests WHERE batch_id = 'msgbatch_later'`;
+  assert.deepEqual(req, { status: "succeeded", answered: "footer" }, "the answer is kept on the request, for the eval to score");
+
+  // --retag-locked: the one way back.
+  await applyOutcome(sql, "msgbatch_later", customIdOf(ids[2]), ok(tags("footer")), 0.003, "claude-sonnet-5-5", true);
+  [b] = await sql`SELECT block_type, tag_source, tag_locked_at IS NOT NULL AS locked FROM blocks WHERE id = ${ids[2]}`;
+  assert.deepEqual(b, { block_type: "footer", tag_source: "ai", locked: false });
 });

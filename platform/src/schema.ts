@@ -55,7 +55,9 @@ export const blocks = pgTable("blocks", {
   tagModel: text("tag_model"), tagInputHash: text("tag_input_hash"), taggedAt: timestamp("tagged_at", { withTimezone: true }),
   // Off the Blocks page, still on its store's page (migration 0019): wall_shown skips it. Set by npm run hide-blocks.
   wallHidden: boolean("wall_hidden").notNull().default(false), wallHiddenReason: text("wall_hidden_reason"),
-  wallHiddenAt: timestamp("wall_hidden_at", { withTimezone: true }), ...timestamps,
+  wallHiddenAt: timestamp("wall_hidden_at", { withTimezone: true }),
+  // Whose block_type and tags these are (migration 0023): 'manual' once a reviewer corrected them, and then no tagger writes them again.
+  tagSource: text("tag_source").notNull().default("ai"), tagLockedAt: timestamp("tag_locked_at", { withTimezone: true }), ...timestamps,
   // Also blocks_wall_idx and blocks_wall_id_idx, covering indexes for the wall's query: migrations 0017 and 0019 (Drizzle has no INCLUDE).
 }, (t) => [uniqueIndex("blocks_capture_vp_index_uidx").on(t.captureId, t.viewport, t.blockIndex), index("blocks_capture_idx").on(t.captureId), index("blocks_viewport_idx").on(t.viewport), index("blocks_type_hint_idx").on(t.typeHint), index("blocks_block_type_idx").on(t.blockType), index("blocks_tags_gin_idx").using("gin", t.tags)]);
 
@@ -126,6 +128,8 @@ export const blockReviews = pgTable("block_reviews", {
   reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
   action: text("action").notNull(), issue: text("issue"), score: integer("score"), comment: text("comment"),
   proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),
+  // What the block had before a retag was applied (migration 0023), for undo.
+  previousType: text("previous_type"), previousTags: text("previous_tags").array(), previousSource: text("previous_source"),
   status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
   checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]), ...timestamps,

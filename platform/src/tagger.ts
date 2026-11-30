@@ -12,9 +12,15 @@
 //   --untagged-only (run, submit): only blocks with no block_type yet, i.e. what the free
 //   rule tagger (npm run rule-tag) could not label. The cheap way to finish the library.
 //
+//   A block whose type a reviewer corrected (tag_source 'manual', migration 0023) is never
+//   submitted and never written, in any run. --retag-locked (run, submit, collect) is the one
+//   way to hand such blocks back to the AI: it submits them and lets their answers overwrite.
+//
 //   npm run tag-blocks -- eval-create          # pick the 200-block eval set (platform/eval/)
 //   npm run tag-blocks -- eval-sheet           # HTML sheet to label it by hand
 //   npm run tag-blocks -- eval                 # tag all 200, agreement on block_type, fail < 90%
+//   npm run tag-blocks -- eval-corrections     # write every hand-corrected type to platform/eval/tagger-corrections.json;
+//                                              # eval then scores the tagger against those too, as a second line
 //
 // Every command takes --run <label> (default "default"; the eval uses "eval").
 // The cost cap applies per label, to what was spent plus what is in flight.
@@ -59,6 +65,8 @@ const option = (name: string) => { const i = args.indexOf(`--${name}`); return i
 const runLabel = option("run") ?? (command === "eval" ? "eval" : "default");
 const model = resolveModel();
 const EVAL_SET = resolve(import.meta.dirname, "../eval/tagger-eval-set.json");
+/** Every type a reviewer corrected by hand, written by eval-corrections: the same shape as the eval set's blocks. */
+const EVAL_CORRECTIONS = resolve(import.meta.dirname, "../eval/tagger-corrections.json");
 const EVAL_REPORTS = resolve(import.meta.dirname, "../eval/reports");
 const EVAL_THRESHOLD = 0.9;
 const capUsd = Number(runLabel === "eval" ? process.env.TAGGER_EVAL_MAX_COST_USD || 5 : process.env.TAGGER_MAX_COST_USD || 150);
@@ -88,7 +96,8 @@ async function candidates(opts: { ids?: string[]; limit: number; force?: boolean
   let current = 0, waiting = 0;
   let after: string | undefined;
   while (todo.length < opts.limit) {
-    const page = await blockInputs(sql, { after, limit: 1000, ids: opts.ids, untaggedOnly: flag("untagged-only") });
+    // Hand-corrected blocks only for the eval (it names its blocks, and its answers never reach them) or when asked outright.
+    const page = await blockInputs(sql, { after, limit: 1000, ids: opts.ids, untaggedOnly: flag("untagged-only"), locked: Boolean(opts.ids) || flag("retag-locked") });
     if (!page.length) break;
     after = page[page.length - 1].id;
     const ids = page.map((b) => b.id);
@@ -180,7 +189,7 @@ async function collect(): Promise<number> {
       const outcome = parseResult(line.result);
       counts[outcome.status] = (counts[outcome.status] ?? 0) + 1;
       blockIdOf(line.custom_id); // a foreign custom_id is a bug, fail loudly
-      await applyOutcome(sql, b.id, line.custom_id, outcome, outcome.usage ? batchCost(outcome.usage, price) : 0, b.model);
+      await applyOutcome(sql, b.id, line.custom_id, outcome, outcome.usage ? batchCost(outcome.usage, price) : 0, b.model, flag("retag-locked"));
     }
     await markCollected(sql, b.id);
     collected += 1;
@@ -349,6 +358,39 @@ const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.st
   console.log(`Wrote ${out} (${data.length} blocks). Open it in a browser, label every block, then save the download over ${EVAL_SET}.`);
 }
 
+/** The corrections file, or nothing when eval-corrections has not been run. */
+async function readCorrections(): Promise<EvalBlock[]> {
+  try {
+    return (JSON.parse(await readFile(EVAL_CORRECTIONS, "utf8")) as { blocks: EvalBlock[] }).blocks ?? [];
+  } catch (e) {
+    if ((e as { code?: string }).code === "ENOENT") return [];
+    throw e;
+  }
+}
+
+/**
+ * Every block whose type a reviewer set by hand, as eval blocks with that type as the gold label
+ * (migration 0023; the review that set it says who). The file is rewritten whole each time, so a
+ * correction that was undone drops out of it.
+ */
+async function evalCorrections(): Promise<void> {
+  const rows = await sql`
+    SELECT b.id, s.host, p.type AS page_type, p.url AS page_url, b.viewport, b.block_index, b.type_hint, b.headline, left(b.text, 2000) AS text, b.image_key,
+      b.block_type, b.tags,
+      (SELECT r.reviewer_label FROM block_reviews r WHERE r.action = 'retag' AND r.status = 'applied' AND r.applied_blocks @> ARRAY[b.id] ORDER BY r.created_at DESC LIMIT 1) AS reviewer
+    FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+    WHERE b.tag_source = 'manual' AND b.block_type IS NOT NULL ORDER BY s.host, p.url, b.viewport, b.block_index`;
+  const blocks: EvalBlock[] = rows.map((r) => ({
+    key: naturalKey({ host: r.host, pageUrl: r.page_url, viewport: r.viewport, blockIndex: r.block_index }), blockId: r.id,
+    host: r.host, pageType: r.page_type, pageUrl: r.page_url, viewport: r.viewport, blockIndex: r.block_index,
+    typeHint: r.type_hint, headline: r.headline, text: r.text, imageKey: r.image_key,
+    gold: { block_type: r.block_type, style_tags: r.tags ?? [] }, reviewedBy: r.reviewer ?? null,
+  }));
+  await mkdir(dirname(EVAL_CORRECTIONS), { recursive: true });
+  await writeFile(EVAL_CORRECTIONS, JSON.stringify({ version: 1, createdAt: new Date().toISOString(), selection: "every block with tag_source = 'manual'", blocks }, null, 2) + "\n");
+  console.log(`Wrote ${blocks.length} hand-corrected block(s) to ${EVAL_CORRECTIONS}. npm run tag-blocks -- eval scores the tagger against them too.`);
+}
+
 /** Tag every block of the eval set (resumable), then score block_type agreement over all of them. */
 async function evalRun(): Promise<number> {
   const set = JSON.parse(await readFile(EVAL_SET, "utf8")) as EvalSet;
@@ -360,17 +402,22 @@ async function evalRun(): Promise<number> {
     return 2;
   }
 
-  // Find each block in this database: by id, else by its natural key.
-  const live = await blockInputs(sql, { limit: 1_000_000 });
+  // Find each block in this database: by id, else by its natural key. Hand-corrected blocks included: they are asked about, never written.
+  const live = await blockInputs(sql, { limit: 1_000_000, locked: true });
   const byId = new Map(live.map((b) => [b.id, b]));
   const byKey = new Map(live.map((b) => [naturalKey(b), b]));
-  const resolved = set.blocks.map((e) => ({ e, block: byId.get(e.blockId) ?? byKey.get(e.key) ?? null }));
+  const find = (e: EvalBlock) => ({ e, block: byId.get(e.blockId) ?? byKey.get(e.key) ?? null });
+  const resolved = set.blocks.map(find);
   const missing = resolved.filter((r) => !r.block);
-  const ids = resolved.flatMap((r) => (r.block ? [r.block.id] : []));
+  // The reviewers' corrections (eval-corrections), scored as their own line: every fix is a test, but
+  // the 200-block set stays what the 90% threshold was set on. One already in the set is not counted twice.
+  const inSet = new Set(set.blocks.map((b) => b.key));
+  const corrections = (await readCorrections()).filter((c) => c.gold.block_type && (BLOCK_TYPES as string[]).includes(c.gold.block_type) && !inSet.has(c.key)).map(find);
+  const ids = [...resolved, ...corrections].flatMap((r) => (r.block ? [r.block.id] : []));
 
   // Resume: blocks whose latest eval answer came from the same inputs are not asked again.
   const answers = await latestAnswers(sql, runLabel, ids);
-  const toAsk = resolved.filter((r) => r.block && !(["succeeded", "invalid"].includes(answers.get(r.block.id)?.status ?? "") && answers.get(r.block.id)?.inputHash === inputHash(r.block, model)));
+  const toAsk = [...resolved, ...corrections].filter((r) => r.block && !(["succeeded", "invalid"].includes(answers.get(r.block.id)?.status ?? "") && answers.get(r.block.id)?.inputHash === inputHash(r.block, model)));
   if (toAsk.length) {
     const { deferred } = await submit({ ids: toAsk.map((r) => r.block!.id), force: true, dryRun: flag("dry-run") });
     if (flag("dry-run")) return 0;
@@ -383,6 +430,10 @@ async function evalRun(): Promise<number> {
   const predicted = new Map(resolved.flatMap((r) => { const a = r.block && final.get(r.block.id); return a?.blockType ? [[r.e.key, a.blockType] as [string, string]] : []; }));
   const agreement = blockTypeAgreement(gold, predicted);
   const pass = agreement.rate >= EVAL_THRESHOLD && agreement.total >= 200;
+  const fixed = blockTypeAgreement(
+    new Map(corrections.map((r) => [r.e.key, r.e.gold.block_type!])),
+    new Map(corrections.flatMap((r) => { const a = r.block && final.get(r.block.id); return a?.blockType ? [[r.e.key, a.blockType] as [string, string]] : []; })),
+  );
 
   const lines = [
     "",
@@ -393,6 +444,12 @@ async function evalRun(): Promise<number> {
     `**block_type agreement: ${agreement.matched}/${agreement.total} = ${(agreement.rate * 100).toFixed(1)}% — ${pass ? "PASS" : "FAIL"} (threshold ${EVAL_THRESHOLD * 100}%)**`,
     "",
     ...(agreement.confusions.length ? ["| gold | predicted | count |", "|---|---|---|", ...agreement.confusions.map((c) => `| ${c.gold} | ${c.predicted} | ${c.count} |`)] : ["No disagreements."]),
+    ...(fixed.total ? [
+      "",
+      `Reviewers' corrections (tagger-corrections.json): the tagger now agrees with ${fixed.matched}/${fixed.total} = ${(fixed.rate * 100).toFixed(1)}% of the types a person set by hand. Not part of the threshold.`,
+      "",
+      ...(fixed.confusions.length ? ["| corrected to | predicted | count |", "|---|---|---|", ...fixed.confusions.map((c) => `| ${c.gold} | ${c.predicted} | ${c.count} |`)] : []),
+    ] : []),
   ];
   const text = await report(lines);
   await mkdir(EVAL_REPORTS, { recursive: true });
@@ -431,9 +488,10 @@ try {
     }
     case "eval-create": await evalCreate(Number(option("size") ?? 200)); break;
     case "eval-sheet": await evalSheet(resolve(option("out") ?? resolve(import.meta.dirname, "../../data/tagger-eval-review.html"))); break;
+    case "eval-corrections": await evalCorrections(); break;
     case "eval": process.exitCode = await evalRun(); break;
     default:
-      console.log("Usage: npm run tag-blocks -- run | submit [--limit N] [--dry-run] | status | collect | report [--out file] | eval-create | eval-sheet | eval   (each takes --run <label>)");
+      console.log("Usage: npm run tag-blocks -- run | submit [--limit N] [--dry-run] | status | collect | report [--out file] | eval-create | eval-sheet | eval-corrections | eval   (each takes --run <label>)");
       process.exitCode = command ? 1 : 0;
   }
 } finally {

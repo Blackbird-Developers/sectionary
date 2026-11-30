@@ -206,7 +206,10 @@ const db = drizzle(client);
 let imported = 0;
 let blockCount = 0;
 let recaptureCount = 0;
+let retakesClosed = 0;
 const failed: string[] = [];
+// Reviews exist from migration 0022 on; an older database is imported into as before.
+const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_reviews') IS NOT NULL AS reviews`;
 
 try {
   for (const manifestPath of manifestPaths) try {
@@ -252,6 +255,16 @@ try {
         desktop: viewportWithImage(manifest.viewports.desktop, images), mobile: viewportWithImage(manifest.viewports.mobile, images),
         pageStyles: pageStylesWithBuckets(manifest.pageStyles), updatedAt: new Date(),
       }}).returning({ id: captures.id });
+
+      // A page retake a reviewer asked for (migration 0022) is answered by a capture made after it
+      // was asked: it closes here, saying so, and the reviewer sees that under "My reviews".
+      if (hasReviews) {
+        const closed = await tx.execute(sql`UPDATE block_reviews SET status = 'applied', resolved_by = 'import', resolved_at = now(),
+            resolution_note = ${`Captured again on ${manifest.page.capturedAt.slice(0, 10)}.`}, updated_at = now()
+          WHERE action = 'retake' AND status = 'open' AND capture_key->>'host' = ${manifest.site.host.toLowerCase()} AND capture_key->>'url' = ${manifest.page.url}
+            AND created_at < ${manifest.page.capturedAt}::timestamptz`);
+        retakesClosed += closed.count;
+      }
 
       // Insert/update blocks
       for (const block of manifest.blocks) {
@@ -344,7 +357,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.

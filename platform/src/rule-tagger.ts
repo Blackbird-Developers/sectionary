@@ -231,7 +231,7 @@ async function main() {
             const res = await tx`
               UPDATE blocks SET block_type = ${u.type}, ai_response = ${tx.json(u.resp as never)}, tag_model = ${RULES_VERSION},
                 tagged_at = now(), updated_at = now()
-              WHERE id = ${u.id} AND (block_type IS NULL OR tag_model = ${RULES_VERSION})`;
+              WHERE id = ${u.id} AND (block_type IS NULL OR tag_model = ${RULES_VERSION}) AND tag_source <> 'manual'`; // never a type a person set (migration 0023)
             written += res.count;
           }
         });

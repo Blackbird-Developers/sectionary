@@ -81,22 +81,39 @@ export function hiddenReason(issue: string | null | undefined, why?: string | nu
   return `review: ${issue || "hide"}${rated}${text ? `: ${text}` : ""}`.slice(0, 300);
 }
 
-export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown };
-export type CleanReview = { action: Exclude<ReviewAction, "retag">; issue: Issue | null; comment: string | null; scope: "block" | "section" };
+export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown; type?: unknown; tags?: unknown };
+export type CleanReview = {
+  action: ReviewAction; issue: Issue | null; comment: string | null; scope: "block" | "section";
+  /** For a retag: the type to set, and the style tags to set with it (null leaves the block's tags as they are). */
+  type: string | null; tags: string[] | null;
+};
+/** The closed lists a retag picks from: the tagger's own (platform/src/taxonomy.ts). Passed in, so this file stays without imports. */
+export type TagLists = { types: readonly string[]; tags: readonly string[] };
 
-/** A person's review, checked: the cleaned values, or what is wrong with it. */
-export function cleanReview(input: ReviewInput): CleanReview | { error: string } {
+/** A person's review, checked: the cleaned values, or what is wrong with it. A retag needs the lists to check against. */
+export function cleanReview(input: ReviewInput, lists?: TagLists): CleanReview | { error: string } {
   const { action } = input;
-  if (action === "retag") return { error: "Correcting a block's type comes with manual tagging; it is not available yet." };
-  if (action !== "keep" && action !== "hide" && action !== "retake") return { error: "action must be keep, hide or retake" };
+  if (action !== "keep" && action !== "hide" && action !== "retake" && action !== "retag") return { error: "action must be keep, hide, retake or retag" };
   const comment = typeof input.comment === "string" ? input.comment.replace(/\s+/g, " ").trim().slice(0, 2000) || null : null;
   if (input.issue != null && input.issue !== "" && !isIssue(input.issue)) return { error: `issue must be one of: ${ISSUES.map((i) => i.key).join(", ")}` };
-  const issue = isIssue(input.issue) ? input.issue : null;
+  let issue = isIssue(input.issue) ? input.issue : null;
+  let type: string | null = null, tags: string[] | null = null;
+  if (action === "retag") {
+    if (!lists) return { error: "A retag needs the list of block types to check against." };
+    if (typeof input.type !== "string" || !lists.types.includes(input.type)) return { error: "Pick the block type from the list." };
+    type = input.type;
+    if (input.tags != null) {
+      if (!Array.isArray(input.tags) || input.tags.some((t) => typeof t !== "string" || !lists.tags.includes(t))) return { error: "Style tags must come from the list." };
+      tags = [...new Set(input.tags as string[])];
+    }
+    // Correcting a type is saying the type was wrong: no need to make the reviewer say so twice.
+    issue ??= "wrong-type";
+  }
   if (action !== "keep" && !issue) return { error: "Say what is wrong: pick an issue." };
   if (issue === "other" && !comment) return { error: '"Other" needs a comment saying what is wrong.' };
   const scope = input.scope === "section" ? "section" : "block";
   if (scope === "section" && action !== "hide") return { error: "Only a hide can cover a whole section." };
-  return { action, issue, comment, scope };
+  return { action, issue, comment, scope, type, tags };
 }
 
 /** A review as the app shows it. */
@@ -111,6 +128,9 @@ export type ReviewRecord = {
   issue: string | null;
   score: number | null;
   comment: string | null;
+  /** For a retag: the type (and style tags, when given) the reviewer set or proposes. */
+  proposedType: string | null;
+  proposedTags: string[] | null;
   status: ReviewStatus;
   resolvedBy: string | null;
   resolvedAt: string | null;
@@ -122,4 +142,4 @@ export type ReviewRecord = {
 };
 
 export const STATUS_LABEL: Record<ReviewStatus, string> = { open: "Open", applied: "Done", rejected: "Not done", needs_person: "Needs a person" };
-export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake page", retag: "Retag" };
+export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake page", retag: "Correct type" };
