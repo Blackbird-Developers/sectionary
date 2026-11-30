@@ -13,6 +13,7 @@ import { blocks, captures, pages, sites, siteTech, captureDiffs } from "./schema
 import { profileSites } from "./profile.js";
 import { rebuildBenchmarks } from "./benchmarks.js";
 import { refreshWall } from "./wall.js";
+import { carriedLine, carryReviews, NOTHING_CARRIED } from "./recapture.js";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -210,6 +211,10 @@ let retakesClosed = 0;
 const failed: string[] = [];
 // Reviews exist from migration 0022 on; an older database is imported into as before.
 const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_reviews') IS NOT NULL AS reviews`;
+// Hand-set types exist from migration 0023 on.
+const [{ manual: hasManualTags }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name = 'blocks' AND column_name = 'tag_source') AS manual`;
+const carried = { ...NOTHING_CARRIED };
 
 try {
   for (const manifestPath of manifestPaths) try {
@@ -247,6 +252,10 @@ try {
         .where(and(eq(captures.pageId, page.id), lt(captures.capturedAt, new Date(manifest.page.capturedAt))))
         .orderBy(desc(captures.capturedAt)).limit(1);
 
+      // A manifest imported a second time changes nothing a reviewer decided since the first.
+      const replay = (await tx.select({ id: captures.id }).from(captures)
+        .where(and(eq(captures.pageId, page.id), eq(captures.capturedAt, new Date(manifest.page.capturedAt)))).limit(1)).length > 0;
+
       const [capture] = await tx.insert(captures).values({
         pageId: page.id, capturedAt: new Date(manifest.page.capturedAt),
         desktop: viewportWithImage(manifest.viewports.desktop, images), mobile: viewportWithImage(manifest.viewports.mobile, images),
@@ -272,6 +281,17 @@ try {
         await tx.insert(blocks).values(row).onConflictDoUpdate({
           target: [blocks.captureId, blocks.viewport, blocks.blockIndex], set: row,
         });
+      }
+
+      // What reviewers decided about the capture before follows its blocks to this one, or a person
+      // is asked (recapture.ts). Only for a new capture that is now the page's newest: an older one
+      // imported late is not what the wall shows.
+      if (hasReviews && prevCapture.length > 0 && !replay) {
+        const [{ newer }] = await tx.execute(sql`SELECT EXISTS (SELECT 1 FROM captures WHERE page_id = ${page.id} AND captured_at > ${manifest.page.capturedAt}::timestamptz) AS newer`) as unknown as { newer: boolean }[];
+        if (!newer) {
+          const c = await carryReviews(tx, { from: prevCapture[0].id, to: capture.id, capturedOn: manifest.page.capturedAt.slice(0, 10), manualTags: hasManualTags });
+          for (const k of Object.keys(c) as (keyof typeof c)[]) carried[k] += c[k];
+        }
       }
 
       // Detect recapture and create diff
@@ -357,7 +377,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${carriedLine(carried) ? `, ${carriedLine(carried)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.

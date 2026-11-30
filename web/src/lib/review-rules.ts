@@ -141,5 +141,78 @@ export type ReviewRecord = {
   createdAt: string;
 };
 
+// ---------------------------------------------------------------- a page captured again
+//
+// A recapture writes new block rows: a hide or a hand-set type sits on the old ones. The importer
+// (platform/src/recapture.ts) carries each to the block of the new capture that is the same block,
+// by the rule below, and asks a person about the ones it cannot place. The rule errs towards
+// asking: a hide carried to the wrong block takes good content off the wall with nobody looking.
+
+/** What says where a block sat and what it held, on either side of a recapture. */
+export type Placed = { id: string; viewport: string; top: number; height: number; typeHint: string; text: string };
+
+/** How far a block may have grown or shrunk and still be itself: 15% of its height, and never less than 24px. */
+export const SAME_HEIGHT = { share: 0.15, min: 24 };
+/** How far it may have moved: 15% of how far down the page it was, and never less than 400px (a banner added above moves everything). */
+export const SAME_TOP = { share: 0.15, min: 400 };
+/** How much of their words two blocks must share when they have any: half, counted over both. */
+export const SAME_WORDS = 0.5;
+/** Under this many characters a block has no text to compare (an image, a spacer, a failed capture). */
+const WORDLESS = 20;
+
+const words = (text: string) => new Set(text.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 4000).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1));
+const sectionOf = (typeHint: string) => typeHint.replace(/-part$/, "");
+
+/** Whether two blocks hold the same thing: both without text, or sharing half their words. A blank block that now has text does not. */
+export function sameContent(a: string, b: string): boolean {
+  const short = (t: string) => t.replace(/\s+/g, " ").trim().length < WORDLESS;
+  if (short(a) || short(b)) return short(a) && short(b);
+  const x = words(a), y = words(b);
+  let shared = 0;
+  for (const w of x) if (y.has(w)) shared++;
+  const all = x.size + y.size - shared;
+  return all > 0 && shared / all >= SAME_WORDS;
+}
+
+/** Whether `now` is `was` after a recapture: same viewport and section name, about the same size and place, the same content. */
+export function sameBlock(was: Placed, now: Placed): boolean {
+  return was.viewport === now.viewport && sectionOf(was.typeHint) === sectionOf(now.typeHint)
+    && Math.abs(now.height - was.height) <= Math.max(SAME_HEIGHT.min, was.height * SAME_HEIGHT.share)
+    && Math.abs(now.top - was.top) <= Math.max(SAME_TOP.min, was.top * SAME_TOP.share)
+    && sameContent(was.text, now.text);
+}
+
+/**
+ * Where each old block went in the new capture. `same` is the new block that is it (never two old
+ * blocks to one new one: the nearest pair is taken first). Without one, `near` is the new block now
+ * at that place, for a person to look at; null when the viewport has no blocks at all.
+ */
+export function placeAfterRecapture(was: Placed[], now: Placed[]): Map<string, { same: Placed | null; near: Placed | null }> {
+  const pairs: { old: Placed; fresh: Placed; apart: number }[] = [];
+  for (const old of was) for (const fresh of now) if (sameBlock(old, fresh)) pairs.push({ old, fresh, apart: Math.abs(fresh.top - old.top) });
+  pairs.sort((a, b) => a.apart - b.apart || a.fresh.top - b.fresh.top);
+  const taken = new Set<string>(), placed = new Map<string, Placed>();
+  for (const { old, fresh } of pairs) {
+    if (placed.has(old.id) || taken.has(fresh.id)) continue;
+    placed.set(old.id, fresh);
+    taken.add(fresh.id);
+  }
+  const out = new Map<string, { same: Placed | null; near: Placed | null }>();
+  for (const old of was) {
+    const same = placed.get(old.id) ?? null;
+    let near: Placed | null = null;
+    if (!same) {
+      // The block covering most of where it was; failing any overlap, the closest one.
+      const overlap = (b: Placed) => Math.min(b.top + b.height, old.top + old.height) - Math.max(b.top, old.top);
+      for (const b of now) {
+        if (b.viewport !== old.viewport) continue;
+        if (!near || overlap(b) > overlap(near) || (overlap(b) === overlap(near) && Math.abs(b.top - old.top) < Math.abs(near.top - old.top))) near = b;
+      }
+    }
+    out.set(old.id, { same, near });
+  }
+  return out;
+}
+
 export const STATUS_LABEL: Record<ReviewStatus, string> = { open: "Open", applied: "Done", rejected: "Not done", needs_person: "Needs a person" };
 export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake page", retag: "Correct type" };

@@ -233,7 +233,9 @@ try {
   check("queue: the hidden pile, with each block's reviews", hiddenPile.items.length > 0 && hiddenPile.items.every((i: { hidden: boolean; reviews: unknown[] }) => i.hidden && i.reviews.length > 0), JSON.stringify(hiddenPile).slice(0, 200));
   const retakes = await queue("source=retakes");
   const piles = await counts();
-  check("queue: page retakes waiting", retakes.total === 2 && piles.retakes === 2, `${retakes.total} ${JSON.stringify(piles)}`);
+  // Two were asked for above; a third opens by itself when a block picked for a hide happens to cover most of its page.
+  const waitingRetakes = (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND block_id IS NOT NULL"))!.n;
+  check("queue: page retakes waiting", waitingRetakes >= 2 && retakes.total === waitingRetakes && piles.retakes === waitingRetakes, `${retakes.total} ${JSON.stringify(piles)}`);
   const hiddenNow = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE wall_hidden AND id NOT IN (SELECT id FROM blocks WHERE wall_hidden_reason IS NULL)"))!.n;
   const allHidden = await queue("source=hidden&limit=50");
   check("queue: the hidden count is the blocks hidden by a review, and the pile lists exactly those", piles.hidden === hiddenNow && allHidden.total === hiddenNow
@@ -365,6 +367,33 @@ try {
     if (manifest.page.url === c.url && manifest.site.host.toLowerCase() === store.host) { recaptured = manifest; break; }
   }
   if (recaptured) {
+    // Section 6 of the brief: what was decided about this page's blocks must still hold after it is captured again.
+    // Five blocks nobody has touched: hidden, typed by hand, kept and flagged ones that the new capture
+    // has unchanged, and a hidden one that comes back three times as tall with other words.
+    type PageBlock = { id: string; viewport: string; block_index: number };
+    const free = await rows<PageBlock>(
+      `SELECT b.id, b.viewport, b.block_index FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+       WHERE s.host=$1 AND p.url=$2 AND NOT b.wall_hidden AND b.tag_source='ai'
+         AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR r.applied_blocks @> ARRAY[b.id]) ORDER BY b.viewport, b.block_index`, [store.host, c.url]);
+    const [k1, k2, k3, k4, k5] = free;
+    check("a page with five untouched blocks to follow through a recapture", free.length >= 5, String(free.length));
+    const post = async (json: Record<string, unknown>) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).json();
+    const hid1 = await post({ blockId: k1.id, action: "hide", issue: "low-value", comment: "Nothing to learn from" });
+    const typed = await post({ blockId: k2.id, action: "retag", type: "faq" });
+    const hid3 = await post({ blockId: k3.id, action: "hide", issue: "sliver" });
+    await post({ blockId: k4.id, action: "keep" });
+    const flag5 = await post({ blockId: k5.id, action: "hide", issue: "overlay", apply: false });
+    const changed = (recaptured as unknown as { blocks: { viewport: string; index: number; height: number; text: string; textLength: number }[] }).blocks
+      .find((m) => m.viewport === k3.viewport && m.index === k3.block_index)!;
+    changed.height = changed.height * 3 + 600;
+    changed.text = "Entirely different words fill this part of the page now that the store has been redesigned from the top down";
+    changed.textLength = changed.text.length;
+    const reviewsBefore = await reviewCount();
+    // Every hidden block of the page but the one that changes is carried: the ones hidden here and the blank ones hidden earlier.
+    const hiddenOnPage = (await one<{ n: number }>(
+      `SELECT count(*)::int AS n FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 AND b.wall_hidden`, [store.host, c.url]))!.n;
+    const blocksBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks"))!.n;
+
     recaptured.page.capturedAt = new Date(Date.now() + 60_000).toISOString();
     const fresh2 = resolve(dir, "recapture", "page");
     await mkdir(fresh2, { recursive: true });
@@ -376,6 +405,59 @@ try {
       && /page retakes answered/.test(imported), `${JSON.stringify(answered)} ${imported.trim().split("\n").at(-3)}`);
     const others = await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'url'<>$1", [c.url]);
     check("and only that page's: the other retakes still wait", others!.n > 0, String(others?.n));
+
+    // ---------------------------------------------------------- 16. reviews survive the recapture
+    const fresh = await rows<PageBlock>(
+      `SELECT b.id, b.viewport, b.block_index FROM blocks b WHERE b.capture_id=(SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+         WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1)`, [store.host, c.url]);
+    const nowOf = (old: PageBlock) => fresh.find((f) => f.viewport === old.viewport && f.block_index === old.block_index)!.id;
+    const [n1, n2, n3, n4, n5] = [k1, k2, k3, k4, k5].map(nowOf);
+    const review = async (id: string) => (await one<{ block_id: string; status: string; applied_blocks: string[]; resolution_note: string | null; comment: string | null }>(
+      "SELECT block_id, status, applied_blocks, resolution_note, comment FROM block_reviews WHERE id=$1", [id]))!;
+    const blocksAfter = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks"))!.n;
+    check("the recapture made new blocks and removed none", n1 !== k1.id && blocksAfter === blocksBefore + fresh.length, `${blocksBefore} -> ${blocksAfter}`);
+
+    const reason = async (id: string) => (await one<{ r: string | null }>("SELECT wall_hidden_reason AS r FROM blocks WHERE id=$1", [id]))!.r;
+    let moved = await review(hid1.review.id);
+    check("a hidden block is still hidden in the new capture, for the same reason", (await hidden(n1)) && (await reason(n1)) === "review: low-value: Nothing to learn from" && !(await onWall(n1)), String(await reason(n1)));
+    check("and its review now covers the new block", moved.status === "applied" && moved.block_id === n1 && JSON.stringify(moved.applied_blocks) === JSON.stringify([n1]), JSON.stringify(moved));
+    check("the importer says what it carried", imported.includes(`${hiddenOnPage - 1} hides and 1 hand-set type carried to the new captures, 1 review waiting on blocks that changed`), imported.split("\n").find((line) => line.startsWith("Done:")));
+    check("a block hidden as blank and captured blank again stays hidden", await hidden(nowOf((await one<PageBlock>("SELECT id, viewport, block_index FROM blocks WHERE id=$1", [c.id]))!)));
+
+    now = await tagging(n2);
+    check("a hand-set type is on the new block, still locked against the tagger", now.block_type === "faq" && now.tag_source === "manual" && now.locked, JSON.stringify(now));
+    check("and the correction's review follows it", (await review(typed.review.id)).block_id === n2);
+
+    moved = await review(hid3.review.id);
+    const asked = await one<{ id: string; status: string; reviewer_label: string; action: string; issue: string; comment: string; parent_id: string }>(
+      "SELECT id, status, reviewer_label, action, issue, comment, parent_id FROM block_reviews WHERE block_id=$1 ORDER BY created_at DESC LIMIT 1", [n3]);
+    check("a hidden block that came back different is visible, not hidden by guess", !(await hidden(n3)));
+    check("its hide is closed saying why, and no longer counts as hidden", moved.status === "rejected" && moved.applied_blocks.length === 0
+      && /No longer in force: this page was captured again on \d{4}-\d\d-\d\d and the block came back different/.test(moved.resolution_note ?? ""), JSON.stringify(moved));
+    const pileNow = await queue(`source=hidden&host=${store.host}`);
+    check("the hidden pile lists the carried block and not the old one", pileNow.items.some((i: { block: { id: string } }) => i.block.id === n1)
+      && !pileNow.items.some((i: { block: { id: string } }) => i.block.id === k1.id || i.block.id === k3.id || i.block.id === n3), String(pileNow.items.length));
+    check("and a review waits on it for a person, saying what was decided before", asked?.status === "open" && asked.reviewer_label === "import" && asked.action === "hide" && asked.issue === "sliver"
+      && asked.parent_id === hid3.review.id && /Hidden from the wall before this page was captured again on \d{4}-\d\d-\d\d \(reviewer@blimp\.test: Sliver\)/.test(asked.comment), JSON.stringify(asked));
+    const flaggedNow = (await (await flagsRoute.GET(req("/api/reviews/flags", { cookie: staff }))).json()).ids as string[];
+    check("staff see it flagged on the wall", flaggedNow.includes(n3) && flaggedNow.includes(n5) && !flaggedNow.includes(n1));
+
+    check("a block someone kept is not 'not yet reviewed' again", (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE block_id=$1 AND action='keep'", [n4]))!.n === 1);
+    check("a flag that was waiting waits on the new block", (await review(flag5.review.id)).block_id === n5 && (await review(flag5.review.id)).status === "open");
+    res = await reviewRoute.PATCH(req(`/api/reviews/${flag5.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "hide" } }), ctx({ id: flag5.review.id }));
+    check("and deciding it hides the block the wall shows now", res.status === 200 && (await hidden(n5)) && !(await hidden(k5.id)), String(res.status));
+
+    // Bringing the carried block back reaches the new block, closes the hide, and a second import of the same capture leaves it alone.
+    out = await post({ blockId: n1, action: "keep" });
+    moved = await review(hid1.review.id);
+    check("bringing a carried block back works on the new block and closes its hide", out.hidden === false && !(await hidden(n1)) && moved.status === "rejected" && /Brought back/.test(moved.resolution_note ?? ""), JSON.stringify(moved));
+    res = await reviewRoute.PATCH(req(`/api/reviews/${typed.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: typed.review.id }));
+    now = await tagging(n2);
+    check("undoing a carried correction hands the new block back to the tagger", res.status === 200 && now.block_type === null && now.tag_source === "ai" && !now.locked, JSON.stringify(now));
+    const reviewsMid = await reviewCount();
+    const again2 = (await run("npm", ["run", "-s", "import", "--", resolve(dir, "recapture")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+    check("importing the same capture a second time carries nothing again", !(await hidden(n1)) && (await tagging(n2)).tag_source === "ai" && (await reviewCount()) === reviewsMid && !/carried to the new captures/.test(again2)
+      && reviewsMid > reviewsBefore, again2.trim().split("\n").at(-3));
   } else check("a fixture manifest for the page with a retake", false, c.url);
 } catch (error) {
   console.error(error);
