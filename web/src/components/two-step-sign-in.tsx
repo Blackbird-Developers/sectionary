@@ -10,15 +10,45 @@ import { cn } from "@/lib/utils";
 
 const idle: ConfirmState = { status: "idle" };
 
-/** The authenticator code after the email link; a recovery code when the phone is not at hand. */
-export function TwoStepSignIn() {
+/**
+ * The authenticator code after the email link; a recovery code when the phone
+ * is not at hand. `pending` is the server's view of the half-finished sign-in,
+ * null when there is none. After a right code the action clears it and Next.js
+ * redraws the page, so `pending` turns null while this component, kept in the
+ * same place, still holds the "done" state: it goes on to the next page
+ * (useFinishSignIn) instead of saying the sign-in timed out.
+ */
+export function TwoStepSignIn({ pending: started }: { pending: { email: string } | null }) {
   const [state, submit, submitting] = useActionState(submitTwoStepCode, idle);
-  const pending = useFinishSignIn(state) || submitting;
+  const done = useFinishSignIn(state);
+  const pending = done || submitting;
   const [recovery, setRecovery] = useState(false);
   const id = useId();
   const error = state.status === "error" ? state.message : null;
 
+  const intro = (text: React.ReactNode) => (
+    <div>
+      <h1 className="font-heading text-[22px] font-semibold">Two-step sign-in</h1>
+      <p className="mt-1 text-[14px] text-muted-foreground text-pretty">{text}</p>
+    </div>
+  );
+
+  if (!started && !done) {
+    return (
+      <>
+        {intro("This sign-in timed out or was already finished.")}
+        <p className="text-[14px] text-muted-foreground">
+          <Link href="/account" className="text-link underline-offset-4 hover:underline">Start again with a new email link</Link>.
+        </p>
+      </>
+    );
+  }
+
   return (
+    <>
+    {intro(done
+      ? "Signed in. Taking you on…"
+      : <>Open your authenticator app and type the code for Sectionary{started?.email && <> ({started.email})</>}.</>)}
     <form action={submit} className="flex flex-col gap-2" noValidate>
       <label htmlFor={`${id}-code`} className="text-[13px] text-muted-foreground">
         {recovery ? "Recovery code" : "6-digit code"}
@@ -60,5 +90,6 @@ export function TwoStepSignIn() {
         {recovery ? "Use the code from the app instead" : "Use a recovery code instead"}
       </button>
     </form>
+    </>
   );
 }

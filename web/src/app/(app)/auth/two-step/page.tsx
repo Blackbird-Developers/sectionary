@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { cookies } from "next/headers";
 import { PENDING_COOKIE } from "@/server/auth";
 import { pendingSignIn } from "@/server/two-step";
@@ -8,28 +7,19 @@ import { TwoStepSignIn } from "@/components/two-step-sign-in";
 export const metadata: Metadata = { title: "Sign in", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-/** The second step for accounts with two-step on: after the email link, the authenticator code. */
+/**
+ * The second step for accounts with two-step on: after the email link, the
+ * authenticator code. TwoStepSignIn is rendered in every case, in the same
+ * place, and decides itself whether the sign-in has timed out: a right code
+ * clears the pending cookie and Next.js redraws this page, which then finds
+ * no pending sign-in. Swapping the form out at that moment stopped it taking
+ * the person on, so they read "timed out" while already signed in.
+ */
 export default async function TwoStepPage() {
   const pending = await pendingSignIn((await cookies()).get(PENDING_COOKIE)?.value);
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-4 py-6 sm:py-12">
-      <div>
-        <h1 className="font-heading text-[22px] font-semibold">Two-step sign-in</h1>
-        <p className="mt-1 text-[14px] text-muted-foreground text-pretty">
-          {pending ? (
-            <>Open your authenticator app and type the code for Sectionary{pending.email && <> ({pending.email})</>}.</>
-          ) : (
-            "This sign-in timed out or was already finished."
-          )}
-        </p>
-      </div>
-      {pending ? (
-        <TwoStepSignIn />
-      ) : (
-        <p className="text-[14px] text-muted-foreground">
-          <Link href="/account" className="text-link underline-offset-4 hover:underline">Start again with a new email link</Link>.
-        </p>
-      )}
+      <TwoStepSignIn pending={pending ? { email: pending.email } : null} />
     </div>
   );
 }
