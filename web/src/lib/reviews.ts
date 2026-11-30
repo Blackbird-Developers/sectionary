@@ -17,6 +17,10 @@ export type QueueItem = {
   block: Block & { top: number; thumb?: string; slices?: { src: string; w: number; h: number }[] };
   /** Its section type: the tagger's block_type, or the capture's type hint. */
   type: string;
+  /** The tagger's or a reviewer's type alone (null while untagged), its style tags, and whose they are. */
+  blockType: string | null;
+  tags: string[];
+  tagSource: "ai" | "manual";
   hidden: boolean;
   hiddenReason: string | null;
   capturedAt: string | null;
@@ -42,14 +46,22 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-export type NewReview = { blockId: string; action: "keep" | "hide" | "retake"; issue?: string | null; comment?: string; scope?: "block" | "section"; apply?: boolean; confirm?: string[] };
-export type Decision = { decision: "hide" | "keep" | "retake" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[] } | { decision: "undo"; to: "open" | "rejected" };
+export type NewReview = {
+  blockId: string; action: "keep" | "hide" | "retake" | "retag"; issue?: string | null; comment?: string; scope?: "block" | "section"; apply?: boolean; confirm?: string[];
+  /** For a retag: the block type to set, and the style tags to set with it (left out, the block keeps its tags). */
+  type?: string; tags?: string[];
+};
+export type Decision =
+  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[] }
+  | { decision: "undo"; to: "open" | "rejected" };
+/** A block as the flag panel shows it. */
+export type BlockState = { hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; items: ReviewListItem[] };
 
 export const reviewApi = {
   create: (body: NewReview) => call<ReviewOutcome>("/api/reviews", { method: "POST", body: JSON.stringify(body) }),
   decide: (id: string, body: Decision) => call<ReviewOutcome>(`/api/reviews/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   /** One block: whether it is hidden now, and its reviews, newest first. */
-  ofBlock: (blockId: string) => call<{ hidden: boolean; reason: string | null; items: ReviewListItem[] }>(`/api/reviews?block=${encodeURIComponent(blockId)}`),
+  ofBlock: (blockId: string) => call<BlockState>(`/api/reviews?block=${encodeURIComponent(blockId)}`),
   mine: (offset = 0) => call<{ items: ReviewListItem[]; total: number }>(`/api/reviews?mine=1&limit=50&offset=${offset}`),
   queue: (params: URLSearchParams) => call<QueueResponse>(`/api/reviews/queue?${params}`),
   /** How many blocks each pile holds: its own request, so the pills and the blocks never wait for each other. */

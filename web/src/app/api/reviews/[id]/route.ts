@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * PATCH /api/reviews/[id] · staff only. A decision on a waiting review:
- * `{ decision: "hide" | "keep" | "retake" | "needs_person", issue?, note?, scope?, confirm? }`,
+ * `{ decision: "hide" | "keep" | "retake" | "retag" | "needs_person", issue?, note?, scope?, confirm?, type?, tags? }`,
  * or `{ decision: "undo", to: "open" | "rejected" }` to take back the last one.
  */
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {

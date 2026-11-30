@@ -15,7 +15,12 @@ const pgArray = (values: readonly string[]) => `{${values.map((v) => `"${v.repla
 
 /** Blocks to consider, latest capture of each page only, keyset-paged by id. */
 /** untaggedOnly: skip blocks that already have a block_type (from the rule tagger or an earlier AI run). */
-export async function blockInputs(sql: Sql, opts: { after?: string; limit: number; ids?: string[]; untaggedOnly?: boolean }): Promise<BlockInput[]> {
+/**
+ * locked: also the blocks whose type a person set (tag_source 'manual', migration 0023). Left out
+ * by default, whatever else is asked for: a run never spends on, or queues an answer for, a block
+ * it may not write. The eval asks about them (its answers go to tag_requests, never to the block).
+ */
+export async function blockInputs(sql: Sql, opts: { after?: string; limit: number; ids?: string[]; untaggedOnly?: boolean; locked?: boolean }): Promise<BlockInput[]> {
   const rows = await sql`
     SELECT b.id, s.host, p.type AS page_type, p.url AS page_url, b.viewport, b.block_index, b.top, b.height, b.type_hint,
       b.headline, left(b.text, 2000) AS text, b.buttons, b.images, b.videos, s.industry AS site_industry,
@@ -25,6 +30,7 @@ export async function blockInputs(sql: Sql, opts: { after?: string; limit: numbe
       AND b.id > ${opts.after ?? "00000000-0000-0000-0000-000000000000"}
       ${opts.ids ? sql`AND b.id = ANY(${pgArray(opts.ids)}::uuid[])` : sql``}
       ${opts.untaggedOnly ? sql`AND b.block_type IS NULL` : sql``}
+      ${opts.locked ? sql`` : sql`AND b.tag_source <> 'manual'`}
     ORDER BY b.id LIMIT ${opts.limit}`;
   return rows.map((r) => ({
     id: r.id, host: r.host, pageType: r.page_type, pageUrl: r.page_url, viewport: r.viewport, blockIndex: r.block_index,
@@ -99,7 +105,12 @@ export async function setBatchStatus(sql: Sql, id: string, status: string, ended
  * answer also becomes the block's tags. Repeating it changes nothing, and an
  * answer never replaces tags made later from a newer batch.
  */
-export async function applyOutcome(sql: Sql, batchId: string, customId: string, outcome: Outcome, costUsd: number, model: string): Promise<void> {
+/**
+ * A block whose type a person set (tag_source 'manual') keeps it: the answer is recorded on the
+ * request and goes no further, also when it was asked before the correction was made. Only
+ * `retagLocked` (npm run tag-blocks -- run --retag-locked) writes over one, and gives it back to the AI.
+ */
+export async function applyOutcome(sql: Sql, batchId: string, customId: string, outcome: Outcome, costUsd: number, model: string, retagLocked = false): Promise<void> {
   const u = outcome.usage;
   await sql.begin(async (tx) => {
     const [req] = await tx`
@@ -116,8 +127,10 @@ export async function applyOutcome(sql: Sql, batchId: string, customId: string, 
     await tx`
       UPDATE blocks SET block_type = ${t.block_type}, tags = ${pgArray(t.style_tags)}::text[], ai_description = ${t.description},
         ai_response = ${tx.json({ ...t, model, prompt_version: PROMPT_VERSION, batch_id: batchId } as never)},
-        tag_model = ${model}, tag_input_hash = ${req.input_hash}, tagged_at = ${batch.submitted_at}, updated_at = now()
-      WHERE id = ${req.block_id} AND (tagged_at IS NULL OR tagged_at <= ${batch.submitted_at})`;
+        tag_model = ${model}, tag_input_hash = ${req.input_hash}, tagged_at = ${batch.submitted_at}, updated_at = now(),
+        tag_source = 'ai', tag_locked_at = NULL
+      WHERE id = ${req.block_id} AND (tagged_at IS NULL OR tagged_at <= ${batch.submitted_at})
+        AND (tag_source <> 'manual' OR ${retagLocked})`;
   });
 }
 

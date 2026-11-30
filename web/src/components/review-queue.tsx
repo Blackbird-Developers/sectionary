@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Check, ExternalLink, EyeOff, RotateCcw, Undo2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ExternalLink, EyeOff, RotateCcw, Tag, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ReviewLine } from "@/components/flag-control";
+import { RetagPicker, ReviewLine } from "@/components/flag-control";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
@@ -16,7 +16,8 @@ import { reviewApi, ReviewApiError, setFlagged, type Neighbour, type QueueCounts
  * on its page, so a bad cut shows at a glance. Everything is on the keyboard:
  *
  *   H hide from the wall · K keep (brings a hidden one back) · R retake the page
- *   1 to 9 what is wrong · S the whole section for the store · C comment
+ *   T correct the type (type to search, Enter to set) · 1 to 9 what is wrong
+ *   S the whole section for the store · C comment
  *   arrows move · Z undo the last decision
  *
  * A hide here only takes the block off the wall; it stays on its page. A block whose page is wrong
@@ -42,7 +43,7 @@ const PILES: { key: QueueSource; label: string; about: string; empty: string }[]
   },
   {
     key: "hidden", label: "Hidden",
-    about: "Blocks already hidden from the wall, newest first. Most were hidden by the AI review of 26 November. They are still on their store’s page; K brings one back to the wall.",
+    about: "Blocks already hidden from the wall, newest first. Most were hidden by the AI review of 26 November. They are still on their store’s page; K brings one back to the wall. Set “Reviewed by” to AI to see only what the AI hid.",
     empty: "Nothing is hidden from the wall.",
   },
   {
@@ -54,11 +55,13 @@ const PILES: { key: QueueSource; label: string; about: string; empty: string }[]
 const PAGE_TYPES = ["home", "collection", "product", "cart"];
 const BATCH = 20;
 
-type Filters = { host: string; page: string; block: string; issue: string; vp: string };
-const NO_FILTERS: Filters = { host: "", page: "", block: "", issue: "", vp: "" };
-type Kind = "hide" | "keep" | "retake";
+type Filters = { host: string; page: string; block: string; issue: string; vp: string; by: string };
+const NO_FILTERS: Filters = { host: "", page: "", block: "", issue: "", vp: "", by: "" };
+type Kind = "hide" | "keep" | "retake" | "retag";
+/** A block's type and style tags as the queue shows them: what a retag changes, and what its undo puts back. */
+type Tagging = Pick<QueueItem, "type" | "blockType" | "tags" | "tagSource">;
 /** What a decision did to a queue entry, kept so Z can take it back. */
-type Result = { text: string; reviewId: string; to: "open" | "rejected" };
+type Result = { text: string; reviewId: string; to: "open" | "rejected"; before?: Tagging };
 type Entry = QueueItem & { result?: Result };
 
 const keyOfEntry = (e: QueueItem) => `${e.block.id}:${e.reviewId ?? ""}`;
@@ -180,8 +183,8 @@ function Queue() {
   const move = useCallback((by: number) => setAt((i) => Math.min(Math.max(i + by, 0), Math.max(entries.length - 1, 0))), [entries.length]);
   const patch = (key: string, change: Partial<Entry>) => setEntries((all) => all.map((e) => (keyOfEntry(e) === key ? { ...e, ...change } : e)));
 
-  const decided = (key: string, result: Result, out: ReviewOutcome, blockId: string) => {
-    patch(key, { result, hidden: out.hidden });
+  const decided = (key: string, result: Result, out: ReviewOutcome, blockId: string, now?: Tagging) => {
+    patch(key, { result, hidden: out.hidden, ...now });
     setFlagged(blockId, out.review.status === "open" || Boolean(out.retake));
     setLast(key);
     setNotice(null);
@@ -195,7 +198,7 @@ function Queue() {
     setBusy(true);
     try {
       const out = await reviewApi.decide(target.result.reviewId, { decision: "undo", to: target.result.to });
-      patch(keyOfEntry(target), { result: undefined, hidden: out.hidden });
+      patch(keyOfEntry(target), { result: undefined, hidden: out.hidden, ...target.result.before });
       setFlagged(target.block.id, out.review.status === "open");
       setAt(entries.indexOf(target));
       setLast(null);
@@ -232,7 +235,7 @@ function Queue() {
       </div>
       <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">{pile.about}</p>
       {/* Keyed by the filters in force: the fields start again from them when they change (Clear). */}
-      <FilterBar key={JSON.stringify(filters)} filters={filters} onChange={setFilters} noIssue={source === "unreviewed"} />
+      <FilterBar key={JSON.stringify(filters)} filters={filters} onChange={setFilters} noReview={source === "unreviewed"} />
 
       {error ? (
         <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-6 text-[13px]">
@@ -283,7 +286,7 @@ function Decision({
   notice: string | null;
   canUndo: boolean;
   onMove: (by: number) => void;
-  onDecided: (key: string, result: Result, out: ReviewOutcome, blockId: string) => void;
+  onDecided: (key: string, result: Result, out: ReviewOutcome, blockId: string, now?: Tagging) => void;
   onUndo: () => void;
 }) {
   /** The review this entry is in the queue for, while it still waits for a decision. */
@@ -295,9 +298,37 @@ function Decision({
   // A hide that needs an "anyway": pressing H again confirms it.
   const [confirm, setConfirm] = useState<{ codes: string[]; message: string } | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
+  // T: the type picker takes the place of the issues until a type is set or Escape leaves it.
+  const [retagging, setRetagging] = useState(false);
+
+  /** Set the block's type by hand: on its waiting review when there is one, as a review of its own otherwise. */
+  const retag = useCallback(
+    async (type: string, tags: string[] | undefined) => {
+      if (busy || entry.result) return;
+      const note = comment.trim() || undefined;
+      const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource };
+      const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual" };
+      setBusy(true);
+      setHint(null);
+      try {
+        if (waiting && waiting.action !== "retake") {
+          const out = await reviewApi.decide(waiting.id, { decision: "retag", type, tags, note });
+          onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open", before }, out, entry.block.id, now);
+        } else {
+          const out = await reviewApi.create({ blockId: entry.block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note });
+          onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected", before }, out, entry.block.id, now);
+        }
+      } catch (e) {
+        setHint((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [entry, entryKey, busy, setBusy, waiting, comment, issue, onDecided],
+  );
 
   const act = useCallback(
-    async (kind: Kind) => {
+    async (kind: Exclude<Kind, "retag">) => {
       if (busy) return;
       if (entry.result) return setHint("Already decided. Z takes it back.");
       const chosen = issue ?? (waiting && isIssue(waiting.issue) ? waiting.issue : null);
@@ -347,6 +378,7 @@ function Decision({
       if (key === "h") run(() => void act("hide"));
       else if (key === "k") run(() => void act("keep"));
       else if (key === "r") run(() => void act("retake"));
+      else if (key === "t") run(() => !entry.result && setRetagging(true));
       else if (key === "z") run(onUndo);
       else if (key === "s") run(() => setSection((on) => !on));
       else if (key === "c") run(() => commentRef.current?.focus());
@@ -356,7 +388,7 @@ function Decision({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [act, onUndo, onMove]);
+  }, [act, onUndo, onMove, entry.result]);
 
   return (
     <aside aria-label="Decision" className="flex flex-col gap-3 rounded-xl border bg-card p-4 text-[13px] lg:max-h-[calc(100dvh-12.5rem)] lg:overflow-y-auto">
@@ -381,8 +413,23 @@ function Decision({
           </span>
           <span className="min-w-0 flex-1 text-pretty">{entry.result.text}</span>
         </p>
+      ) : retagging ? (
+        <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
+          <RetagPicker
+            current={waiting?.proposedType ?? entry.blockType}
+            tags={waiting?.proposedTags ?? entry.tags}
+            busy={busy}
+            onPick={(type, tags) => void retag(type, tags)}
+            onCancel={() => setRetagging(false)}
+          />
+        </Suspense>
       ) : (
         <>
+          {waiting?.action === "retag" && waiting.proposedType && (
+            <p className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
+              {waiting.reviewer.label} suggests the type <span className="font-medium">{labelFor(waiting.proposedType)}</span>. <Kbd>T</Kbd> then Enter sets it; <Kbd>K</Kbd> leaves the type as it is.
+            </p>
+          )}
           <fieldset>
             <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">What is wrong</legend>
             <div className="grid grid-cols-2 gap-1">
@@ -435,6 +482,9 @@ function Decision({
             <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")}>
               <RotateCcw /> Retake page <Kbd>R</Kbd>
             </Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => setRetagging(true)}>
+              <Tag /> Correct type <Kbd>T</Kbd>
+            </Button>
           </div>
         </>
       )}
@@ -474,7 +524,7 @@ function Kbd({ children, on }: { children: React.ReactNode; on?: boolean }) {
   );
 }
 
-function FilterBar({ filters, onChange, noIssue }: { filters: Filters; onChange: (f: Filters) => void; noIssue: boolean }) {
+function FilterBar({ filters, onChange, noReview }: { filters: Filters; onChange: (f: Filters) => void; /** The pile has no reviews to filter by (not yet reviewed). */ noReview: boolean }) {
   // Text filters apply on Enter or when the field is left, so the queue does not reload on every letter.
   const [draft, setDraft] = useState(filters);
   const commit = () => (draft.host !== filters.host || draft.block !== filters.block) && onChange({ ...filters, host: draft.host, block: draft.block });
@@ -490,7 +540,7 @@ function FilterBar({ filters, onChange, noIssue }: { filters: Filters; onChange:
       className={cn(field, "w-44")}
     />
   );
-  const select = (key: "page" | "issue" | "vp", label: string, options: [string, string][]) => (
+  const select = (key: "page" | "issue" | "vp" | "by", label: string, options: [string, string][]) => (
     <select value={filters[key]} onChange={(e) => onChange({ ...filters, [key]: e.target.value })} aria-label={label} className={field}>
       <option value="">{label}</option>
       {options.map(([value, name]) => (
@@ -506,7 +556,8 @@ function FilterBar({ filters, onChange, noIssue }: { filters: Filters; onChange:
       {text("host", "Store (host)")}
       {select("page", "Any page type", PAGE_TYPES.map((p) => [p, PAGE_TYPE_LABEL[p] ?? p]))}
       {text("block", "Block type")}
-      {!noIssue && select("issue", "Any issue", ISSUES.map((i) => [i.key, i.label]))}
+      {!noReview && select("issue", "Any issue", ISSUES.map((i) => [i.key, i.label]))}
+      {!noReview && select("by", "Reviewed by anyone", [["agent", "Reviewed by AI"], ["person", "Reviewed by people"]])}
       {select("vp", "Web and mobile", [["desktop", "Web"], ["mobile", "Mobile"]])}
       {any && (
         <Button size="sm" variant="ghost" onClick={() => onChange(NO_FILTERS)}>
@@ -533,8 +584,15 @@ function About({ item }: { item: Entry }) {
           {item.hidden ? "Hidden from the wall" : "On its page"}
         </span>
       </div>
+      <p>
+        <span className="font-medium">{labelFor(item.type)}</span>
+        <span className="text-muted-foreground">
+          {item.tagSource === "manual" ? " · type set by hand" : item.blockType ? " · type from the tagger" : " · not tagged yet"}
+          {item.tags.length > 0 && ` · ${item.tags.join(", ")}`}
+        </span>
+      </p>
       <p className="text-muted-foreground">
-        {labelFor(item.type)} · {PAGE_TYPE_LABEL[b.pageType] ?? b.pageType} page · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
+        {PAGE_TYPE_LABEL[b.pageType] ?? b.pageType} page · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
         <span className="font-mono text-[12px] tabular-nums">
           {b.w}×{b.h}
         </span>
