@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import { ACTION_LABEL, isIssue, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue } from "@/lib/review-rules";
-import { reviewApi, ReviewApiError, setFlagged, type Neighbour, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
+import { reviewApi, ReviewApiError, setFlagged, type Neighbour, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
  * /review · the staff queue: one block at a time, large, between the blocks cut above and below it
@@ -23,12 +23,33 @@ import { reviewApi, ReviewApiError, setFlagged, type Neighbour, type QueueItem, 
  * gets a page retake (the server opens one when a blank or whole-page block is hidden).
  */
 
-const PILES: { key: QueueSource; label: string; empty: string }[] = [
-  { key: "open", label: "Flagged", empty: "No flags are waiting for a decision." },
-  { key: "ai-unsure", label: "AI unsure", empty: "Nothing an agent was unsure of." },
-  { key: "unreviewed", label: "Not yet reviewed", empty: "Every block on the wall has been reviewed." },
-  { key: "hidden", label: "Hidden", empty: "Nothing is hidden from the wall." },
-  { key: "retakes", label: "Retakes waiting", empty: "No page retakes are waiting." },
+/** The piles, in the order they are worked: what needs a decision first, then the two big ones to browse, then what waits for the crawler. */
+const PILES: { key: QueueSource; label: string; about: string; empty: string }[] = [
+  {
+    key: "open", label: "Flagged",
+    about: "Blocks someone flagged with “Flag only” and left on the wall for a decision. Hide it, keep it, or send its page for a retake.",
+    empty: "No flags are waiting for a decision.",
+  },
+  {
+    key: "ai-unsure", label: "AI unsure",
+    about: "Blocks an AI review scored in the middle or passed to a person, that nobody has looked at since.",
+    empty: "Nothing an AI review was unsure of.",
+  },
+  {
+    key: "unreviewed", label: "Not yet reviewed",
+    about: "Every block on the public wall that has no review yet, in the wall’s own order. Nothing is wrong with them: this is for working through the wall when you want to clean it.",
+    empty: "Every block on the wall has been reviewed.",
+  },
+  {
+    key: "hidden", label: "Hidden",
+    about: "Blocks already hidden from the wall, newest first. Most were hidden by the AI review of 26 November. They are still on their store’s page; K brings one back to the wall.",
+    empty: "Nothing is hidden from the wall.",
+  },
+  {
+    key: "retakes", label: "Retakes waiting",
+    about: "Pages asked to be captured again. It goes up when you press Retake page, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it.",
+    empty: "No page retakes are waiting.",
+  },
 ];
 const PAGE_TYPES = ["home", "collection", "product", "cart"];
 const BATCH = 20;
@@ -77,7 +98,9 @@ function Queue() {
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
-  const [counts, setCounts] = useState<Record<QueueSource, number> | null>(null);
+  const [counts, setCounts] = useState<QueueCounts | null>(null);
+  // Asked again when a pile or filter loads, or by hand after an error.
+  const [attempt, setAttempt] = useState(0);
   const [at, setAt] = useState(0);
   // Which pile and filters the loaded entries answer; until it matches what is asked for, the queue is loading.
   const [loaded, setLoaded] = useState<{ key: string; error?: string } | null>(null);
@@ -85,7 +108,19 @@ function Queue() {
   const [notice, setNotice] = useState<string | null>(null);
   const [last, setLast] = useState<string | null>(null);
 
-  const queryKey = `${source}|${JSON.stringify(filters)}`;
+  const queryKey = `${source}|${JSON.stringify(filters)}|${attempt}`;
+
+  // The numbers on the pills: their own small request, on arrival and a moment after each decision,
+  // so they never wait for a page of blocks. A failure keeps the numbers already shown.
+  const countsTimer = useRef(0);
+  const refreshCounts = useCallback((after = 0) => {
+    window.clearTimeout(countsTimer.current);
+    countsTimer.current = window.setTimeout(() => void reviewApi.counts().then(setCounts, () => {}), after);
+  }, []);
+  useEffect(() => {
+    refreshCounts();
+    return () => window.clearTimeout(countsTimer.current);
+  }, [refreshCounts]);
   const query = useCallback(
     (offset: number) => {
       const params = new URLSearchParams({ source, limit: String(BATCH), offset: String(offset) });
@@ -105,7 +140,6 @@ function Queue() {
         if (!alive) return;
         setEntries(r.items);
         setTotal(r.total);
-        setCounts(r.counts);
         setAt(0);
         setLast(null);
         setNotice(null);
@@ -129,7 +163,6 @@ function Queue() {
     query(entries.length - decided)
       .then((r) => {
         setTotal(r.total + decided);
-        setCounts(r.counts);
         setEntries((have) => {
           const seen = new Set(have.map(keyOfEntry));
           return [...have, ...r.items.filter((i) => !seen.has(keyOfEntry(i)))];
@@ -152,6 +185,7 @@ function Queue() {
     setFlagged(blockId, out.review.status === "open" || Boolean(out.retake));
     setLast(key);
     setNotice(null);
+    refreshCounts(600);
     move(1);
   };
 
@@ -166,12 +200,13 @@ function Queue() {
       setAt(entries.indexOf(target));
       setLast(null);
       setNotice("Undone.");
+      refreshCounts(600);
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
       setBusy(false);
     }
-  }, [entries, last, busy]);
+  }, [entries, last, busy, refreshCounts]);
 
   const pile = PILES.find((p) => p.key === source)!;
   const filtered = Object.values(filters).some((v) => v.trim());
@@ -195,11 +230,17 @@ function Queue() {
           </button>
         ))}
       </div>
+      <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">{pile.about}</p>
       {/* Keyed by the filters in force: the fields start again from them when they change (Clear). */}
       <FilterBar key={JSON.stringify(filters)} filters={filters} onChange={setFilters} noIssue={source === "unreviewed"} />
 
       {error ? (
-        <p className="rounded-xl border bg-card p-6 text-[13px] text-destructive">{error}</p>
+        <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-6 text-[13px]">
+          <p className="text-destructive">This pile could not be loaded: {error}</p>
+          <Button size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
       ) : loading ? (
         <div className="shimmer h-[60dvh] rounded-xl border bg-muted" aria-busy />
       ) : !entry || !entryKey ? (

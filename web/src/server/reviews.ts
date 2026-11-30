@@ -1,6 +1,7 @@
 import type postgres from "postgres";
 import { blockColumns, blockJoins, LATEST, toBlock, UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
+import { refreshWallSoon } from "@/server/wall";
 import {
   cleanReview, hiddenReason, hideChecks, isIssue,
   type CaptureKey, type ReviewCheck, type ReviewRecord, type ReviewStatus,
@@ -128,10 +129,13 @@ async function openRetake(tx: Tx, by: Reviewer, of: { blockId: string | null; ke
   return toReview(row);
 }
 
-/** Ask for a rebuild of the wall's set (migration 18) so a hide shows soon; never waits, never throws. */
-function wallChanged(sql: Sql) {
-  void sql`SELECT refresh_wall_shown('1 minute'::interval)`.catch((error: unknown) => console.error("wall_shown refresh failed", error));
-}
+/**
+ * A hide or a bring-back changed what the wall should show. The database already knows (a trigger
+ * marks the wall's set stale); this only asks for the rebuild the way wall requests do, at most
+ * every ten minutes (server/wall.ts). Not a rebuild per decision: one takes the production database
+ * 7 to 26 s, and a reviewer working down the queue would keep it rebuilding the whole time.
+ */
+const wallChanged = refreshWallSoon;
 
 /**
  * A new review of a block. `apply: false` only records a hide as a flag for someone to decide;
@@ -305,6 +309,32 @@ export async function flaggedBlockIds(): Promise<string[]> {
 export const QUEUE_SOURCES: readonly QueueSource[] = ["open", "retakes", "hidden", "unreviewed", "ai-unsure"];
 export type QueueQuery = { source: QueueSource; host?: string; page?: string; block?: string; issue?: string; vp?: string; limit?: number; offset?: number };
 
+// The queue never reads the blocks table to decide what is in a pile. On production one pass over
+// blocks takes 3 to 19 s (the notes in migration 0018), and the first version made up to three at
+// once for every request, on a pool of five connections: the page hung and so did the hides queued
+// behind it (30 Nov 2026). A pile is picked from block_reviews or from wall_shown, both narrow, and
+// blocks is read by id for the twenty blocks on screen.
+
+/** An agent's answer it was not sure of, with no person's review of the block since. */
+const UNSURE = (sql: Sql) => sql`r.reviewer_kind='agent' AND (r.status='needs_person' OR (r.score=3 AND r.status<>'rejected'))
+  AND NOT EXISTS (SELECT 1 FROM block_reviews h WHERE h.block_id=r.block_id AND h.reviewer_kind='person' AND h.created_at>r.created_at)`;
+const WAITING = (sql: Sql) => sql`r.status IN ('open', 'needs_person') AND r.action<>'retake'`;
+const RETAKES = (sql: Sql) => sql`r.status='open' AND r.action='retake'`;
+/** The hides in force. Their applied_blocks are the hidden blocks: the app and hide-blocks keep the two in step. */
+const HIDES = (sql: Sql) => sql`r.action='hide' AND r.status='applied'`;
+
+/** How many blocks each pile holds. Cheap enough to ask after every decision. */
+export async function reviewCounts(): Promise<Record<QueueSource, number>> {
+  const sql = database();
+  const [c] = await sql`SELECT
+    (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${WAITING(sql)}) AS open,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${RETAKES(sql)}) AS retakes,
+    (SELECT count(DISTINCT x)::int FROM block_reviews r CROSS JOIN LATERAL unnest(r.applied_blocks) x WHERE ${HIDES(sql)}) AS hidden,
+    (SELECT count(*)::int FROM wall_shown w WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=w.id)) AS unreviewed,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${UNSURE(sql)}) AS unsure`;
+  return { open: c.open, retakes: c.retakes, hidden: c.hidden, unreviewed: c.unreviewed, "ai-unsure": c.unsure };
+}
+
 /**
  * The review queue: blocks to look at one at a time, each with the block above and below it on its
  * page and its earlier reviews.
@@ -313,73 +343,87 @@ export type QueueQuery = { source: QueueSource; host?: string; page?: string; bl
  *   hidden      blocks hidden from the wall, newest first: where one is brought back
  *   unreviewed  blocks on the wall nobody has reviewed, in the wall's own order
  *   ai-unsure   an agent's answers it was not sure of (a middle score, or "needs a person") with no person's review since
+ *
+ * Filters read what the pile is picked from: a review's capture_key (where the reviewed block
+ * sat), or wall_shown's own columns. A section hide covers blocks on several pages; the page-type
+ * filter goes by the page of the block that was flagged.
  */
-export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; total: number; counts: Record<QueueSource, number> }> {
+export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; total: number }> {
   const sql = database();
-  const filters = [
-    q.host ? sql`s.host=${q.host.trim().toLowerCase()}` : null,
-    q.page ? sql`p.type=${q.page}` : null,
-    q.block ? sql`${SECTION(sql)}=${q.block}` : null,
-    q.vp === "desktop" || q.vp === "mobile" ? sql`b.viewport=${q.vp}` : null,
-  ].reduce((all, next) => (next ? sql`${all} AND ${next}` : all), sql`true`);
-  const issue = q.issue ? sql`AND r.issue=${q.issue}` : sql``;
-  const unsure = sql`r.reviewer_kind='agent' AND (r.status='needs_person' OR (r.score=3 AND r.status<>'rejected'))
-    AND NOT EXISTS (SELECT 1 FROM block_reviews h WHERE h.block_id=r.block_id AND h.reviewer_kind='person' AND h.created_at>r.created_at)`;
-  const reviews = (cond: postgres.Fragment) => sql`SELECT b.id AS block_id, r.id AS review_id, row_number() OVER (ORDER BY r.created_at, r.id) AS ord
-    FROM block_reviews r JOIN (${blockJoins(sql)}) ON b.id=r.block_id WHERE ${cond} ${issue} AND ${filters}`;
-  const picked = {
-    open: reviews(sql`r.status IN ('open', 'needs_person') AND r.action<>'retake'`),
-    retakes: reviews(sql`r.status='open' AND r.action='retake'`),
-    "ai-unsure": reviews(unsure),
-    hidden: sql`SELECT b.id AS block_id, NULL::uuid AS review_id, row_number() OVER (ORDER BY b.wall_hidden_at DESC NULLS LAST, b.id) AS ord
-      FROM ${blockJoins(sql)} WHERE b.wall_hidden AND ${filters}
-      ${q.issue ? sql`AND substring(b.wall_hidden_reason FROM '^review: ([a-z-]+)')=${q.issue}` : sql``}`,
-    unreviewed: sql`SELECT b.id AS block_id, NULL::uuid AS review_id, row_number() OVER (ORDER BY w.turn, w.store_order, w.id) AS ord
-      FROM wall_shown w JOIN blocks b ON b.id=w.id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
-      WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id) AND ${filters}`,
+  const all = (parts: (postgres.Fragment | null)[]) => parts.reduce<postgres.Fragment>((every, next) => (next ? sql`${every} AND ${next}` : every), sql`true`);
+  const vp = q.vp === "desktop" || q.vp === "mobile" ? q.vp : null;
+  const host = q.host?.trim().toLowerCase() || null;
+  const byReview = all([
+    host ? sql`r.capture_key->>'host'=${host}` : null,
+    vp ? sql`r.capture_key->>'viewport'=${vp}` : null,
+    q.block ? sql`regexp_replace(r.capture_key->>'type', '-part$', '')=${q.block}` : null,
+    q.page ? sql`EXISTS (SELECT 1 FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=r.capture_key->>'host' AND p.url=r.capture_key->>'url' AND p.type=${q.page})` : null,
+    q.issue ? sql`r.issue=${q.issue}` : null,
+  ]);
+  const reviews = (cond: postgres.Fragment) => ({
+    from: sql`FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${cond} AND ${byReview}`,
+    pick: sql`r.block_id, r.id AS review_id`, order: sql`r.created_at, r.id`,
+  });
+  const pile = {
+    open: reviews(WAITING(sql)),
+    retakes: reviews(RETAKES(sql)),
+    "ai-unsure": reviews(UNSURE(sql)),
+    hidden: {
+      from: sql`FROM block_reviews r CROSS JOIN LATERAL unnest(r.applied_blocks) x WHERE ${HIDES(sql)} AND ${byReview}`,
+      pick: sql`x AS block_id, NULL::uuid AS review_id`, order: sql`r.created_at DESC, r.id, x`,
+    },
+    unreviewed: {
+      from: sql`FROM wall_shown w WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=w.id) AND ${all([
+        host ? sql`w.host=${host}` : null, vp ? sql`w.viewport=${vp}` : null, q.page ? sql`w.page_type=${q.page}` : null,
+        q.block ? sql`regexp_replace(w.block, '-part$', '')=${q.block}` : null,
+      ])}`,
+      pick: sql`w.id AS block_id, NULL::uuid AS review_id`, order: sql`w.turn, w.store_order, w.id`,
+    },
   }[q.source];
   const limit = Math.min(Math.max(Math.trunc(q.limit ?? 20), 1), 50), offset = Math.max(Math.trunc(q.offset ?? 0), 0);
+  const [picked, [{ total }]] = await Promise.all([
+    sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
+    sql`SELECT count(*)::int AS total ${pile.from}`,
+  ]);
+  const ids = [...new Set(picked.map((r) => r.block_id as string))];
+  if (!ids.length) return { items: [], total: total as number };
+
   const near = (side: "above" | "below") => sql`LEFT JOIN LATERAL (
       SELECT x.id, x.thumbnail_key, x.image_key, x.width, x.height, x.background, coalesce(x.block_type, x.type_hint) AS type FROM blocks x
       WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND ${side === "above" ? sql`x.block_index < b.block_index ORDER BY x.block_index DESC` : sql`x.block_index > b.block_index ORDER BY x.block_index`}
       LIMIT 1) ${sql(side)} ON true`;
-  const [rows, [totals], [counts]] = await Promise.all([
-    sql`WITH picked AS (${picked})
-      SELECT k.ord, k.review_id, ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, c.captured_at,
+  const [rows, history] = await Promise.all([
+    sql`SELECT ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, c.captured_at,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS page_blocks,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND x.block_index<=b.block_index) AS page_at,
         above.id AS a_id, above.thumbnail_key AS a_thumb, above.image_key AS a_src, above.width AS a_w, above.height AS a_h, above.background AS a_bg, above.type AS a_type,
         below.id AS z_id, below.thumbnail_key AS z_thumb, below.image_key AS z_src, below.width AS z_w, below.height AS z_h, below.background AS z_bg, below.type AS z_type
-      FROM (SELECT * FROM picked ORDER BY ord LIMIT ${limit} OFFSET ${offset}) k JOIN (${blockJoins(sql)}) ON b.id=k.block_id
-      ${near("above")} ${near("below")} ORDER BY k.ord`,
-    sql`SELECT count(*)::int AS total FROM (${picked}) t`,
-    sql`SELECT
-      (SELECT count(*)::int FROM block_reviews r WHERE r.status IN ('open', 'needs_person') AND r.action<>'retake' AND r.block_id IS NOT NULL) AS open,
-      (SELECT count(*)::int FROM block_reviews r WHERE r.status='open' AND r.action='retake' AND r.block_id IS NOT NULL) AS retakes,
-      (SELECT count(*)::int FROM blocks WHERE wall_hidden) AS hidden,
-      (SELECT count(*)::int FROM wall_shown w WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=w.id)) AS unreviewed,
-      (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${unsure}) AS unsure`,
+      FROM ${blockJoins(sql)} ${near("above")} ${near("below")} WHERE b.id=ANY(${pgArray(ids)}::uuid[])`,
+    sql`SELECT * FROM block_reviews WHERE block_id=ANY(${pgArray(ids)}::uuid[]) OR applied_blocks && ${pgArray(ids)}::uuid[] ORDER BY created_at DESC LIMIT 400`,
   ]);
-  const ids = rows.map((r) => r.id as string);
-  const history = ids.length
-    ? await sql`SELECT * FROM block_reviews WHERE block_id=ANY(${pgArray(ids)}::uuid[]) OR applied_blocks && ${pgArray(ids)}::uuid[] ORDER BY created_at DESC LIMIT 400`
-    : [];
+  const byId = new Map(rows.map((r) => [r.id as string, r]));
   const mini = (r: Record<string, unknown>, k: "a" | "z") => r[`${k}_id`]
     ? { id: r[`${k}_id`] as string, thumb: (r[`${k}_thumb`] as string | null) ?? null, src: (r[`${k}_src`] as string | null) ?? "", w: r[`${k}_w`] as number, h: r[`${k}_h`] as number,
         bg: r[`${k}_bg`] as string, type: r[`${k}_type`] as string }
     : null;
-  return {
-    total: totals.total as number,
-    counts: { open: counts.open, retakes: counts.retakes, hidden: counts.hidden, unreviewed: counts.unreviewed, "ai-unsure": counts.unsure },
-    items: rows.map((r) => ({
+  const seen = new Set<string>();
+  const items: QueueItem[] = [];
+  // In the pile's order; a block picked twice (hidden by two reviews) or gone since is left out.
+  for (const k of picked) {
+    const r = byId.get(k.block_id as string);
+    const key = `${k.block_id}:${k.review_id ?? ""}`;
+    if (!r || seen.has(key)) continue;
+    seen.add(key);
+    items.push({
       block: { ...toBlock(r), top: r.top as number },
       type: r.type as string,
       hidden: r.wall_hidden === true,
       hiddenReason: (r.wall_hidden_reason as string | null) ?? null,
       capturedAt: iso(r.captured_at),
-      reviewId: (r.review_id as string | null) ?? null,
+      reviewId: (k.review_id as string | null) ?? null,
       reviews: history.filter((h) => h.block_id === r.id || ((h.applied_blocks as string[] | null) ?? []).includes(r.id as string)).slice(0, 8).map(toReview),
       page: { at: r.page_at as number, of: r.page_blocks as number, above: mini(r, "a"), below: mini(r, "z") },
-    })),
-  };
+    });
+  }
+  return { items, total: total as number };
 }

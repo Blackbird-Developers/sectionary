@@ -27,7 +27,8 @@ export type QueueItem = {
   /** Where it sits on its page (1-based) and what is cut above and below it. */
   page: { at: number; of: number; above: Neighbour | null; below: Neighbour | null };
 };
-export type QueueResponse = { items: QueueItem[]; total: number; counts: Record<QueueSource, number> };
+export type QueueResponse = { items: QueueItem[]; total: number };
+export type QueueCounts = Record<QueueSource, number>;
 
 /** An error from /api/reviews, with the checks that need a confirmation when code is CONFIRM_REQUIRED. */
 export class ReviewApiError extends Error {
@@ -37,7 +38,7 @@ export class ReviewApiError extends Error {
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { cache: "no-store", ...init, headers: { ...(init?.body ? { "content-type": "application/json" } : {}), ...init?.headers } });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ReviewApiError(body.error ?? "The review could not be saved.", body.code ?? "ERROR", body.checks ?? []);
+  if (!res.ok) throw new ReviewApiError(body.error ?? `The server answered ${res.status}.`, body.code ?? "ERROR", body.checks ?? []);
   return body as T;
 }
 
@@ -51,6 +52,8 @@ export const reviewApi = {
   ofBlock: (blockId: string) => call<{ hidden: boolean; reason: string | null; items: ReviewListItem[] }>(`/api/reviews?block=${encodeURIComponent(blockId)}`),
   mine: (offset = 0) => call<{ items: ReviewListItem[]; total: number }>(`/api/reviews?mine=1&limit=50&offset=${offset}`),
   queue: (params: URLSearchParams) => call<QueueResponse>(`/api/reviews/queue?${params}`),
+  /** How many blocks each pile holds: its own request, so the pills and the blocks never wait for each other. */
+  counts: () => call<{ counts: QueueCounts }>("/api/reviews/queue?counts=1").then((r) => r.counts),
   flagged: () => call<{ ids: string[] }>("/api/reviews/flags"),
 };
 

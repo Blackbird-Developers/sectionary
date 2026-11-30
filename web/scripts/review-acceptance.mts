@@ -221,14 +221,27 @@ try {
 
   // ------------------------------------------------------------ 11. the queue and My reviews
   const queue = async (query: string) => (await queueRoute.GET(req(`/api/reviews/queue?${query}`, { cookie: staff }))).json();
+  // The numbers on the pills come from their own request.
+  const counts = async () => (await queue("counts=1")).counts as Record<string, number>;
+  for (const cookie of [undefined, customer]) check(`the pile counts are staff only too (${cookie ? "a customer" : "signed out"})`, (await queueRoute.GET(req("/api/reviews/queue?counts=1", { cookie }))).status === 404);
   await local.db.query("SELECT refresh_wall_shown()");
   const hiddenPile = await queue(`source=hidden&host=${store.host}`);
   check("queue: the hidden pile, with each block's reviews", hiddenPile.items.length > 0 && hiddenPile.items.every((i: { hidden: boolean; reviews: unknown[] }) => i.hidden && i.reviews.length > 0), JSON.stringify(hiddenPile).slice(0, 200));
   const retakes = await queue("source=retakes");
-  check("queue: page retakes waiting", retakes.total === 2 && retakes.counts.retakes === 2, `${retakes.total} ${JSON.stringify(retakes.counts)}`);
+  const piles = await counts();
+  check("queue: page retakes waiting", retakes.total === 2 && piles.retakes === 2, `${retakes.total} ${JSON.stringify(piles)}`);
+  const hiddenNow = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE wall_hidden AND id NOT IN (SELECT id FROM blocks WHERE wall_hidden_reason IS NULL)"))!.n;
+  const allHidden = await queue("source=hidden&limit=50");
+  check("queue: the hidden count is the blocks hidden by a review, and the pile lists exactly those", piles.hidden === hiddenNow && allHidden.total === hiddenNow
+    && allHidden.items.length === Math.min(hiddenNow, 50) && allHidden.items.every((i: { hidden: boolean }) => i.hidden), `${piles.hidden} ${allHidden.total} ${hiddenNow}`);
+  const onPage = await queue(`source=hidden&host=${store.host}&vp=desktop&page=home`);
+  check("queue: filters narrow a pile by store, viewport and page type", onPage.total > 0 && onPage.total < allHidden.total
+    && onPage.items.every((i: { block: { host: string; viewport: string; pageType: string } }) => i.block.host === store.host && i.block.viewport === "desktop" && i.block.pageType === "home"), `${onPage.total} of ${allHidden.total}`);
   const fresh = await queue("source=unreviewed&limit=50");
   const reviewed = new Set((await rows<{ block_id: string }>("SELECT block_id FROM block_reviews WHERE block_id IS NOT NULL")).map((r) => r.block_id));
-  check("queue: not yet reviewed leaves out every reviewed block", fresh.items.length > 0 && fresh.items.every((i: { block: { id: string } }) => !reviewed.has(i.block.id)) && fresh.counts.unreviewed === fresh.total);
+  check("queue: not yet reviewed leaves out every reviewed block", fresh.items.length > 0 && fresh.items.every((i: { block: { id: string } }) => !reviewed.has(i.block.id)) && piles.unreviewed === fresh.total);
+  const oneStore = await queue(`source=unreviewed&host=${store.host}&limit=50`);
+  check("queue: not yet reviewed filters by store", oneStore.total > 0 && oneStore.total < fresh.total && oneStore.items.every((i: { block: { host: string } }) => i.block.host === store.host));
   check("queue: each block comes with its place on the page and its neighbours",
     fresh.items.every((i: { page: { at: number; of: number } }) => i.page.at >= 1 && i.page.at <= i.page.of)
     && fresh.items.some((i: { page: { above: unknown; below: unknown } }) => i.page.above || i.page.below));
@@ -261,7 +274,7 @@ try {
   await script("--from", answers, "--reviewer", "acceptance-agent", "--apply");
   check("running it again records nothing twice", (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE reviewer_label='acceptance-agent'"))!.n === fromAgent.length);
   const unsure = await queue("source=ai-unsure");
-  check("queue: the agent's middle score is in AI unsure", unsure.items.some((i: { block: { id: string } }) => i.block.id === y.id), JSON.stringify(unsure.counts));
+  check("queue: the agent's middle score is in AI unsure", unsure.items.some((i: { block: { id: string } }) => i.block.id === y.id) && (await counts())["ai-unsure"] === unsure.total, String(unsure.total));
   const left = (await (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: w.id, action: "hide", issue: "low-value", apply: false } }))).json()).review;
   said = await script("--open", "--apply");
   const applied = await one<{ status: string; resolved_by: string }>("SELECT status, resolved_by FROM block_reviews WHERE id=$1", [left.id]);
