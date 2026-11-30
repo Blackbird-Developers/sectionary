@@ -12,7 +12,7 @@ type Sql = ReturnType<typeof database>;
  * so /api/blocks, boards, share links and the time machine return the same shape.
  */
 export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type, p.url AS page_url, p.title AS page_title,
-  b.viewport, b.type_hint, b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.image_slices,
+  b.viewport, b.type_hint, b.block_type, b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.image_slices,
   s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip`;
 
 /** blocks.clip (migration 0015) as the importer stores it; Block.clip is its contract shape. */
@@ -40,6 +40,7 @@ export function toBlock(r: Record<string, unknown>): Block & { thumb?: string; s
     headline: (r.headline as string | null) ?? null, bg: r.background as string, w: r.width as number, h: r.height as number,
     src: (r.image_key as string | null) ?? "", platform: (r.platform as string | null) ?? null, theme: (r.theme_name as string | null) ?? null,
     apps: (r.apps as string[]) ?? [], buttons: r.buttons as number, images: r.images as number, videos: r.videos as number, text: r.text as string,
+    ...(r.block_type ? { blockType: r.block_type as string } : {}),
     ...(r.thumbnail_key ? { thumb: r.thumbnail_key as string } : {}),
     ...(slices.length > 1 ? { slices: [...slices].sort((x, y) => x.index - y.index).map((x) => ({ src: x.src, w: x.width, h: x.height })) } : {}),
     ...(clip?.url
@@ -276,7 +277,7 @@ export async function findBlockDetail(id: string, origin: string): Promise<Block
   }
   if (!UUID.test(id)) return null;
   const sql = database();
-  const [row] = await sql`SELECT ${blockColumns(sql)}, c.captured_at, b.block_type, b.ai_response->>'page_role' AS page_role,
+  const [row] = await sql`SELECT ${blockColumns(sql)}, c.captured_at, b.ai_response->>'page_role' AS page_role,
     b.tags AS style_tags, b.ai_response->'patterns' AS patterns, b.ai_description, b.ai_response->>'prompt_version' AS tagger_version,
     b.style, b.outline
     FROM ${blockJoins(sql)} WHERE b.id=${id}`;

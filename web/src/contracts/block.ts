@@ -16,8 +16,10 @@ export type Block = {
   pageUrl: string;
   pageTitle: string | null;
   viewport: Viewport;
-  /** Raw type from capture ("featured-collection"); the AI tagger adds `blockType` later. */
+  /** Raw type from capture ("featured-collection"): the theme's own name for the section. */
   typeHint: string;
+  /** The type from the fixed list ("hero") the tagger or a reviewer gave it. Absent or null until the block is tagged; name the block by this when it is there. */
+  blockType?: string | null;
   headline: string | null;
   /** CSS colour of the block background, painted behind the image while it loads. */
   bg: string;

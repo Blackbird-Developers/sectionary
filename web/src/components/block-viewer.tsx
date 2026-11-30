@@ -15,7 +15,8 @@ import { TimeMachineStage, useTimeMachine } from "@/components/time-machine";
 import { BlockInfoPanel, copyImage, TABS, zoomWidth, type Tab } from "@/components/block-info";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
-import { labelFor, PAGE_TYPE_LABEL, shotsOf, thumbOf, type Block } from "@/lib/blocks";
+import { labelFor, PAGE_TYPE_LABEL, shotsOf, thumbOf, typeOf, type Block } from "@/lib/blocks";
+import { useBlockType } from "@/lib/reviews";
 import { capturesOf, counterpartOf, similarTo, type DetailIndex } from "@/lib/block-detail";
 import type { FilterKey } from "@/lib/filters";
 import type { TechCounts } from "@/lib/tech";
@@ -94,7 +95,7 @@ export function BlockViewer({ block, missing = false, detail, info, onInfo, onCl
   return (
     <dialog
       ref={ref}
-      aria-label={block ? `${labelFor(block.typeHint)} from ${block.host}` : "Block"}
+      aria-label={block ? `${labelFor(typeOf(block))} from ${block.host}` : "Block"}
       onClose={onClose}
       onCancel={(e) => {
         // Escape closes the info panel before the window.
@@ -158,6 +159,8 @@ function Window({
   const similar = useMemo(() => (shared || !onShow ? [] : similarTo(detail, block)), [detail, block, shared, onShow]);
   const mobile = block.viewport === "mobile";
   const pageLabel = PAGE_TYPE_LABEL[block.pageType] ?? block.pageType;
+  // The type it is named and filtered by: a reviewer's correction shows here as soon as it is made.
+  const kind = useBlockType(block);
 
   // The info panel's tab. The time machine fetches its history only once
   // its tab is open, and shows its comparison where the screenshot was.
@@ -292,9 +295,9 @@ function Window({
                     <span className="shrink-0 text-muted-foreground">Found in</span>
                     <FoundIn label={pageLabel} title={`Every block from ${pageLabel.toLowerCase()} pages`} onClick={onFilter && (() => onFilter("page", block.pageType))} />
                     <FoundIn
-                      label={labelFor(block.typeHint)}
-                      title={`Every ${labelFor(block.typeHint).toLowerCase()} block`}
-                      onClick={onFilter && (() => onFilter("block", block.typeHint))}
+                      label={labelFor(kind)}
+                      title={`Every ${labelFor(kind).toLowerCase()} block`}
+                      onClick={onFilter && (() => onFilter("block", kind))}
                     />
                   </>
                 )}
@@ -392,7 +395,8 @@ function Window({
       {similar.length > 0 && onShow && (
         <section ref={similarRef} aria-labelledby="similar-heading" className="mx-auto max-w-[1600px] scroll-mt-6 px-3 pt-8 pb-12 min-[700px]:px-6">
           <h3 id="similar-heading" className="mb-4 font-heading text-[17px] font-semibold text-white">
-            More {labelFor(block.typeHint).toLowerCase()} blocks
+            {/* Named by the type the list was fetched for, which a correction made in this window has not changed yet. */}
+            More {labelFor(typeOf(block)).toLowerCase()} blocks
           </h3>
           <ul
             className={cn(
@@ -564,7 +568,7 @@ function Stage({ block }: { block: Block }) {
                   key={shot.src}
                   ref={n === 0 ? image : undefined}
                   src={assetUrl(shot.src)}
-                  alt={n === 0 ? `${labelFor(block.typeHint)} block from ${block.host}, ${block.viewport}` : ""}
+                  alt={n === 0 ? `${labelFor(typeOf(block))} block from ${block.host}, ${block.viewport}` : ""}
                   width={shot.w}
                   height={shot.h}
                   decoding="async"
@@ -789,7 +793,7 @@ function SimilarCard({ block, onOpen }: { block: Block; onOpen: (b: Block) => vo
       type="button"
       onClick={() => onOpen(block)}
       className="group block w-full overflow-hidden rounded-xl border border-white/10 bg-card text-left outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring"
-      aria-label={`${labelFor(block.typeHint)} block from ${block.host}`}
+      aria-label={`${labelFor(typeOf(block))} block from ${block.host}`}
     >
       <div className="overflow-hidden" style={{ aspectRatio: mobile ? "9 / 16" : "16 / 10", background: block.bg }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}

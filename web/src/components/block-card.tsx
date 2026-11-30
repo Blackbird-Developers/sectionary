@@ -6,6 +6,7 @@ import { Bookmark, Check, Share } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { blurOf, labelFor, thumbOf, type Block } from "@/lib/blocks";
+import { useBlockType } from "@/lib/reviews";
 import { StoreIcon } from "@/components/store-icon";
 import { SaveToBoard } from "@/components/save-to-board";
 import { FlagControl, FlagMarker } from "@/components/flag-control";
@@ -82,7 +83,7 @@ export function BlockCard({
   const fitClass = fit === "contain" ? "object-contain object-center" : "object-cover object-top";
   // A phone-width cell has no room for the host as well; the label and size stay.
   const narrow = width != null && width < 220;
-  const kind = labelFor(block.typeHint);
+  const kind = labelFor(useBlockType(block));
   return (
     <figure
       onPointerEnter={() => setHovering(true)}

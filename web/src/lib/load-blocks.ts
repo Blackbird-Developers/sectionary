@@ -7,7 +7,7 @@ import type { Block, BlockSet } from "@/contracts/block";
 import type { Store, StoreSet } from "@/contracts/store";
 import { buildIndex, queryBlocks, MAX_LIMIT, type BlockIndex, type WallQuery, type WallResponse } from "@/lib/block-source";
 import { baseType, detailIndex, type DetailIndex } from "@/lib/block-detail";
-import { isUnnamed, type Shot } from "@/lib/blocks";
+import { isUnnamed, typeOf, type Shot } from "@/lib/blocks";
 import { expandBlocks } from "@/lib/mock-blocks";
 import { pagesFromBlocks, profileFromApi, profileFromIndex, siteCardFromApi, siteCards, storeFromBlocks, summaryPages, type ProfilePage, type SiteCard, type SiteSummary, type SiteView } from "@/lib/site-profile";
 import { flowOf, flowSummaries, flowSummariesFromApi, type FlowCounts, type FlowSummary } from "@/lib/flows";
@@ -113,7 +113,7 @@ const PAGE_TTL = 5 * 60_000;
 
 /** One page of blocks of this kind at this viewport, for "similar": one per store is shown, so 200 is plenty. */
 function similarPool(block: Block): Promise<Block[]> {
-  const type = baseType(block.typeHint);
+  const type = baseType(typeOf(block));
   return once(similarPools, `${block.viewport}:${type}`, () =>
     getJson<WallResponse>(withQuery(BLOCKS_SRC, { block: `${type},${type}-part`, vp: block.viewport, limit: MAX_LIMIT, facets: 0 })).then((r) => r.items),
   );
@@ -320,7 +320,7 @@ export async function loadSitesDirectory(): Promise<SitesDirectory> {
   }
   const index = await loadBlockIndex();
   const counts = new Map<string, number>();
-  for (const b of index.wall) counts.set(b.typeHint, (counts.get(b.typeHint) ?? 0) + 1);
+  for (const b of index.wall) counts.set(typeOf(b), (counts.get(typeOf(b)) ?? 0) + 1);
   return { cards: siteCards(index), blockTypes: namedTypes([...counts].map(([value, count]) => ({ value, count }))) };
 }
 

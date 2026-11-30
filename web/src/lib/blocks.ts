@@ -22,13 +22,13 @@ export const PAGE_TYPE_LABEL: Record<string, string> = {
  * applies the same rule in SQL (SHOWN in server/blocks.ts).
  */
 export function sectionKey(block: Block): string {
-  return [block.host, block.viewport, block.typeHint.replace(/-part$/, "")].join("\u0000");
+  return [block.host, block.viewport, typeOf(block).replace(/-part$/, "")].join("\u0000");
 }
 
 /** Pages in the order a visitor meets them: of a repeated section, the copy from the earliest is the one kept. */
 const PAGE_RANK = ["home", "collection", "product"];
 const pageRank = (b: Block) => (PAGE_RANK.indexOf(b.pageType) + PAGE_RANK.length + 1) % (PAGE_RANK.length + 1);
-const isPart = (b: Block) => b.typeHint.endsWith("-part");
+const isPart = (b: Block) => typeOf(b).endsWith("-part");
 
 /** Which of two copies of a section to keep: earlier page, then a whole section over a slice, then page URL. */
 function keepsOver(b: Block, kept: Block): boolean {
@@ -66,6 +66,13 @@ export const isUnnamed = (typeHint: string) => typeHint === "unknown" || typeHin
 export function namedOnly<T extends { value: string }>(options: T[]): T[] {
   return options.filter((o) => !isUnnamed(o.value));
 }
+
+/**
+ * The type a block is named, filtered and matched by: the one the tagger or a reviewer gave it,
+ * else the capture's own name for it. The API's `block` filter reads the same (server/blocks.ts).
+ * What pairs a block with its other viewport stays on `typeHint`: both come from one capture.
+ */
+export const typeOf = (block: Pick<Block, "typeHint" | "blockType">): string => block.blockType ?? block.typeHint;
 
 /** "featured-collection" -> "Featured collection" */
 export function labelFor(typeHint: string): string {
