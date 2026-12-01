@@ -47,7 +47,7 @@ function Off({ configured }: { configured: boolean }) {
   return (
     <>
       <p className="text-[13px] text-muted-foreground text-pretty">
-        After the email link, also ask for a code from an authenticator app (Google Authenticator, 1Password, Authy). Someone with your inbox still can&apos;t sign in.
+        After the email code, also ask for a code from an authenticator app (Google Authenticator, 1Password, Authy). Someone with your inbox still can&apos;t sign in.
       </p>
       {configured ? (
         <form action={beginTwoStep}>
@@ -118,7 +118,7 @@ function On({ codesLeft }: { codesLeft: number }) {
   return (
     <>
       <p className="text-[13px] text-muted-foreground">
-        Signing in asks for the email link, then a code from your app.{" "}
+        Signing in asks for the email code, then a code from your app.{" "}
         <span className="font-mono tabular-nums text-foreground">{codesLeft}</span> recovery {codesLeft === 1 ? "code" : "codes"} left.
       </p>
       {mode === "idle" ? (

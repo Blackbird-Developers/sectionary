@@ -118,7 +118,7 @@ export async function finishSignIn(token: string, code: string): Promise<{ userI
     const t = tx as unknown as ReturnType<typeof database>;
     const [s] = await tx`SELECT user_id, next_path, mfa_attempts FROM sessions
       WHERE token_hash=${hash} AND mfa_pending AND expires_at > now() FOR UPDATE`;
-    if (!s) return { error: new TwoStepCodeError("This sign-in timed out. Start again with a new email link.", "EXPIRED") };
+    if (!s) return { error: new TwoStepCodeError("This sign-in timed out. Start again with a new sign-in code.", "EXPIRED") };
     if (await useCode(t, s.user_id as string, code)) {
       await tx`DELETE FROM sessions WHERE token_hash=${hash}`;
       return { userId: s.user_id as string, next: (s.next_path as string | null) ?? "/account" };
@@ -126,7 +126,7 @@ export async function finishSignIn(token: string, code: string): Promise<{ userI
     const attempts = Number(s.mfa_attempts) + 1;
     if (attempts >= MAX_ATTEMPTS) {
       await tx`DELETE FROM sessions WHERE token_hash=${hash}`;
-      return { error: new TwoStepCodeError("Too many wrong codes. Start again with a new email link.", "LOCKED") };
+      return { error: new TwoStepCodeError("Too many wrong codes. Start again with a new sign-in code.", "LOCKED") };
     }
     await tx`UPDATE sessions SET mfa_attempts=${attempts} WHERE token_hash=${hash}`;
     const left = MAX_ATTEMPTS - attempts;

@@ -53,9 +53,13 @@ Plans, the trial and the gates are unchanged by these screens.
    cookie is `Secure` in production only, because Safari does not store Secure
    cookies on `http://localhost` or on a dev server opened by IP from a phone.
 
-**Before custom SMTP (today).** Supabase only lets you edit the email
+**The email today.** Since 1 Dec 2026 Supabase sends through Amazon SES
+(custom SMTP, below) as **Blimp `<login@getblimp.ai>`**, with our template:
+the six-digit code only, no link, valid 20 minutes.
+
+**Before custom SMTP (until 1 Dec 2026).** Supabase only lets you edit the email
 template once custom SMTP is set up, so until then it sends its default
-email: a link to Supabase and no code. That works too. The app asks Supabase
+email: a link to Supabase and no code. That still works for old emails. The app asks Supabase
 to send people back to `/auth/callback` (`redirect_to`, allowed by the
 `https://sectionary-pink.vercel.app/**` Redirect URL); Supabase verifies the
 link and redirects there with an access token in the URL fragment; the page
@@ -75,7 +79,7 @@ sends the cookie again with a fresh 30 days, so the browser keeps it too.
 
 ## Two-step sign-in (authenticator app)
 
-Optional, per account, from the account page: after the email link, a
+Optional, per account, from the account page: after the email code, a
 six-digit code from an authenticator app (Google Authenticator, 1Password,
 Authy...). Standard TOTP (RFC 6238: SHA-1, 6 digits, 30 seconds), written on
 `node:crypto` in `web/src/server/totp.ts`; the database side is
@@ -214,9 +218,17 @@ cd platform && npm run db:migrate     # applies 0009 to 0012
   SES). Sender name **Blimp**, sender address e.g. `login@<our domain>` (the
   domain must be verified with the email provider first). Supabase's built-in sender only delivers to members of the Supabase
   organisation and a few emails an hour, so it is fine for testing and not for
-  users.
+  users. **Live setup (1 Dec 2026):** Amazon SES in eu-west-1, domain
+  `getblimp.ai` verified with Easy DKIM (three CNAMEs at GoDaddy; GoDaddy's own
+  `_dmarc` record stays, never add a second), production access granted;
+  host `email-smtp.eu-west-1.amazonaws.com`, port 587, an IAM SMTP user from
+  SES → SMTP settings → **IAM SMTP credentials** (not Mail Manager, which is
+  paid and for receiving). Sender `login@getblimp.ai` (no mailbox; replies bounce).
+- **Authentication → Rate Limits**: emails sent per hour 100 (the default 30
+  is too low once real users sign in).
 - **Authentication → Sign In / Providers → Email**: email provider on; OTP
-  length 6; OTP expiry 3600 seconds.
+  length 6; OTP expiry 1200 seconds (20 minutes, as the email says; also
+  `SIGN_IN_EMAIL_SECONDS` in `web/src/server/auth.ts`).
 - **Authentication → Emails → Templates** (unlocked by custom SMTP; until then
   Supabase's default email, a link, works): paste `docs/email/sign-in-code.html`
   into both **Magic Link** and **Confirm signup** (a new address gets the

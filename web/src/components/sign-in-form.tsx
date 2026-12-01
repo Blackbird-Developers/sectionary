@@ -18,8 +18,8 @@ const quiet =
 /**
  * Log in and sign up are one flow (SEC-27): a new address simply gets an
  * account. Step one is Google, GitHub or an email address; step two is the six-digit
- * code from the email. Until custom SMTP lets us change Supabase's email
- * (docs/AUTH-AND-BILLING.md) the email holds a link instead, which works too.
+ * code from the email (docs/email/sign-in-code.html). Emails sent before
+ * custom SMTP (1 Dec 2026) held a link instead, which still works.
  */
 export function SignInForm({ next }: { next: string }) {
   // "Use a different email" starts over with fresh form state.
