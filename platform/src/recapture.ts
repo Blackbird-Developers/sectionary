@@ -16,6 +16,13 @@
 //     before; a flag that was waiting moves there with a note: a person decides again. Never applied
 //     by guess: a redesigned page must not lose good blocks to an old hide.
 //
+// The parts of a block a reviewer marked (block_reviews.regions, migration 0025) go with their
+// review. On the same block they are as they were: the boxes are fractions of the block. On a block
+// that came back different they are kept and marked `earlier`: the person deciding again sees what
+// was pointed at, drawn dashed, and knows the box is where the part was, not where it is. The
+// review that asks about a hide or a hand-set type that could not follow takes the marked parts of
+// the review it comes from, the same way.
+//
 // The old rows keep what they had (a capture is history; if the new one is ever deleted, the old one
 // shows again as it was reviewed).
 //
@@ -42,6 +49,9 @@ export const NOTHING_CARRIED: Carried = { hides: 0, types: 0, reopened: 0, gone:
 type Old = Placed & { hidden: boolean; manual: boolean; reviewed: boolean; blockType: string | null };
 type Made = { id: string; issue: string | null; comment: string | null; reviewer_label: string };
 
+/** Marked parts as they read on a block that is not the one they were drawn on: each marked `earlier`. `regions` is the column or value to read. */
+const EARLIER = (regions: SQL) => sql`(SELECT coalesce(jsonb_agg(part || '{"earlier": true}'::jsonb), '[]'::jsonb) FROM jsonb_array_elements(${regions}) part)`;
+
 /** The review in force behind a block's hide or hand-set type: its own first (an index finds it), then one that covers it (a section hide). */
 async function madeBy(tx: Tx, action: "hide" | "retag", blockId: string): Promise<Made | undefined> {
   const pick = (where: SQL) => rows<Made>(tx, sql`SELECT id, issue, comment, reviewer_label FROM block_reviews
@@ -49,13 +59,17 @@ async function madeBy(tx: Tx, action: "hide" | "retag", blockId: string): Promis
   return (await pick(sql`block_id = ${blockId}`))[0] ?? (await pick(sql`applied_blocks @> ARRAY[${blockId}::uuid]`))[0];
 }
 
-/** A review opened for a person on a block of the new capture, with its capture_key built where the block is. Skipped when one like it already waits. */
-const ask = (tx: Tx, v: { blockId: string; oldId: string; parent: string | null; action: "hide" | "retag"; issue: string | null; comment: string }) => rows(tx, sql`
-  INSERT INTO block_reviews (block_id, capture_key, scope, parent_id, reviewer_kind, reviewer_label, action, issue, comment, proposed_type, proposed_tags, status)
+/**
+ * A review opened for a person on a block of the new capture, with its capture_key built where the block is. Skipped when one like it already waits.
+ * With `regions` (migration 0025 applied) it takes the parts marked on the review it comes from, as parts of an earlier capture.
+ */
+const ask = (tx: Tx, v: { blockId: string; oldId: string; parent: string | null; action: "hide" | "retag"; issue: string | null; comment: string; regions: boolean }) => rows(tx, sql`
+  INSERT INTO block_reviews (block_id, capture_key, scope, parent_id, reviewer_kind, reviewer_label, action, issue, comment, proposed_type, proposed_tags, status${v.regions ? sql`, regions` : sql``})
   SELECT n.id, jsonb_build_object('host', s.host, 'url', p.url, 'viewport', n.viewport, 'index', n.block_index, 'top', n.top, 'height', n.height,
       'type', coalesce(n.block_type, n.type_hint)),
     'block', ${v.parent}::uuid, 'agent', 'import', ${v.action}, ${v.issue}, ${v.comment},
-    ${v.action === "retag" ? sql`o.block_type, o.tags` : sql`NULL::text, NULL::text[]`}, 'open'
+    ${v.action === "retag" ? sql`o.block_type, o.tags` : sql`NULL::text, NULL::text[]`}, 'open'${v.regions
+      ? sql`, coalesce((SELECT ${EARLIER(sql`m.regions`)} FROM block_reviews m WHERE m.id = ${v.parent}::uuid), '[]'::jsonb)` : sql``}
   FROM blocks n JOIN captures c ON c.id = n.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id, blocks o
   WHERE n.id = ${v.blockId} AND o.id = ${v.oldId}
     AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id = n.id AND r.action = ${v.action} AND r.status IN ('open', 'needs_person'))`);
@@ -78,9 +92,11 @@ const PLACE = sql`r.capture_key || jsonb_build_object('index', n.block_index, 't
 /**
  * Carry what reviewers decided on capture `from` to capture `to` of the same page. `capturedOn` is
  * the new capture's day, for the note a reviewer reads. `manualTags` is false on a database before
- * migration 0023, where there are no hand-set types to carry.
+ * migration 0023, where there are no hand-set types to carry; `regions` is false before migration
+ * 0025, where there are no marked parts.
  */
-export async function carryReviews(tx: Tx, o: { from: string; to: string; capturedOn: string; manualTags: boolean }): Promise<Carried> {
+export async function carryReviews(tx: Tx, o: { from: string; to: string; capturedOn: string; manualTags: boolean; regions?: boolean }): Promise<Carried> {
+  const marked = o.regions === true;
   const manual = o.manualTags ? sql`(b.tag_source = 'manual' AND b.block_type IS NOT NULL)` : sql`false`;
   // A page retake belongs to the page, not to the block that prompted it: the importer answers those itself.
   const reviewed = sql`EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id = b.id AND r.action <> 'retake')`;
@@ -144,21 +160,21 @@ export async function carryReviews(tx: Tx, o: { from: string; to: string; captur
 
     // The block changed or moved. A flag that was waiting moves to the block now in its place, saying so.
     done.reopened += (await rows(tx, sql`UPDATE block_reviews r SET block_id = n.id, capture_key = ${PLACE},
-        comment = concat_ws(' ', r.comment, ${`(Flagged before ${again}. ${unplaced})`}::text), updated_at = now()
+        comment = concat_ws(' ', r.comment, ${`(Flagged before ${again}. ${unplaced})`}::text),${marked ? sql` regions = ${EARLIER(sql`r.regions`)},` : sql``} updated_at = now()
       FROM blocks n WHERE r.block_id = ${old.id} AND r.status IN ('open', 'needs_person') AND r.action <> 'retake' AND n.id = ${near.id}`)).count;
     if (old.hidden) {
       const made = await madeBy(tx, "hide", old.id);
       await release(tx, old.id, `No longer in force: ${again} and the block came back different, so it is on the wall until someone decides again.`);
       const why = [made?.issue ? issueLabel(made.issue) : null, made?.comment ? `"${made.comment}"` : null].filter(Boolean).join(", ");
       const said = `Hidden from the wall before ${again}${made ? ` (${made.reviewer_label}${why ? `: ${why}` : ""})` : ""}. ${unplaced} Hide it again or keep it.`;
-      done.reopened += (await ask(tx, { blockId: near.id, oldId: old.id, parent: made?.id ?? null, action: "hide", issue: made?.issue ?? null, comment: said.slice(0, 2000) })).count;
+      done.reopened += (await ask(tx, { blockId: near.id, oldId: old.id, parent: made?.id ?? null, action: "hide", issue: made?.issue ?? null, comment: said.slice(0, 2000), regions: marked })).count;
     }
     if (old.manual) {
       const made = await madeBy(tx, "retag", old.id);
       if (made) await tx.execute(sql`UPDATE block_reviews SET resolution_note = concat_ws(' ', resolution_note,
           ${`Not carried: ${again} and the block came back different, so the tagger has it until someone decides again.`}::text), updated_at = now() WHERE id = ${made.id}`);
       const said = `Typed by hand as ${old.blockType}${made ? ` by ${made.reviewer_label}` : ""} before ${again}. ${unplaced} Set the type again or leave it to the tagger.`;
-      done.reopened += (await ask(tx, { blockId: near.id, oldId: old.id, parent: made?.id ?? null, action: "retag", issue: "wrong-type", comment: said })).count;
+      done.reopened += (await ask(tx, { blockId: near.id, oldId: old.id, parent: made?.id ?? null, action: "retag", issue: "wrong-type", comment: said, regions: marked })).count;
     }
   }
   return done;

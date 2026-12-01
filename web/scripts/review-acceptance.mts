@@ -35,6 +35,15 @@
 //     exactly, and sent for a retake page by page; nothing is deleted and other sites are untouched.
 // 21. one page of a site is flagged on its own, beside the site's flag; its hide takes that page's
 //     blocks and its retake asks for that page alone; it takes no verdict.
+// 22. the capture rules flag and never hide: at import a suspect becomes a flag from "capture rules"
+//     in the Flagged pile, nothing is hidden and no retake opened; hide-blocks --open leaves those
+//     flags to a person; a recapture withdraws the ones still waiting and the rules look at the new
+//     capture; npm run rule-flags flags nothing twice and measures the rules against what was decided;
+//     with --hide the rules measured to be safe hide what they find, and a person brings it back;
+//     an agent cannot hide a flag a rule made, so flag-only holds whoever works the queue.
+//     With it, the small gaps: a hide on a flow page says the block stays in the store's flow; marked
+//     parts go to the retake a hide opens, into npm run retakes, and across a recapture (marked as
+//     from the earlier capture where the block changed); the queue says how old its piles are.
 // Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
@@ -60,7 +69,7 @@ const rows = async <T,>(text: string, params: unknown[] = []) => (await local.db
 const one = async <T,>(text: string, params: unknown[] = []) => (await rows<T>(text, params))[0];
 
 try {
-  await run("npm", ["run", "-s", "import", "--", resolve(here, "../../fixtures/manifests")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
+  const firstImport = (await run("npm", ["run", "-s", "import", "--", resolve(here, "../../fixtures/manifests")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
   const before = await one<{ blocks: number; pages: number }>("SELECT (SELECT count(*)::int FROM blocks) AS blocks, (SELECT count(*)::int FROM pages) AS pages");
   const layout = async () => (await one<{ sum: string }>("SELECT md5(string_agg(id::text || capture_id::text || block_index::text || top::text, ',' ORDER BY id)) AS sum FROM blocks"))!.sum;
   const pageLayout = await layout();
@@ -115,6 +124,18 @@ try {
   const hidden = async (id: string) => (await one<{ wall_hidden: boolean }>("SELECT wall_hidden FROM blocks WHERE id=$1", [id]))!.wall_hidden;
   const reviewCount = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews"))!.n;
 
+  // The only reviews so far are the flags the capture rules made at import (section 22).
+  const importFlags = await reviewCount();
+  const atImport = (await one<{ flags: number; tall: number; hidden: number }>(
+    `SELECT (SELECT count(*)::int FROM block_reviews WHERE reviewer_kind='agent' AND reviewer_label='capture rules' AND action='hide' AND status='open' AND scope='block'
+        AND issue IN ('blank', 'whole-page', 'sliver') AND comment ~ 'rule: ') AS flags,
+      (SELECT count(*)::int FROM blocks b WHERE b.height > CASE WHEN b.viewport='mobile' THEN 2436 ELSE 2700 END) AS tall,
+      (SELECT count(*)::int FROM blocks WHERE wall_hidden) AS hidden`))!;
+  check("at import the capture rules flag every block taller than three screens, each once, saying what they measured",
+    importFlags > 0 && atImport.flags === importFlags && atImport.tall === importFlags && new RegExp(`flagged for review by the capture rules: ${importFlags} whole-page`).test(firstImport),
+    `${JSON.stringify(atImport)} ${importFlags} ${firstImport.split("\n").find((line) => line.startsWith("Done:"))}`);
+  check("a rule's flag hides nothing and opens no retake", atImport.hidden === 0);
+
   // ------------------------------------------------------------ 2. only staff
   const hide = { blockId: a.id, action: "hide", issue: "low-value", comment: "A bare line of text" };
   for (const [who, cookie] of [["signed out", undefined], ["a customer", customer]] as const) {
@@ -128,7 +149,7 @@ try {
     ];
     check(`${who}: every review route answers 404`, answers.every((r) => r.status === 404), answers.map((r) => r.status).join(" "));
   }
-  check("refused requests wrote nothing", (await reviewCount()) === 0 && !(await hidden(a.id)));
+  check("refused requests wrote nothing", (await reviewCount()) === importFlags && !(await hidden(a.id)));
   const accountOf = async (cookie?: string) => (await (await accountRoute.GET(req("/api/account", { cookie }))).json()).account;
   check("/api/account says staff to staff only", (await accountOf(staff))?.staff === true && !("staff" in (await accountOf(customer))) && (await accountOf()) === null);
   let res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: hide, headers: { "sec-fetch-site": "cross-site" } }));
@@ -747,6 +768,8 @@ try {
      WHERE p.site_id=$1 AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1) AND b.wall_hidden=$2`, [otherId, !visible]))!.n;
   const hiddenElsewhere = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id<>$1 AND b.wall_hidden", [otherId]))!.n;
   const [visibleBefore, hiddenBefore, elsewhereBefore] = [await siteBlocks(true), await siteBlocks(false), await hiddenElsewhere()];
+  // Section 18 picks its blocks by page id, which is random: in some runs one of them is this site's and already hidden.
+  const pileBefore = (await (await queueRoute.GET(req(`/api/reviews/queue?source=hidden&host=${other}&limit=1`, { cookie: staff }))).json()).total as number;
   check("a site with blocks on the wall to hide", visibleBefore > 0, String(visibleBefore));
   check("only staff hide a site", (await sitePost({ host: other, action: "hide" }, customer)).status === 404 && (await siteBlocks(true)) === visibleBefore);
   check("a verdict and an action are one at a time, and the action is from the list", (await sitePost({ host: other, action: "hide", verdict: "not-valuable" })).status === 400
@@ -771,7 +794,7 @@ try {
   check("the site is in the Hidden pile, and its own state says so", counts.hidden === 1 && hiddenPile.items.some((i) => i.store.host === other && (i as unknown as { hidden: boolean }).hidden)
     && siteStateNow.hiddenBlocks === visibleBefore, JSON.stringify(counts));
   const blockPile = await (await queueRoute.GET(req(`/api/reviews/queue?source=hidden&host=${other}&limit=50`, { cookie: staff }))).json();
-  check("its blocks are in the blocks' Hidden pile too, where one can be brought back on its own", blockPile.total === visibleBefore);
+  check("its blocks are in the blocks' Hidden pile too, where one can be brought back on its own", blockPile.total === pileBefore + visibleBefore, `${blockPile.total}, expected ${pileBefore} + ${visibleBefore}`);
   res = await sitePatch(hideFlag, { decision: "undo", to: "open" });
   out = await res.json();
   check("undo brings exactly those blocks back and reopens the flag", res.status === 200 && out.hidden === false && out.flagged === true && out.review.action === null
@@ -866,6 +889,221 @@ try {
   res = await sitePatch(pageFlag, { decision: "undo", to: "rejected" });
   check("undo withdraws that one retake", res.status === 200 && (await waitingRetakes()) === before);
   }
+  }
+  // ------------------------------------------------------------ 22. the capture rules, and the small gaps
+  {
+    const post = async (json: unknown) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).json();
+    const patch = async (id: string, json: unknown) => (await reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }))).json();
+    const stats = async () => (await queueRoute.GET(req("/api/reviews/queue?counts=1", { cookie: staff }))).json();
+    type Row = { id: string; viewport: string; block_index: number };
+    // A page captured once, with a block the rules flagged still waiting, no retake waiting, and four blocks nobody has touched.
+    const UNTOUCHED = `NOT f.wall_hidden AND NOT EXISTS (SELECT 1 FROM block_reviews x WHERE x.block_id=f.id OR f.id=ANY(x.applied_blocks))`;
+    const tall = await one<Row & { flag: string; host: string; url: string; page_type: string; capture: string }>(
+      `SELECT r.id AS flag, b.id, b.viewport, b.block_index, s.host, p.url, p.type AS page_type, c.id AS capture
+       FROM block_reviews r JOIN blocks b ON b.id=r.block_id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+       WHERE r.reviewer_label='capture rules' AND r.status='open' AND NOT b.wall_hidden AND (SELECT count(*) FROM captures c3 WHERE c3.page_id=p.id)=1
+         AND NOT EXISTS (SELECT 1 FROM block_reviews k WHERE k.action='retake' AND k.status='open' AND k.capture_key->>'host'=s.host AND k.capture_key->>'url'=p.url)
+         AND (SELECT count(*) FROM blocks f WHERE f.capture_id=c.id AND f.viewport=b.viewport AND f.id<>b.id AND ${UNTOUCHED}) >= 4
+       ORDER BY s.host, p.url, b.block_index LIMIT 1`);
+    check("a page with a rule's flag waiting and blocks nobody has touched", Boolean(tall), JSON.stringify(await rows(
+      `SELECT s.host, p.type, b.viewport, r.status, b.wall_hidden, (SELECT count(*)::int FROM captures c3 WHERE c3.page_id=p.id) AS captures,
+         (SELECT count(*)::int FROM blocks f WHERE f.capture_id=c.id AND f.viewport=b.viewport AND f.id<>b.id AND ${UNTOUCHED}) AS free
+       FROM block_reviews r JOIN blocks b ON b.id=r.block_id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE r.reviewer_label='capture rules'`)));
+    if (tall) {
+      const [fa, fb, fc, fd] = await rows<Row>(`SELECT f.id, f.viewport, f.block_index FROM blocks f WHERE f.capture_id=$1 AND f.viewport=$2 AND f.id<>$3 AND ${UNTOUCHED} ORDER BY f.block_index LIMIT 4`, [tall.capture, tall.viewport, tall.id]);
+
+      // The Flagged pile holds the rule's flag, with what the rule measured, beside the flags people pressed.
+      const pile = await queue(`source=open&by=agent&host=${tall.host}&limit=50`);
+      const inPile = pile.items.find((i: { block: { id: string } }) => i.block.id === tall.id);
+      const waiting = inPile?.reviews.find((r: { id: string }) => r.id === tall.flag);
+      check("queue: a rule's flag waits in the Flagged pile, signed by the rules, with what they measured", waiting?.reviewer.label === "capture rules" && waiting.reviewer.kind === "agent"
+        && waiting.issue === "whole-page" && /px tall, \d+\.\d screens \(rule: over 3\)\./.test(waiting.comment) && inPile.hidden === false, JSON.stringify(waiting ?? pile.total));
+
+      // hide-blocks --open applies the flags people left, never a rule's.
+      said = await script("--open");
+      check("hide-blocks --open leaves the rules' flags to a person, and says so", /more are flags from the capture rules, left for a person to decide/.test(said), said.trim());
+      await script("--open", "--apply");
+      check("and applying it hides none of them", (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE reviewer_label='capture rules' AND resolved_by='hide-blocks'"))!.n === 0
+        && !(await hidden(tall.id)) && (await one<{ status: string }>("SELECT status FROM block_reviews WHERE id=$1", [tall.flag]))!.status === "open");
+
+      // Flow warning: a hide on a home, collection, product or cart page says the block stays in the store's flow.
+      const part = { x: 0.1, y: 0.8, w: 0.3, h: 0.15, element: "button", issue: "cut-off", note: "Ends mid-word" };
+      const hidA = await post({ blockId: fa.id, action: "hide", issue: "blank", regions: [part] });
+      const flow = hidA.review?.checks.find((c: { code: string }) => c.code === "flow-step");
+      check("a hide on a flow page says the block stays in the store's flow, and asks for no confirmation", Boolean(flow) && flow.confirm === false && flow.opensRetake === false
+        && flow.message.includes(`on the ${tall.page_type} page, a step in ${tall.host}'s flow, and stays there`) && hidA.hidden === true, JSON.stringify(hidA.review?.checks));
+      check("the flow line is on the record with the hide", ((await one<{ checks: { code: string }[] }>("SELECT checks FROM block_reviews WHERE id=$1", [hidA.review.id]))!.checks).some((c) => c.code === "flow-step"));
+
+      // Marked parts: the retake a hide opens carries them, and npm run retakes hands them to the crawler's operator.
+      check("the page retake a hide opens carries the parts marked on the hide", hidA.retake?.status === "open" && hidA.retake.regions.length === 1 && hidA.retake.regions[0].element === "button"
+        && hidA.retake.regions[0].issue === "cut-off", JSON.stringify(hidA.retake?.regions));
+      const csvFile = resolve(dir, "retakes-marked.csv");
+      said = await script2("retakes", "--out", csvFile);
+      const csv = await readFile(csvFile, "utf8");
+      const placed = /Button, cut off: (desktop|mobile), [\d,]+ to [\d,]+px down the page, 10% to 40% across\. Ends mid-word/;
+      check("npm run retakes says which part of the page was marked, and where", placed.test(said) && /^\s+marked: Button, cut off/m.test(said), said.trim().split("\n").filter((l) => l.includes("marked")).join(" | "));
+      check("and its CSV has a marked column", csv.startsWith("host,url,issue,comment,asked_by,asked_at,learner_note,marked\n") && placed.test(csv.split("\n").find((l) => l.includes(tall.url)) ?? ""));
+
+      // A flag with a marked part, and a hide with one, on blocks that will come back different.
+      const banner = { x: 0, y: 0.6, w: 1, h: 0.4, element: "popup", issue: "overlay", note: "Cookie banner" };
+      const flagB = await post({ blockId: fb.id, action: "hide", issue: "overlay", apply: false, regions: [banner] });
+      const hidC = await post({ blockId: fc.id, action: "hide", issue: "low-value", comment: "Placeholder copy", regions: [{ x: 0.2, y: 0.2, w: 0.5, h: 0.3, element: "text", issue: "low-value", note: "Lorem ipsum" }] });
+
+      // Queue size and age: the waiting piles say how old their oldest review is, and whether flags come in faster than they are decided.
+      let health = await stats();
+      check("the pile counts come with how long each waiting pile has waited", health.counts.open > 0 && typeof health.ages?.open.oldest === "string" && health.ages.open.overdue === 0
+        && health.ages.overdueDays === 7 && typeof health.ages.retakes.oldest === "string" && health.ages.flow.days === 14, JSON.stringify(health.ages));
+      check("flags that waited count as came in, and decided once someone decides them", health.ages.flow.cameIn >= importFlags && health.ages.flow.decided > 0
+        && health.ages.flow.cameIn < (await reviewCount()), JSON.stringify(health.ages.flow));
+      await local.db.query("UPDATE block_reviews SET created_at = now() - interval '9 days' WHERE id=$1", [flagB.review.id]);
+      health = await stats();
+      const oldest = (Date.now() - new Date(health.ages.open.oldest).getTime()) / 86_400_000;
+      check("a flag left for nine days is the oldest, and overdue", health.ages.open.overdue === 1 && oldest > 8.9 && oldest < 9.1, JSON.stringify(health.ages.open));
+      said = await script("--status");
+      check("hide-blocks --status says how old the waiting flags are, and how many the rules made", /flags waiting for a decision \(oldest 9 days, 1 over a week\), \d+ of them from the capture rules/.test(said)
+        && /page retakes waiting for the crawler \(oldest under a day\)/.test(said), said.trim());
+
+      // The page is captured again: the rule's tall block is cut properly now, another block comes back tall, and two came back different.
+      const files: string[] = [];
+      const walk = async (at: string) => {
+        for (const entry of await readdir(at, { withFileTypes: true })) {
+          if (entry.isDirectory()) await walk(resolve(at, entry.name));
+          else if (entry.name === "manifest.json") files.push(resolve(at, entry.name));
+        }
+      };
+      await walk(resolve(here, "../../fixtures/manifests"));
+      type M = { site: { host: string }; page: { url: string; capturedAt: string }; blocks: { viewport: string; index: number; height: number; text: string; textLength: number }[] };
+      let again: M | null = null;
+      for (const file of files) {
+        const m = JSON.parse(await readFile(file, "utf8")) as M;
+        if (m.page.url === tall.url && m.site.host.toLowerCase() === tall.host) { again = m; break; }
+      }
+      check("a fixture manifest for that page", Boolean(again), tall.url);
+      if (again) {
+        const of = (r: Row) => again!.blocks.find((m) => m.viewport === r.viewport && m.index === r.block_index)!;
+        of(tall).height = 700;
+        of(fd).height = 5000;
+        for (const [r, words] of [[fb, "A wholly new band about gift cards and store credit takes this place on the page since the redesign"],
+          [fc, "Customer stories from three long standing wholesale partners now sit where the placeholder paragraph used to be"]] as const) {
+          Object.assign(of(r), { text: words, textLength: words.length, height: of(r).height * 3 + 500 });
+        }
+        again.page.capturedAt = new Date(Date.now() + 120_000).toISOString();
+        const to = resolve(dir, "rules", "page");
+        await mkdir(to, { recursive: true });
+        await writeFile(resolve(to, "manifest.json"), JSON.stringify(again));
+        const hiddenBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE wall_hidden"))!.n;
+        const imported = (await run("npm", ["run", "-s", "import", "--", resolve(dir, "rules")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+        const fresh = await rows<Row>(`SELECT b.id, b.viewport, b.block_index FROM blocks b WHERE b.capture_id=(SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+          WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1)`, [tall.host, tall.url]);
+        const nowOf = (old: Row) => fresh.find((f) => f.viewport === old.viewport && f.block_index === old.block_index)!.id;
+        type Review = { id: string; block_id: string; status: string; reviewer_label: string; action: string; issue: string | null; comment: string | null; resolved_by: string | null; resolution_note: string | null; parent_id: string | null;
+          regions: { element: string; earlier?: boolean; note: string | null }[] };
+        const review = async (id: string) => (await one<Review>("SELECT * FROM block_reviews WHERE id=$1", [id]))!;
+        const on = (blockId: string) => rows<Review>("SELECT * FROM block_reviews WHERE block_id=$1 ORDER BY created_at, id", [blockId]);
+
+        // The capture rules, at a recapture.
+        const withdrawn = await review(tall.flag);
+        check("a rule's flag still waiting is withdrawn when its page is captured again", withdrawn.status === "rejected" && withdrawn.resolved_by === "import"
+          && /^Withdrawn: this page was captured again on \d{4}-\d\d-\d\d, and the rules looked at the new capture\.$/.test(withdrawn.resolution_note ?? ""), JSON.stringify(withdrawn));
+        check("the block is cut properly now: the rules have nothing to say about it", (await on(nowOf(tall))).every((r) => r.status !== "open"));
+        // Every block of the new capture that is taller than three screens and has no flag or decision of its own: the
+        // page's other tall blocks, flagged afresh, and the one that grew. The two that changed carry a review already.
+        const tallNow = again.blocks.filter((m) => m.height > (m.viewport === "mobile" ? 2436 : 2700) && m !== of(fb) && m !== of(fc)).length;
+        const [reflag, ...others] = await on(nowOf(fd));
+        check("a block that came back taller than three screens is flagged on the new capture", others.length === 0 && reflag?.reviewer_label === "capture rules" && reflag.status === "open"
+          && reflag.action === "hide" && reflag.issue === "whole-page" && /^5,000px tall/.test(reflag.comment ?? ""), JSON.stringify(reflag));
+        const openRuleFlags = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM block_reviews r WHERE r.reviewer_label='capture rules' AND r.status='open' AND r.block_id=ANY($1::uuid[])`, [`{${fresh.map((f) => f.id).join(",")}}`]))!.n;
+        check("the importer says so, and again the rules hid nothing", new RegExp(`flagged for review by the capture rules: ${tallNow} whole-page`).test(imported) && openRuleFlags === tallNow
+          && (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE wall_hidden"))!.n === hiddenBefore + 1 && (await hidden(nowOf(fa))) && !(await hidden(nowOf(fd))),
+          imported.split("\n").find((line) => line.startsWith("Done:")));
+
+        // Marked parts, across the recapture.
+        const answered = (await rows<Review>("SELECT * FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2 ORDER BY created_at DESC LIMIT 1", [tall.host, tall.url]))[0];
+        check("the retake is answered, and says a part was marked to check in the new capture", answered?.status === "applied"
+          && /^Captured again on \d{4}-\d\d-\d\d\. One part was marked: check it in the new capture\.$/.test(answered.resolution_note ?? ""), JSON.stringify(answered?.resolution_note));
+        const carried = await review(hidA.review.id);
+        check("on a block that came back the same, its marked part is as it was", carried.block_id === nowOf(fa) && carried.regions.length === 1 && carried.regions[0].earlier === undefined);
+        const moved = await review(flagB.review.id);
+        check("a flag moved to a block that changed keeps its marked part, marked as from the earlier capture", moved.status === "open" && moved.block_id === nowOf(fb)
+          && moved.regions.length === 1 && moved.regions[0].earlier === true && moved.regions[0].element === "popup" && moved.regions[0].note === "Cookie banner", JSON.stringify(moved.regions));
+        const asked = (await on(nowOf(fc))).find((r) => r.reviewer_label === "import");
+        check("the review that asks about a hide that could not follow takes its marked part, the same way", asked?.status === "open" && asked.parent_id === hidC.review.id
+          && asked.regions.length === 1 && asked.regions[0].earlier === true && asked.regions[0].note === "Lorem ipsum" && !(await hidden(nowOf(fc))), JSON.stringify(asked));
+        const seenByAgent = await staffAgent.call("blimp_get_review", { id: flagB.review.id });
+        check("an agent is told the part was marked on an earlier capture", seenByAgent.data?.review.regions[0]?.earlier === true && /marked on an earlier capture/.test(seenByAgent.text), seenByAgent.text.slice(0, 300));
+        // Marked again by a person, it is theirs: no longer from an earlier capture.
+        out = await patch(flagB.review.id, { decision: "detail", regions: [{ ...banner, y: 0.5, h: 0.5 }] });
+        check("marked again by a person, the part is no longer an earlier one", out.review?.regions.length === 1 && out.review.regions[0].earlier === undefined, JSON.stringify(out.review?.regions));
+
+        // A person decides the rule's flag: it is theirs from then on, and nothing flags the block again.
+        out = await patch(reflag.id, { decision: "keep", note: "A long product grid, cut right" });
+        check("a person keeps a block the rules flagged", out.review?.status === "rejected" && !(await hidden(nowOf(fd))), JSON.stringify(out).slice(0, 200));
+        const reviewsNow = await reviewCount();
+        const replayed = (await run("npm", ["run", "-s", "import", "--", resolve(dir, "rules")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+        check("importing the same capture again flags nothing again", (await reviewCount()) === reviewsNow && !/flagged for review by the capture rules/.test(replayed));
+        said = await script2("rule-flags", "--no-images", "--apply");
+        check("npm run rule-flags leaves alone every block that is flagged, decided or hidden", /\n0 would be flagged: 0 blank, 0 whole-page, 0 sliver/.test(`\n${said}`) && (await reviewCount()) === reviewsNow, said.trim());
+        // Hand a block back to the rules: with no review on it, the script flags it, once.
+        await local.db.query("DELETE FROM block_reviews WHERE id=$1", [reflag.id]);
+        said = await script2("rule-flags", "--no-images", "--host", tall.host);
+        check("its dry run says what it would flag and writes nothing", /\n1 would be flagged: 0 blank, 1 whole-page, 0 sliver/.test(`\n${said}`) && /Dry run: nothing changed/.test(said) && (await on(nowOf(fd))).length === 0, said.trim());
+        said = await script2("rule-flags", "--no-images", "--host", tall.host, "--apply");
+        await script2("rule-flags", "--no-images", "--host", tall.host, "--apply");
+        const backfilled = await on(nowOf(fd));
+        check("with --apply it flags the block once, and hides nothing", backfilled.length === 1 && backfilled[0].reviewer_label === "capture rules" && backfilled[0].status === "open" && !(await hidden(nowOf(fd)))
+          && /Flagged 1 blocks \(1 whole-page\)/.test(said), said.trim());
+
+        // The measurement: the rules against what was decided, written down.
+        await patch(backfilled[0].id, { decision: "keep" });
+        const reportFile = resolve(dir, "rule-flags.md");
+        said = await script2("rule-flags", "--measure", "--no-images", "--out", reportFile);
+        const report = await readFile(reportFile, "utf8");
+        const line = report.split("\n").find((l) => l.startsWith("| whole-page |"))?.split("|").map((cell) => cell.trim());
+        check("npm run rule-flags -- --measure scores the rules against what was decided, and writes the numbers down", Boolean(line) && Number(line![2]) >= 1 && Number(line![5]) >= 1
+          && /## At other thresholds/.test(report) && /Nothing was changed/.test(said) && (await reviewCount()) === reviewsNow, `${line?.join(" | ")}`);
+
+        // Asked to (--hide), the two rules measured to be safe hide what they find; the app shows it and brings it back.
+        // A block of the new capture is made an empty strip, as a spacer the crawler kept would be.
+        const strip = (await one<Row>(`SELECT f.id, f.viewport, f.block_index FROM blocks f WHERE f.capture_id=(SELECT capture_id FROM blocks WHERE id=$1) AND f.id<>ALL($2::uuid[]) AND ${UNTOUCHED} LIMIT 1`,
+          [nowOf(fd), `{${[fa, fb, fc, fd, tall].map(nowOf).join(",")}}`]))!;
+        await local.db.query("UPDATE blocks SET height=24, text='', text_length=0, images=0, videos=0 WHERE id=$1", [strip.id]);
+        said = await script2("rule-flags", "--no-images", "--host", tall.host, "--hide");
+        check("rule-flags --hide is a dry run too, and says which rules may hide", /1 would be hidden or flagged: 0 blank, 0 whole-page, 1 sliver/.test(said) && /blank and sliver are hidden from the wall/.test(said)
+          && /whole-page only flags/.test(said) && /Dry run: nothing changed/.test(said) && !(await hidden(strip.id)), said.trim());
+        said = await script2("rule-flags", "--no-images", "--host", tall.host, "--hide", "--apply");
+        const ruleHide = (await on(strip.id))[0] as Review & { applied_blocks: string[] };
+        check("with --apply the strip is hidden from the wall by the rule, on the record as the rules' own hide", (await hidden(strip.id)) && ruleHide?.reviewer_label === "capture rules" && ruleHide.status === "applied"
+          && ruleHide.action === "hide" && ruleHide.issue === "sliver" && ruleHide.resolved_by === "capture rules" && JSON.stringify(ruleHide.applied_blocks) === JSON.stringify([strip.id])
+          && /Hid 1 blocks from the wall \(1 sliver\); they stay on their pages\./.test(said), `${said.trim()} ${JSON.stringify(ruleHide)}`);
+        const ruleHidden = await queue(`source=hidden&by=agent&host=${tall.host}&limit=50`);
+        check("the Hidden pile shows what a rule hid, under the AI's hides", ruleHidden.items.some((i: { block: { id: string }; hidden: boolean }) => i.block.id === strip.id && i.hidden));
+        out = await post({ blockId: strip.id, action: "keep" });
+        check("a person brings it back with one decision, and the rule's hide is closed", out.hidden === false && !(await hidden(strip.id))
+          && (await review(ruleHide.id)).status === "rejected" && /Brought back by reviewer@blimp\.test/.test((await review(ruleHide.id)).resolution_note ?? ""), JSON.stringify(out).slice(0, 200));
+        said = await script2("rule-flags", "--no-images", "--host", tall.host, "--hide", "--apply");
+        check("and the rule leaves a block a person brought back alone", !(await hidden(strip.id)) && /0 would be hidden or flagged/.test(said), said.trim());
+
+        // Flag-only holds against an agent too: a rule's flag, even a sliver's, is hidden by a person and by nobody else.
+        const strip2 = (await one<Row>(`SELECT f.id, f.viewport, f.block_index FROM blocks f WHERE f.capture_id=(SELECT capture_id FROM blocks WHERE id=$1) AND f.id<>ALL($2::uuid[]) AND ${UNTOUCHED} LIMIT 1`,
+          [nowOf(fd), `{${[...[fa, fb, fc, fd, tall].map(nowOf), strip.id].join(",")}}`]))!;
+        await local.db.query("UPDATE blocks SET height=24, text='', text_length=0, images=0, videos=0 WHERE id=$1", [strip2.id]);
+        await script2("rule-flags", "--no-images", "--host", tall.host, "--apply");
+        const ruleFlag = (await on(strip2.id))[0];
+        check("flag-only: the rule flags the strip and leaves it on the wall", ruleFlag?.reviewer_label === "capture rules" && ruleFlag.status === "open" && ruleFlag.issue === "sliver" && !(await hidden(strip2.id)), JSON.stringify(ruleFlag));
+        const offered = await staffAgent.call("blimp_get_review", { id: ruleFlag.id });
+        check("an agent is told a rule's flag is not its to hide", offered.data?.review.agent_may_hide === false && !offered.data.decisions.some((d: string) => d.startsWith("hide"))
+          && /hidden only by a person/.test(offered.text), offered.text.slice(-200));
+        let tried = await staffAgent.call("blimp_resolve_review", { id: ruleFlag.id, decision: "hide", note: "It is an empty strip." });
+        check("an agent cannot hide a flag a capture rule made, even a sliver: the block stays on the wall", tried.isError && /made by a capture rule/.test(tried.text) && !(await hidden(strip2.id))
+          && (await review(ruleFlag.id)).status === "open", tried.text);
+        tried = await staffAgent.call("blimp_resolve_review", { id: ruleFlag.id, decision: "hide", issue: "blank", note: "Trying another issue." });
+        check("nor by naming another issue", tried.isError && !(await hidden(strip2.id)), tried.text);
+        tried = await staffAgent.call("blimp_resolve_review", { id: ruleFlag.id, decision: "needs_person", note: "An empty 24px strip: the rule looks right." });
+        check("it hands the flag to a person with what it saw", !tried.isError && (await review(ruleFlag.id)).status === "needs_person" && !(await hidden(strip2.id)), tried.text);
+        out = await patch(ruleFlag.id, { decision: "hide" });
+        check("and a person hides it", out.hidden === true && (await hidden(strip2.id)) && out.review?.status === "applied", JSON.stringify(out).slice(0, 200));
+      }
+    }
   }
 } catch (error) {
   console.error(error);

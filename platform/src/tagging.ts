@@ -235,6 +235,21 @@ export interface Agreement {
   confusions: { gold: string; predicted: string; count: number }[];
 }
 
+/**
+ * The corrections file after an append. `kept` is what the file holds, `fresh` every block typed by
+ * hand in the database now (oldest capture first), `stillThere` the ids of kept blocks whose row
+ * exists but is not in `fresh`: a person took those corrections back, so they are dropped. A kept
+ * one whose block is gone altogether stays: it is still what a person said that block was. One
+ * place on a page (`key`) is one test: the newest capture's correction stands for it.
+ */
+export function mergeCorrections<T extends { blockId: string; key: string }>(kept: T[], fresh: T[], stillThere: ReadonlySet<string>): T[] {
+  const byKey = new Map<string, T>();
+  const current = new Set(fresh.map((f) => f.blockId));
+  for (const k of kept) if (!current.has(k.blockId) && !stillThere.has(k.blockId)) byKey.set(k.key, k);
+  for (const f of fresh) byKey.set(f.key, f);
+  return [...byKey.values()].sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
+}
+
 /** Share of gold-labelled blocks whose predicted block_type equals the gold one. A missing prediction counts as a miss. */
 export function blockTypeAgreement(gold: Map<string, string>, predicted: Map<string, string>): Agreement {
   let matched = 0;

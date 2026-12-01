@@ -15,10 +15,10 @@ import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import {
-  ACTION_LABEL, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, STATUS_LABEL,
+  ACTION_LABEL, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, RULE_LIMITS, SCREEN_HEIGHT, STATUS_LABEL,
   type Issue, type ReviewRecord, type ReviewRegion, type SiteReviewRecord,
 } from "@/lib/review-rules";
-import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
+import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
  * /review · the staff queue. A pile is a wall of cards, like the Blocks page: the reviewer sees
@@ -49,7 +49,7 @@ import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, typ
 const PILES: { key: QueueSource; label: string; about: string; empty: string }[] = [
   {
     key: "open", label: "Flagged",
-    about: "Blocks someone flagged on the wall (one press of the flag) and left there for a decision. Hide it, keep it, correct its type, or send its page for a retake.",
+    about: "Blocks someone flagged on the wall (one press of the flag) and left there for a decision, and blocks a capture rule suspects: blank, a whole page cut as one block, or an empty strip. A rule’s flag hides nothing, and says what the rule measured. Hide it, keep it, correct its type, or send its page for a retake. Set “Reviewed by” to AI to see only what the rules flagged.",
     empty: "No flags are waiting for a decision.",
   },
   {
@@ -64,7 +64,7 @@ const PILES: { key: QueueSource; label: string; about: string; empty: string }[]
   },
   {
     key: "hidden", label: "Hidden",
-    about: "Blocks already hidden from the wall, newest first. Most were hidden by the AI review of 26 November. They are still on their store’s page; K brings one back to the wall. Set “Reviewed by” to AI to see only what the AI hid.",
+    about: "Blocks already hidden from the wall, newest first. Most were hidden by the AI review of 26 November; a capture rule may hide a blank block or an empty strip when an import is run that way. They are still on their store’s page; K brings one back to the wall. Set “Reviewed by” to AI to see only what the AI hid.",
     empty: "Nothing is hidden from the wall.",
   },
   {
@@ -133,6 +133,7 @@ function Queue() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<QueueCounts | null>(null);
+  const [ages, setAges] = useState<QueueAges | null>(null);
   // Asked again when a pile or filter loads, or by hand after an error.
   const [attempt, setAttempt] = useState(0);
   const [at, setAt] = useState(0);
@@ -152,7 +153,10 @@ function Queue() {
   const countsTimer = useRef(0);
   const refreshCounts = useCallback((after = 0) => {
     window.clearTimeout(countsTimer.current);
-    countsTimer.current = window.setTimeout(() => void reviewApi.counts().then(setCounts, () => {}), after);
+    countsTimer.current = window.setTimeout(() => void reviewApi.counts().then((r) => {
+      setCounts(r.counts);
+      setAges(r.ages ?? null);
+    }, () => {}), after);
   }, []);
   useEffect(() => {
     refreshCounts();
@@ -281,7 +285,10 @@ function Queue() {
         ))}
       </div>
       <div className="flex items-start justify-between gap-3">
-        <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">{pile.about}</p>
+        <div className="flex max-w-3xl flex-col gap-1">
+          <p className="text-[13px] text-pretty text-muted-foreground">{pile.about}</p>
+          {ages && counts && <Waited source={source} waiting={counts[source]} ages={ages} />}
+        </div>
         <Button size="sm" variant={showFilters || filtered ? "secondary" : "outline"} className="shrink-0" aria-expanded={showFilters || filtered} onClick={() => setShowFilters((on) => !on)}>
           <SlidersHorizontal /> Filters{active > 0 && <span className="font-mono text-[11px] tabular-nums">{active}</span>}
         </Button>
@@ -348,6 +355,36 @@ function Queue() {
         </>
       )}
     </>
+  );
+}
+
+/** How long ago, in whole days, the way a person says it. */
+const waitedFor = (iso: string) => {
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+  return days <= 0 ? "less than a day" : days === 1 ? "1 day" : `${days.toLocaleString("en-GB")} days`;
+};
+
+/**
+ * How long a waiting pile has waited, in a line: its oldest review, how many are overdue, and for
+ * the flags whether they come in faster than they are decided. Amber once anything is overdue: a
+ * pile nobody works is how fresh content stops reaching the wall. Nothing for a pile that does not
+ * wait for anyone (Hidden, Not yet reviewed), or an empty one.
+ */
+function Waited({ source, waiting, ages }: { source: QueueSource; waiting: number; ages: QueueAges }) {
+  if (source !== "open" && source !== "retakes" && source !== "ai-unsure") return null;
+  const age = ages[source];
+  if (!waiting || !age.oldest) return null;
+  const { cameIn, decided, days } = ages.flow;
+  return (
+    <p className={cn("font-mono text-[11px] tabular-nums", age.overdue > 0 ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>
+      Oldest has waited {waitedFor(age.oldest)} · {age.overdue.toLocaleString("en-GB")} over {ages.overdueDays} days
+      {source === "open" && (
+        <span className="text-muted-foreground">
+          {" "}
+          · last {days} days: {cameIn.toLocaleString("en-GB")} came in, {decided.toLocaleString("en-GB")} decided
+        </span>
+      )}
+    </p>
   );
 }
 
@@ -675,7 +712,8 @@ function Decision({
           <div className="flex shrink-0 flex-col gap-1.5">
             <span className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Part of the block</span>
             {regions.map((r, n) => (
-              <div key={n} className="flex flex-col gap-1.5 rounded-lg border bg-background/60 p-1.5">
+              <div key={n} className={cn("flex flex-col gap-1.5 rounded-lg border bg-background/60 p-1.5", r.earlier && "border-dashed")}>
+                {r.earlier && <p className="text-[11px] text-pretty text-muted-foreground">Marked on an earlier capture. The block has changed since: remove it if it no longer applies.</p>}
                 <div className="flex items-center gap-1.5">
                   <span className={cn("grid size-5 shrink-0 place-items-center rounded-full font-mono text-[10px] font-semibold tabular-nums", r.issue ? "bg-amber-500 text-neutral-950" : "bg-primary text-primary-foreground")}>
                     {n + 1}
@@ -786,7 +824,9 @@ function Decision({
 
 const textOf = (out: ReviewOutcome) => {
   const base = out.review.status === "open" ? (out.review.action === "retake" ? "Page retake requested." : "Left open.") : (out.review.resolutionNote ?? "Done.");
-  return out.retake && out.review.action !== "retake" ? `${base} A page retake was opened.` : base;
+  // A hide on a flow page says so: the block is off the wall and still in the store's flow.
+  const flow = out.review.checks.find((c) => c.code === "flow-step")?.message;
+  return [base, out.retake && out.review.action !== "retake" ? "A page retake was opened." : null, flow].filter(Boolean).join(" ");
 };
 
 /**
@@ -872,9 +912,9 @@ function FilterBar({ filters, onChange, noReview }: { filters: Filters; onChange
 /** Which store and page, how big, and where it sits on the wall now. */
 function About({ item }: { item: Entry }) {
   const b = item.block;
-  const screen = b.viewport === "mobile" ? 812 : 900;
-  // The same thresholds the capture-time rules start from: far taller than the screen, or a strip.
-  const shape = b.h > screen * 3 ? "Taller than three screens" : b.h < 40 ? "Under 40px tall" : null;
+  const screen = SCREEN_HEIGHT[b.viewport] ?? SCREEN_HEIGHT.desktop;
+  // The thresholds the capture rules flag by (lib/review-rules.ts): far taller than the screen, or a strip.
+  const shape = b.h > screen * RULE_LIMITS.tallScreens ? `Taller than ${RULE_LIMITS.tallScreens} screens` : b.h < RULE_LIMITS.sliverHeight ? `Under ${RULE_LIMITS.sliverHeight}px tall` : null;
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -901,6 +941,15 @@ function About({ item }: { item: Entry }) {
       <p className="text-muted-foreground">
         Block {item.page.at} of {item.page.of} on the page{item.capturedAt ? ` · captured ${day(item.capturedAt)}` : ""}
       </p>
+      {isFlowPage(b.pageType) && (
+        <p className="text-muted-foreground">
+          A step in{" "}
+          <a href={`/sites/${encodeURIComponent(b.host)}/flow`} target="_blank" rel="noopener noreferrer" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+            the store’s flow
+          </a>
+          : a hide leaves it there.
+        </p>
+      )}
       {shape && <p className="font-medium text-amber-700 dark:text-amber-400">{shape}</p>}
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-[12px]">
         <a href={b.pageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
@@ -987,8 +1036,10 @@ function MarkLayer({ marks, earlier }: { marks: Marks; earlier: ReviewRegion[] }
         <div key={`earlier:${n}`} title={`Marked in an earlier review: ${partName(r)}${r.note ? ` · ${r.note}` : ""}`} className="absolute rounded-sm border-2 border-dashed border-amber-500/80 bg-amber-400/10" style={boxStyle(r)} />
       ))}
       {regions.map((r, n) => (
-        // Amber once something is wrong with it; the app's own colour while it is only named.
-        <div key={n} className={cn("absolute rounded-sm border-2 shadow-[0_0_0_1px_rgb(255_255_255/0.7)]", r.issue ? "border-amber-500 bg-amber-400/15" : "border-primary bg-primary/15")} style={boxStyle(r)}>
+        // Amber once something is wrong with it; the app's own colour while it is only named. Dashed when it was
+        // marked on a capture before this one and the block came back different: where the part was, not where it is.
+        <div key={n} title={r.earlier ? "Marked on an earlier capture: the block has changed since, so the box may not line up. Remove it and mark again if it still applies." : undefined}
+          className={cn("absolute rounded-sm border-2 shadow-[0_0_0_1px_rgb(255_255_255/0.7)]", r.earlier && "border-dashed", r.issue ? "border-amber-500 bg-amber-400/15" : "border-primary bg-primary/15")} style={boxStyle(r)}>
           <span className={cn("absolute top-0 left-0 flex h-5 max-w-full min-w-5 -translate-y-px items-center gap-1 overflow-hidden rounded-br-md px-1.5 text-[10px] font-semibold whitespace-nowrap", r.issue ? "bg-amber-500 text-neutral-950" : "bg-primary text-primary-foreground")}>
             <span className="font-mono tabular-nums">{n + 1}</span>
             {r.element && <span className="truncate">{partName(r)}</span>}

@@ -90,7 +90,17 @@ What an agent may and may not do (owner question 3, agreed 1 Dec 2026):
 `regions` on a review are the parts of the block a reviewer marked in the
 queue: `element` (what it is: button, badge, label…), `issue` (what is wrong
 with it, or null), `note`, the box in fractions of the block, and the same box
-in the block's own pixels for cropping its screenshot.
+in the block's own pixels for cropping its screenshot. `earlier` is true when
+the part was marked on a capture before the one the review is on now and the
+block came back different: the box says where the part was, so read its words
+and do not crop by it.
+
+A waiting review from the reviewer `capture rules` is a rule's suspicion
+(blank, whole-page or sliver, with what it measured as the comment), written by
+the importer. An agent cannot hide one, whatever its issue (`agent_may_hide` is
+false): it keeps it, sends the page for a retake, or marks it `needs_person`
+and says what it sees. A person hides. After a hide on a home, collection, product or cart page the answer says
+the block stays on that page and in the store's flow.
 
 ## Response rules
 

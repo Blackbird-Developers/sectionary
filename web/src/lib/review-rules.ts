@@ -53,7 +53,15 @@ export const SITE_PICK = "site-review";
 export type CaptureKey = { host: string; url: string; viewport: string; index: number; top: number; height: number; type: string };
 
 /** One warning raised before a hide. `confirm`: the reviewer must say "anyway". `opensRetake`: a page retake is opened too. */
-export type ReviewCheck = { code: "page-fault" | "covers-page" | "empties-store"; message: string; confirm: boolean; opensRetake: boolean; overridden?: boolean };
+export type ReviewCheck = { code: "page-fault" | "covers-page" | "empties-store" | "flow-step"; message: string; confirm: boolean; opensRetake: boolean; overridden?: boolean };
+
+/**
+ * The page types that are a step in a store's flow, in the order a shopper walks them. The same
+ * list as FLOW_STEPS in lib/flows.ts, repeated because this file has no imports (a test holds the
+ * two together).
+ */
+export const FLOW_PAGES: readonly string[] = ["home", "collection", "product", "cart"];
+export const isFlowPage = (pageType: string | null | undefined) => Boolean(pageType && FLOW_PAGES.includes(pageType));
 
 export type HideFacts = {
   host: string;
@@ -63,13 +71,19 @@ export type HideFacts = {
   pageHeight: number | null;
   /** The store keeps at least one other block that can show on the wall after this hide. */
   storeKeepsOthers: boolean;
+  /** The type of the page the block is on (home, product…); absent where the caller does not know it. */
+  pageType?: string | null;
 };
 
 /**
  * What to tell the reviewer before a block is hidden from the wall. Hiding is always possible: a
  * page fault opens a page retake alongside it, and emptying a store's wall needs a confirmation.
- * The checks that belong to taking a page down (a flow losing a step, a store losing its last
- * page) come with the approval step, where that action exists.
+ *
+ * A block on a home, collection, product or cart page is part of a step in its store's flow. A
+ * hide does not touch the flow (the page keeps every block), so this only says so, naming the
+ * step: a reviewer who hid a broken block must not think the flow is clean now. The checks that
+ * belong to taking a page down (a flow losing a step, a store losing its last page) come with the
+ * approval step, where that action exists.
  */
 export function hideChecks(f: HideFacts): ReviewCheck[] {
   const checks: ReviewCheck[] = [];
@@ -82,6 +96,11 @@ export function hideChecks(f: HideFacts): ReviewCheck[] {
   }
   if (!f.storeKeepsOthers) {
     checks.push({ code: "empties-store", confirm: true, opensRetake: false, message: `This would leave ${f.host} with no blocks on the wall.` });
+  }
+  if (isFlowPage(f.pageType)) {
+    const retake = checks.some((c) => c.opensRetake);
+    checks.push({ code: "flow-step", confirm: false, opensRetake: false,
+      message: `It is on the ${f.pageType} page, a step in ${f.host}'s flow, and stays there: a hide only takes it off the wall.${retake ? "" : " If the page looks wrong in the flow, ask for a page retake."}` });
   }
   return checks;
 }
@@ -146,8 +165,13 @@ export const elementIssueLabel = (key: string | null | undefined) => ELEMENT_ISS
  * drawn or stored at.
  *
  * `element` is null only on parts marked before it existed.
+ *
+ * `earlier` is set by the importer (platform/src/recapture.ts) on a part that was marked on a
+ * capture before the one the review is on now, where the block came back different: the box is
+ * where the part was, and may not line up with anything. A person who marks the block again
+ * leaves it off.
  */
-export type ReviewRegion = { x: number; y: number; w: number; h: number; element: string | null; issue: string | null; note: string | null };
+export type ReviewRegion = { x: number; y: number; w: number; h: number; element: string | null; issue: string | null; note: string | null; earlier?: boolean };
 /** How many parts one review may mark, and the smallest side of one (1% of the block). */
 export const MAX_REGIONS = 8;
 const MIN_REGION = 0.01;
@@ -173,7 +197,7 @@ export function cleanRegions(value: unknown): ReviewRegion[] | { error: string }
     if (r.issue != null && r.issue !== "" && !isElementIssue(r.issue)) return { error: `A marked part's issue must be one of: ${ELEMENT_ISSUES.map((i) => i.key).join(", ")}` };
     const issue = isElementIssue(r.issue) ? r.issue : null;
     if ((r.element === "other" || issue === "other") && !note) return { error: 'A marked part set to "Other" needs a comment saying what.' };
-    out.push({ x: round(x), y: round(y), w: round(w), h: round(h), element: r.element, issue, note });
+    out.push({ x: round(x), y: round(y), w: round(w), h: round(h), element: r.element, issue, note, ...(r.earlier === true && { earlier: true }) });
   }
   return out;
 }
@@ -181,6 +205,146 @@ export function cleanRegions(value: unknown): ReviewRegion[] | { error: string }
 /** A marked part in the block's own pixels (the size it was captured at), for a reader that crops the screenshot. */
 export function regionBox(r: Pick<ReviewRegion, "x" | "y" | "w" | "h">, block: { width: number; height: number }): { left: number; top: number; width: number; height: number } {
   return { left: Math.round(r.x * block.width), top: Math.round(r.y * block.height), width: Math.max(1, Math.round(r.w * block.width)), height: Math.max(1, Math.round(r.h * block.height)) };
+}
+
+/**
+ * A marked part in words for whoever runs the retake: what it is, what is wrong with it, and where
+ * on the page it was (CSS pixels down the page at that viewport, and how far across the block).
+ * "Button, cut off: desktop, 1,840 to 1,930px down the page, 12% to 40% across. Ends mid-word"
+ */
+export function regionLine(r: ReviewRegion, key: Pick<CaptureKey, "viewport" | "top" | "height">): string {
+  const px = (n: number) => Math.round(n).toLocaleString("en-GB");
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  const what = [r.element ? elementLabel(r.element) : "Part", r.issue ? elementIssueLabel(r.issue).toLowerCase() : null].filter(Boolean).join(", ");
+  return `${what}: ${key.viewport}, ${px(key.top + r.y * key.height)} to ${px(key.top + (r.y + r.h) * key.height)}px down the page, ${pct(r.x)} to ${pct(r.x + r.w)} across${r.note ? `. ${r.note}` : ""}`;
+}
+
+// ---------------------------------------------------------------- rules that flag a capture's suspects
+//
+// Three faults a rule can see without a person (block-review brief, section 7): a blank capture, a
+// whole page cut as one block, and an empty strip. The importer runs them on every new capture
+// (platform/src/rule-flags.ts) and writes each suspect as a flag: a review from an agent, waiting in
+// the Flagged pile. A flag hides nothing and opens no retake, so a wrong rule costs a reviewer one
+// press of K.
+//
+// Measured on 1 Dec 2026 against the AI review of 26 Nov (Claude Haiku, 25,153 blocks then on the
+// wall, each with its screenshot; platform/eval/reports/rule-flags-2026-12-01-haiku.md), and tuned
+// from it:
+//   blank       The brief's rule (under 1% differing, and no text) flagged 20 blocks and the review
+//               kept none. But a failed capture usually has its text in the page and nothing in
+//               the screenshot: a screenshot of one flat colour (under 0.1% differing), text or
+//               not, is 230 blocks, of which the review hid or sent for a retake 216 and kept 14,
+//               and all 14 are blank when looked at (it kept them from their text). So both count.
+//               With text the line cannot go higher: from 0.36% up the flat blocks are designed
+//               empty carts, which are kept.
+//   sliver      Under 40px with no text, image or video is one block in 25,153. Under 60px it is
+//               nine, all hidden by the review; at 80px a kept block comes in. So 60. A sliver
+//               with a word or a logo in it (the review's "tiny fragment", 1,121 hidden) is a
+//               judgement about content that no height can make: allowing any text at all makes
+//               the rule wrong about a third of the time.
+//   whole-page  Over three screens is 748 blocks, and the review kept 605 of them (81%): most are
+//               long product grids, which it was told to keep, and it also kept whole pages cut
+//               as one block, which the brief calls a fault. No height separates the two (over
+//               fifteen screens it still kept 63%). So the review cannot say this rule is right,
+//               and the rule must never hide: it flags, and people's decisions on its flags are
+//               what it is measured by from here on (npm run rule-flags -- --measure).
+
+/** How tall one screen is taken to be, in CSS pixels: what the crawler's viewports are. */
+export const SCREEN_HEIGHT: Record<string, number> = { desktop: 900, mobile: 812 };
+/** Where the rules stand after the measurement above. Change them from a measurement, not by eye. */
+export const RULE_LIMITS = {
+  /** blank: a block with no text whose screenshot has under this share of pixels differing from its dominant colour. */
+  blankShare: 0.01,
+  /** blank: a screenshot of one flat colour, under this share differing, whatever text the page has there. */
+  flatShare: 0.001,
+  /** whole-page: taller than this many screens of its viewport. */
+  tallScreens: 3,
+  /** sliver: under this many CSS pixels tall. */
+  sliverHeight: 60,
+};
+/** Who a rule's flag is from. One name, so the queue, the importer and the measurement find them. */
+export const RULES_REVIEWER = "capture rules";
+export type RuleIssue = "blank" | "whole-page" | "sliver";
+/**
+ * The rules that may hide what they find, when the run that applies them asks for it (the importer's
+ * --rule-hides, npm run rule-flags -- --hide): the two the measurement found no wrong answer for,
+ * and the same two an agent may hide without a person (AGENT_MAY_HIDE). Never whole-page. Without
+ * that ask every rule only flags.
+ */
+export const RULES_MAY_HIDE: readonly RuleIssue[] = ["blank", "sliver"];
+/**
+ * A flag a capture rule made is decided by a person: an agent may keep it, send it for a retake or
+ * hand it on, but not hide it, even as blank or sliver. Otherwise a rule's suspicion and an agent's
+ * agreement would take a block off the wall with nobody having looked: hiding by rule under
+ * another name. Flag-only (owner, 1 Dec 2026) means a person hides.
+ */
+export const agentMayHide = (review: { issue: string | null; reviewer: string }) =>
+  Boolean(review.issue && AGENT_MAY_HIDE.includes(review.issue)) && review.reviewer !== RULES_REVIEWER;
+
+export type RuleFacts = {
+  viewport: string;
+  /** CSS pixels. */
+  height: number;
+  text: string | null;
+  images: number;
+  videos: number;
+  /** The share of the screenshot's pixels that differ from its dominant colour (0 to 1); null when the screenshot was not read. */
+  differing: number | null;
+};
+
+/** Whether a block has any words at all: a letter or a digit. */
+export const hasWords = (text: string | null | undefined) => /[\p{L}\p{N}]/u.test(text ?? "");
+
+/**
+ * What a rule suspects of a block, or null. At most one: a strip is a sliver whatever its colour,
+ * and a blank screenshot is blank however tall. `why` is what the rule measured, for the reviewer.
+ */
+export function ruleFlag(f: RuleFacts, limits = RULE_LIMITS): { issue: RuleIssue; why: string } | null {
+  const wordless = !hasWords(f.text);
+  const px = (n: number) => `${Math.round(n).toLocaleString("en-GB")}px`;
+  const share = (n: number) => `${+(n * 100).toFixed(2)}%`;
+  if (f.height < limits.sliverHeight && wordless && f.images === 0 && f.videos === 0) {
+    return { issue: "sliver", why: `${px(f.height)} tall with no text, image or video (rule: under ${limits.sliverHeight}px).` };
+  }
+  if (f.differing != null && f.differing < limits.flatShare) {
+    return { issue: "blank", why: `The screenshot is one flat colour: ${share(f.differing)} of it differs (rule: under ${share(limits.flatShare)})${wordless ? "." : ", though the page has text there, so it did not render."}` };
+  }
+  if (wordless && f.differing != null && f.differing < limits.blankShare) {
+    return { issue: "blank", why: `No text, and ${share(f.differing)} of the screenshot differs from its main colour (rule: under ${share(limits.blankShare)}).` };
+  }
+  const screen = SCREEN_HEIGHT[f.viewport] ?? SCREEN_HEIGHT.desktop;
+  if (f.height > screen * limits.tallScreens) {
+    return { issue: "whole-page", why: `${px(f.height)} tall, ${(f.height / screen).toFixed(1)} screens (rule: over ${limits.tallScreens}).` };
+  }
+  return null;
+}
+
+/**
+ * The share of pixels that differ from the dominant colour, from raw pixels (`channels` bytes
+ * each, the first three red, green and blue). The dominant colour is the fullest of 4,096 coarse
+ * colours; a pixel differs when any channel is more than `tolerance` levels from that colour's
+ * average, which lets through what JPEG and WebP do to a flat area. 1 for an empty image.
+ */
+export function differingShare(pixels: Uint8Array | Uint8ClampedArray, channels: number, tolerance = 12): number {
+  const count = Math.floor(pixels.length / channels);
+  if (count === 0 || channels < 3) return 1;
+  const filled = new Uint32Array(4096);
+  for (let i = 0; i < count; i++) filled[((pixels[i * channels] >> 4) << 8) | ((pixels[i * channels + 1] >> 4) << 4) | (pixels[i * channels + 2] >> 4)]++;
+  let main = 0;
+  for (let b = 1; b < 4096; b++) if (filled[b] > filled[main]) main = b;
+  let r = 0, g = 0, b = 0;
+  for (let i = 0; i < count; i++) {
+    const o = i * channels;
+    if ((((pixels[o] >> 4) << 8) | ((pixels[o + 1] >> 4) << 4) | (pixels[o + 2] >> 4)) !== main) continue;
+    r += pixels[o]; g += pixels[o + 1]; b += pixels[o + 2];
+  }
+  r /= filled[main]; g /= filled[main]; b /= filled[main];
+  let differing = 0;
+  for (let i = 0; i < count; i++) {
+    const o = i * channels;
+    if (Math.abs(pixels[o] - r) > tolerance || Math.abs(pixels[o + 1] - g) > tolerance || Math.abs(pixels[o + 2] - b) > tolerance) differing++;
+  }
+  return differing / count;
 }
 
 export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown; type?: unknown; tags?: unknown; apply?: unknown; regions?: unknown };

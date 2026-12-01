@@ -7,6 +7,77 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-01 · Leke (with Claude)
+
+**Block review: the small gaps, and the capture rules in flag-only mode (brief
+section 7).** No migration: every change is in rows and columns that exist.
+
+- **Capture rules.** Three faults a rule can see: a blank capture, a whole page
+  cut as one block, an empty strip. The rules are in
+  `web/src/lib/review-rules.ts` (`ruleFlag`, `RULE_LIMITS`);
+  `platform/src/rule-flags.ts` runs them. The importer runs them on every new
+  capture (`--no-rules` leaves them out) and writes each suspect as a flag from
+  the agent "capture rules" in the Flagged pile of `/review`, with what it
+  measured. **A flag hides nothing and opens no retake.** A block that is hidden
+  or reviewed is left alone; a recapture withdraws what the rules did to the
+  capture before and they look at the new one.
+- **Measured against the 26 Nov Haiku answers and tuned from them**
+  ([the report](../platform/eval/reports/rule-flags-2026-12-01-haiku.md);
+  25,153 blocks with their screenshots, from the run's folder, no database):
+  - blank: a screenshot of one flat colour (under 0.1% differing) whatever text
+    the page has, or under 1% with no text. 234 flags; the review hid or retook
+    220 and kept 14, and all 14 are blank when looked at. The brief's rule (no
+    text only) found 20 of them.
+  - sliver: 40px became 60px. Nine flags, all hidden by the review (one at
+    40px). It will stay quiet: a strip with a word or a logo is a judgement.
+  - whole-page: over three screens is 748 flags and the review kept 81% (long
+    grids, and whole pages it was told to keep). This review cannot confirm the
+    rule. It flags, never hides, and is measured by what people decide.
+- **Hiding by rule is built and off.** `RULES_MAY_HIDE` is blank and sliver (the
+  two an agent may hide). A run has to ask: `npm run import -- <dir>
+  --rule-hides` (or `RULE_HIDES=on` in `platform/.env`), `npm run rule-flags --
+  --apply --hide`. A rule's hide is the app's hide, on the record as an applied
+  review from "capture rules"; a blank hide opens a retake of its page; a
+  store's last blocks on the wall are flagged, not hidden; K in the Hidden pile
+  brings one back.
+- **Flag-only for now (Leke, 1 Dec).** No import or backfill asks the rules to
+  hide. It holds against agents too: an agent on the MCP cannot hide a flag a
+  capture rule made, even a blank or a sliver (`agentMayHide`); it keeps it,
+  asks for a retake or marks it `needs_person`. A person hides.
+- `npm run rule-flags` (in `platform/`) is for blocks captured before the rules
+  existed: dry run by default, `--apply`, `--hide`, `--only blank,sliver`,
+  `--host`, `--limit`, `--no-images`. It reads every block's thumbnail (a blank
+  capture can be any size), so the first run over the library takes a while.
+  `--measure [answers.jsonl] [--blocks <folder> --images <folder>]` scores the
+  rules and repeats the score at other thresholds; with no file it reads the
+  decisions in `block_reviews`.
+- `npm run hide-blocks -- --open` no longer applies a rule's flag: only the
+  flags people left. `--status` now says how old the waiting flags and retakes
+  are, and how many flags the rules made.
+- **Flow warning.** A hide on a home, collection, product or cart page raises a
+  `flow-step` check (no confirmation): the block stays on its page and in the
+  store's flow. The queue, the flag panel and the MCP say so after the hide; the
+  queue links the flow; `hide-blocks` counts the flow pages before it hides.
+- **Marked parts.** The retake a hide opens now carries the parts marked on the
+  hide. `npm run retakes` prints them with where they were on the page, and its
+  CSV gained a `marked` column (last). Across a recapture they follow their
+  review; on a block that came back different they are marked `earlier` and
+  drawn dashed. A retake that is answered says how many parts were marked.
+- **Eval-set append.** `npm run tag-blocks -- eval` now appends every type
+  corrected by hand to `platform/eval/tagger-corrections.json` before it scores
+  (it was a command someone had to remember). One taken back is dropped; one
+  whose block is gone stays.
+- **Queue size and age.** Under the pile's description `/review` says how long
+  the oldest review has waited, how many are over 7 days, and for flags how many
+  came in and were decided in the last 14 days (`reviewAges`, on the counts
+  request).
+- `review:acceptance` gained section 22 for all of this. Its Hidden pile check
+  for a site hide failed in some runs before today (section 18 picks blocks by
+  random page id); it now counts what was already hidden.
+- Not done: section 8 (incoming approval). `npm run mcp:eval` does not start on
+  this machine (`@modelcontextprotocol/client` is not installed); the review
+  tools are covered by `review:acceptance` section 17.
+
 ## 2026-12-01 · Ben (with Claude)
 
 **The review learner (migration 0024).** Staff review blocks by hand in the

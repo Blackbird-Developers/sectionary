@@ -2,9 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  AGENT_MAY_HIDE, cleanRegions, cleanReview, cleanSiteReview, ELEMENT_ISSUES, ELEMENTS, hiddenReason, hideChecks, ISSUES, MAX_REGIONS, placeAfterRecapture, regionBox, sameBlock, sameContent,
-  SITE_ISSUES, type HideFacts, type Placed,
+  AGENT_MAY_HIDE, agentMayHide, cleanRegions, cleanReview, cleanSiteReview, differingShare, ELEMENT_ISSUES, ELEMENTS, FLOW_PAGES, hasWords, hiddenReason, hideChecks, ISSUES, MAX_REGIONS, placeAfterRecapture, regionBox,
+  regionLine, RULE_LIMITS, ruleFlag, RULES_MAY_HIDE, sameBlock, sameContent, SCREEN_HEIGHT, SITE_ISSUES, type HideFacts, type Placed, type RuleFacts,
 } from "../lib/review-rules.ts";
+import { FLOW_STEPS } from "../lib/flows.ts";
 import { BLOCK_TYPES, STYLE_TAGS } from "./mcp/taxonomy.ts";
 
 const LISTS = { types: BLOCK_TYPES as readonly string[], tags: STYLE_TAGS as readonly string[] };
@@ -182,4 +183,114 @@ test("a site review: a bare flag, or a verdict that says what the problem is", (
   assert.ok("error" in cleanSiteReview({ issue: "other" }), "Other needs a comment");
   assert.ok(!("error" in cleanSiteReview({ issue: "other", comment: "sells services, not goods" })));
   assert.equal(new Set(SITE_ISSUES.map((i) => i.key)).size, SITE_ISSUES.length);
+});
+
+// ---------------------------------------------------------------- a block that is part of a flow
+
+test("a hide on a flow page says the block stays in the store's flow, and asks for nothing", () => {
+  assert.deepEqual([...FLOW_PAGES], [...FLOW_STEPS], "the flow's own steps (lib/flows.ts)");
+  for (const pageType of FLOW_STEPS) {
+    const [check, ...rest] = hideChecks(facts({ pageType }));
+    assert.equal(check.code, "flow-step");
+    assert.equal(check.confirm, false, "a hide is always allowed: the page keeps the block");
+    assert.equal(check.opensRetake, false);
+    assert.match(check.message, new RegExp(`on the ${pageType} page, a step in store\\.test's flow, and stays there`));
+    assert.match(check.message, /ask for a page retake/);
+    assert.equal(rest.length, 0);
+  }
+  assert.deepEqual(hideChecks(facts({ pageType: "about" })), [], "not a step of the flow");
+  assert.deepEqual(hideChecks(facts({ pageType: null })), []);
+  // With a page fault the retake is already opened: the flow line does not ask for it again, and comes last.
+  const both = hideChecks(facts({ issue: "blank", pageType: "product", storeKeepsOthers: false }));
+  assert.deepEqual(both.map((c) => c.code), ["page-fault", "empties-store", "flow-step"]);
+  assert.doesNotMatch(both[2].message, /ask for a page retake/);
+});
+
+// ---------------------------------------------------------------- marked parts, later
+
+test("a part marked on an earlier capture keeps saying so, and a person's own marks never do", () => {
+  const part = { x: 0.1, y: 0.2, w: 0.3, h: 0.4, element: "button", issue: null, note: null };
+  assert.deepEqual(cleanRegions([{ ...part, earlier: true }]), [{ ...part, earlier: true }]);
+  assert.deepEqual(cleanRegions([part, { ...part, earlier: false }, { ...part, earlier: "yes" }]), [part, part, part]);
+});
+
+test("a marked part is placed on the page in words, for whoever runs the retake", () => {
+  const at = { viewport: "mobile", top: 1000, height: 400 };
+  assert.equal(regionLine({ x: 0.25, y: 0.5, w: 0.5, h: 0.25, element: "price", issue: "blank", note: "No price shows" }, at),
+    "Price, blank: mobile, 1,200 to 1,300px down the page, 25% to 75% across. No price shows");
+  assert.equal(regionLine({ x: 0, y: 0, w: 1, h: 1, element: null, issue: null, note: null }, at), "Part: mobile, 1,000 to 1,400px down the page, 0% to 100% across");
+});
+
+// ---------------------------------------------------------------- the capture rules
+
+const seen = (over: Partial<RuleFacts> = {}): RuleFacts => ({ viewport: "desktop", height: 600, text: "", images: 0, videos: 0, differing: null, ...over });
+
+test("the rules stand where the measurement against the 26 Nov review put them", () => {
+  assert.deepEqual(RULE_LIMITS, { blankShare: 0.01, flatShare: 0.001, tallScreens: 3, sliverHeight: 60 });
+  assert.deepEqual(SCREEN_HEIGHT, { desktop: 900, mobile: 812 });
+  assert.deepEqual([...RULES_MAY_HIDE], ["blank", "sliver"], "whole-page never hides: the review kept four in five of what it flags");
+  assert.ok(RULES_MAY_HIDE.every((issue) => AGENT_MAY_HIDE.includes(issue)), "a rule hides nothing an agent may not");
+});
+
+test("an agent never hides a flag a capture rule made, whatever its issue: flag-only means a person hides", () => {
+  assert.equal(agentMayHide({ issue: "blank", reviewer: "reviewer@blimp.test" }), true);
+  assert.equal(agentMayHide({ issue: "sliver", reviewer: 'agent "queue helper" (ana@blimp.test)' }), true);
+  assert.equal(agentMayHide({ issue: "low-value", reviewer: "reviewer@blimp.test" }), false);
+  for (const issue of ["blank", "sliver", "whole-page"]) assert.equal(agentMayHide({ issue, reviewer: "capture rules" }), false, issue);
+  assert.equal(agentMayHide({ issue: null, reviewer: "reviewer@blimp.test" }), false);
+});
+
+test("sliver: under 60px with no text, image or video", () => {
+  assert.equal(ruleFlag(seen({ height: 59 }))?.issue, "sliver");
+  assert.equal(ruleFlag(seen({ height: 60 })), null, "60px is not under 60px");
+  assert.equal(ruleFlag(seen({ height: 20, text: "Free shipping" })), null, "an announcement bar has words");
+  assert.equal(ruleFlag(seen({ height: 20, images: 1 })), null, "a thin image strip");
+  assert.equal(ruleFlag(seen({ height: 20, videos: 1 })), null);
+  assert.equal(ruleFlag(seen({ height: 20, text: " \n · — " }))?.issue, "sliver", "punctuation and spaces are not words");
+  assert.equal(ruleFlag(seen({ height: 20, differing: 0 }))?.issue, "sliver", "a strip is a sliver whatever its colour");
+  assert.equal(ruleFlag(seen({ height: 59 }), { ...RULE_LIMITS, sliverHeight: 40 }), null, "the brief's 40px found one block in 25,153");
+});
+
+test("blank: a screenshot of one flat colour, whatever text the page has there", () => {
+  const flat = ruleFlag(seen({ differing: 0, text: "Shop New arrivals Sale Account Cart (0)" }));
+  assert.equal(flat?.issue, "blank", "a header whose text is in the page and not in the picture");
+  assert.equal(flat?.why, "The screenshot is one flat colour: 0% of it differs (rule: under 0.1%), though the page has text there, so it did not render.");
+  assert.equal(ruleFlag(seen({ differing: 0.0009 }))?.why, "The screenshot is one flat colour: 0.09% of it differs (rule: under 0.1%).");
+  assert.equal(ruleFlag(seen({ differing: 0.001, text: "Your cart is empty" })), null, "0.1% is not under 0.1%");
+  assert.equal(ruleFlag(seen({ differing: 0.0036, text: "Your cart is empty. Continue shopping" })), null, "a designed empty cart is a line of text on a flat page: kept");
+});
+
+test("blank: with no text at all, a screenshot that is nearly one flat colour", () => {
+  const blank = ruleFlag(seen({ differing: 0.004 }));
+  assert.equal(blank?.issue, "blank");
+  assert.equal(blank?.why, "No text, and 0.4% of the screenshot differs from its main colour (rule: under 1%).");
+  assert.equal(ruleFlag(seen({ differing: 0.01 })), null, "1% is not under 1%");
+  assert.equal(ruleFlag(seen({ differing: 0.004, text: "One small line on a white band" })), null, "words on a flat band are content");
+  assert.equal(ruleFlag(seen({ differing: null })), null, "the screenshot was not read: the rule does not guess");
+  assert.equal(ruleFlag(seen({ differing: 0, height: 9000 }))?.issue, "blank", "blank, however tall");
+});
+
+test("whole-page: taller than three screens of its viewport", () => {
+  assert.equal(ruleFlag(seen({ height: 2701, text: "Words" }))?.issue, "whole-page");
+  assert.equal(ruleFlag(seen({ height: 2700, text: "Words" })), null, "three screens exactly is not over three");
+  assert.equal(ruleFlag(seen({ viewport: "mobile", height: 2437, text: "Words" }))?.issue, "whole-page", "a mobile screen is 812px");
+  assert.equal(ruleFlag(seen({ viewport: "mobile", height: 2436, text: "Words" })), null);
+  assert.equal(ruleFlag(seen({ height: 5000, differing: 0.4 }))?.issue, "whole-page", "a tall block of pictures");
+  assert.equal(ruleFlag(seen({ height: 2000, text: "Words" }), { ...RULE_LIMITS, tallScreens: 2 })?.issue, "whole-page", "the limits can be tuned");
+});
+
+test("words are letters or digits in any script", () => {
+  for (const text of ["a", "7", "Ünïcode", "日本語", "شكرا"]) assert.equal(hasWords(text), true, text);
+  for (const text of ["", "   ", "•—·", null, undefined]) assert.equal(hasWords(text), false, String(text));
+});
+
+test("the share of pixels that differ from the main colour", () => {
+  const pixels = (count: number, colour: number[], other: number[], others: number) =>
+    new Uint8Array(Array.from({ length: count }, (_, i) => (i < others ? other : colour)).flat());
+  assert.equal(differingShare(pixels(1000, [250, 250, 250], [0, 0, 0], 0), 3), 0);
+  assert.equal(differingShare(pixels(1000, [250, 250, 250], [20, 20, 20], 9), 3), 0.009);
+  assert.equal(differingShare(pixels(1000, [250, 250, 250], [244, 251, 249], 300), 3), 0, "what compression does to a flat area is not a difference");
+  assert.equal(differingShare(pixels(1000, [250, 250, 250], [230, 250, 250], 300), 3), 0.3, "a tint is");
+  assert.equal(differingShare(new Uint8Array([10, 20, 30, 255, 10, 20, 30, 255, 200, 20, 30, 255, 10, 20, 30, 255]), 4), 0.25, "four channels: alpha is not a colour");
+  assert.equal(differingShare(new Uint8Array(0), 3), 1, "no image is not a blank image");
 });

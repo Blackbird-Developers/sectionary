@@ -9,9 +9,11 @@
 //       Bring back every block whose id is in the file.
 //   npm run hide-blocks -- --open [--apply]
 //       Hide every block with a hide review still open in block_reviews (a flag nobody has decided), the same
-//       way: the table holds answers in the shape of the file.
+//       way: the table holds answers in the shape of the file. Not the flags the capture rules made
+//       (rule-flags.ts): a rule's suspicion is decided by a person in the queue, never hidden in bulk.
 //   npm run hide-blocks -- --status
-//       How many blocks are hidden, by issue, and by who (people in the app, agents, this script).
+//       How many blocks are hidden, by issue, and by who (people in the app, agents, this script); and how many
+//       flags and page retakes wait, how long the oldest has waited, and how many the capture rules flagged.
 //
 // Without --apply nothing is written: it says what would change. With --apply it writes, then rebuilds the wall's
 // set (wall_shown) so the Blocks page shows the change at once. Environment: DATABASE_URL (platform/.env).
@@ -19,12 +21,14 @@
 // One history (migration 0022): --from --apply also writes each answer as a block_reviews row from an agent
 // (--reviewer <name>, default "agent"), next to the reviews people make in the app, and --unhide closes the hide
 // reviews it reverses. The rules are the app's (web/src/lib/review-rules.ts): a hide only takes a block off the
-// wall, never off its page, and hiding a blank, whole-page or cut-mid-section block opens a page retake.
+// wall, never off its page, and hiding a blank, whole-page or cut-mid-section block opens a page retake. Blocks on
+// a home, collection, product or cart page stay in their store's flow: the script says how many of the ones it
+// is about to hide are, before it hides them.
 
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import postgres from "postgres";
-import { hiddenReason, PAGE_ISSUES } from "../../web/src/lib/review-rules.js";
+import { FLOW_PAGES, hiddenReason, PAGE_ISSUES, RULES_REVIEWER } from "../../web/src/lib/review-rules.js";
 import { refreshWall } from "./wall.js";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -155,6 +159,31 @@ async function openRetakes(sql: Sql, hidden: { id: string; issue: string | null 
   return opened;
 }
 
+/** How many blocks sit on each kind of flow page (home, collection, product, cart), most first. */
+export type FlowCount = { type: string; n: number };
+/** What to say before hiding blocks that are part of a store's flow (the app's flow-step check, for many at once). Nothing when none are. */
+export function flowLine(counts: FlowCount[]): string {
+  const on = counts.filter((c) => FLOW_PAGES.includes(c.type) && c.n > 0).sort((a, b) => b.n - a.n);
+  const total = on.reduce((n, c) => n + c.n, 0);
+  return total ? `${total} of them ${total === 1 ? "is" : "are"} on flow pages (${on.map((c) => `${c.type} ${c.n}`).join(", ")}): they stay on those pages and in their stores' flows. A hide only takes a block off the wall.` : "";
+}
+async function flowCounts(sql: Sql, ids: string[]): Promise<FlowCount[]> {
+  const byType = new Map<string, number>();
+  for (let i = 0; i < ids.length; i += 1000) {
+    const part = await sql`SELECT p.type, count(*)::int AS n FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id
+      WHERE b.id = ANY(${uuidArray(ids.slice(i, i + 1000))}::uuid[]) GROUP BY 1`;
+    for (const r of part) byType.set(r.type as string, (byType.get(r.type as string) ?? 0) + (r.n as number));
+  }
+  return [...byType].map(([type, n]) => ({ type, n }));
+}
+
+/** "9 days", for how long the oldest review of a pile has waited; nothing when the pile is empty. */
+export function waitedLine(oldest: Date | string | null, overdue: number, now = Date.now()): string {
+  if (!oldest) return "";
+  const days = Math.floor((now - new Date(oldest).getTime()) / 86_400_000);
+  return ` (oldest ${days <= 0 ? "under a day" : days === 1 ? "1 day" : `${days} days`}${overdue ? `, ${overdue} over a week` : ""})`;
+}
+
 async function main() {
   try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
   const args = process.argv.slice(2);
@@ -179,18 +208,29 @@ async function main() {
           WHERE b.wall_hidden GROUP BY 1 ORDER BY 2 DESC`;
         const name: Record<string, string> = { person: "by people", agent: "by agents", "no review": "with no review on record" };
         if (who.length) console.log(`  ${who.map((r) => `${r.n} ${name[r.kind as string] ?? r.kind}`).join(", ")}`);
-        const [waiting] = await sql`SELECT count(*) FILTER (WHERE action <> 'retake')::int AS flags, count(*) FILTER (WHERE action = 'retake')::int AS retakes
+        // Size and age of what waits: a pile nobody works is how fresh content stops reaching the wall.
+        const [waiting] = await sql`SELECT count(*) FILTER (WHERE action <> 'retake')::int AS flags, count(*) FILTER (WHERE action = 'retake')::int AS retakes,
+            min(created_at) FILTER (WHERE action <> 'retake') AS oldest_flag, min(created_at) FILTER (WHERE action = 'retake') AS oldest_retake,
+            count(*) FILTER (WHERE action <> 'retake' AND created_at < now() - interval '7 days')::int AS late_flags,
+            count(*) FILTER (WHERE action = 'retake' AND created_at < now() - interval '7 days')::int AS late_retakes,
+            count(*) FILTER (WHERE action <> 'retake' AND reviewer_label = ${RULES_REVIEWER})::int AS by_rules
           FROM block_reviews WHERE status IN ('open', 'needs_person')`;
-        console.log(`  ${waiting.flags} flags waiting for a decision, ${waiting.retakes} page retakes waiting for the crawler`);
+        console.log(`  ${waiting.flags} flags waiting for a decision${waitedLine(waiting.oldest_flag, waiting.late_flags)}${waiting.by_rules ? `, ${waiting.by_rules} of them from the capture rules` : ""}`
+          + `, ${waiting.retakes} page retakes waiting for the crawler${waitedLine(waiting.oldest_retake, waiting.late_retakes)}`);
       }
       return;
     }
 
     if (args.includes("--open")) {
       if (!(await hasReviews(sql))) throw new Error("block_reviews does not exist yet: apply migration 0022 (npm run db:migrate)");
-      const open = await sql`SELECT r.id, r.block_id, r.issue, r.comment, r.score FROM block_reviews r JOIN blocks b ON b.id = r.block_id
+      const waiting = await sql`SELECT r.id, r.block_id, r.issue, r.comment, r.score, r.reviewer_label FROM block_reviews r JOIN blocks b ON b.id = r.block_id
         WHERE r.status = 'open' AND r.action = 'hide' AND NOT b.wall_hidden ORDER BY r.created_at`;
-      console.log(`${open.length} open hide reviews on blocks still on the wall${apply ? "" : " · dry run, nothing changed (add --apply)"}`);
+      // The capture rules flag and hide nothing: their flags stay for a person, whatever this is asked to apply.
+      const open = waiting.filter((r) => r.reviewer_label !== RULES_REVIEWER);
+      const byRules = waiting.length - open.length;
+      console.log(`${open.length} open hide reviews on blocks still on the wall${byRules ? ` · ${byRules} more are flags from the capture rules, left for a person to decide in the queue` : ""}${apply ? "" : " · dry run, nothing changed (add --apply)"}`);
+      const inFlows = flowLine(await flowCounts(sql, open.map((r) => r.block_id as string)));
+      if (inFlows) console.log(inFlows);
       if (!apply || !open.length) return;
       for (const r of open) {
         await sql.begin(async (tx) => {
@@ -249,6 +289,8 @@ async function main() {
       `${plan.hide.length} to hide`, `${plan.notHide} keep or retake`, plan.excepted ? `${plan.excepted} left alone (--except)` : "",
       `${found} of the ${plan.hide.length} exist`, already ? `${already} already hidden` : "",
     ].filter(Boolean).join(" · "));
+    const inFlows = flowLine(await flowCounts(sql, ids));
+    if (inFlows) console.log(inFlows);
     if (!apply) { console.log("Dry run: nothing changed. Add --apply to hide them."); return; }
     let changed = 0;
     for (let i = 0; i < plan.hide.length; i += CHUNK) {
