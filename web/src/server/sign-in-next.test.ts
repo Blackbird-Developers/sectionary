@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { afterSignIn, isAuthPage } from "../lib/sign-in.ts";
 
 test("the sign-in pages are told apart from the rest of the site", () => {
-  for (const path of ["/auth", "/auth/callback", "/auth/confirm?token_hash=x", "/auth/two-step", "/auth/google?next=/", "/auth#access_token=x", "/auth?x=1"]) {
+  for (const path of ["/auth", "/auth/callback", "/auth/confirm?token_hash=x", "/auth/two-step", "/auth/google?next=/", "/auth/github?next=/", "/auth#access_token=x", "/auth?x=1"]) {
     assert.equal(isAuthPage(path), true, path);
   }
   for (const path of ["/", "/account", "/authors", "/author/x", "/sites/auth.com", "/flows?auth=1", "/b/auth"]) {

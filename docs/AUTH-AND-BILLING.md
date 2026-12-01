@@ -15,8 +15,8 @@ One flow for both, as on Pixlpin: a new address simply gets an account.
   billing, Log out (`components/account-menu.tsx`).
 - **The popup** (`components/sign-in-dialog.tsx`) opens over the page from Log
   in, and from any link to `/account` while signed out, so every "Sign in"
-  link in the app opens it in place. It has **Continue with Google** (once
-  turned on, below), then email and **Send code**, then six boxes for the code
+  link in the app opens it in place. It has **Continue with Google** and
+  **Continue with GitHub** (each once turned on, below), then email and **Send code**, then six boxes for the code
   with Resend (after 60 s) and Use a different email. "New to Blimp? Join" only
   changes the title. Continuing is agreeing to the Terms and Privacy Policy,
   so there is no checkbox. `/account` shows the same form as a page.
@@ -230,6 +230,14 @@ cd platform && npm run db:migrate     # applies 0009 to 0012
   `NEXT_PUBLIC_AUTH_GOOGLE=on` (table below) and rebuild: the button only shows
   with it. Google sign-in comes back to `/auth/callback` like the default email
   link, so the Redirect URLs above already cover it.
+- **Authentication → Sign In / Providers → GitHub** (for Continue with GitHub):
+  on GitHub, Settings → Developer settings → OAuth Apps → New OAuth App (under
+  the organisation), with Authorization callback URL
+  `https://<project-ref>.supabase.co/auth/v1/callback`; paste its client ID and
+  a new client secret here and turn the provider on. Then set
+  `NEXT_PUBLIC_AUTH_GITHUB=on` and rebuild. Supabase takes the account's
+  verified primary email from GitHub, so the address check still holds. Both
+  buttons go through `/auth/<provider>` (`app/(app)/auth/[provider]/route.ts`).
 - **Project Settings → API Keys**: copy the project URL and the publishable key.
 
 ### 3. Paddle
@@ -266,6 +274,7 @@ Server-only, none of them `NEXT_PUBLIC_`. Then redeploy.
 | `FREE_DAILY_VIEWS` | optional, default 3 |
 | `AUTH_ENCRYPTION_KEY` | a long random string (`openssl rand -base64 32`) for two-step secrets. Set once, never change it |
 | `NEXT_PUBLIC_AUTH_GOOGLE` | `on` once the Google provider is on in Supabase (above); unset hides Continue with Google. Build time, like every `NEXT_PUBLIC_` variable |
+| `NEXT_PUBLIC_AUTH_GITHUB` | `on` once the GitHub provider is on in Supabase (above); unset hides Continue with GitHub. Build time |
 | `NEXT_PUBLIC_SITE_URL` | the site's address, as in Supabase's Site URL. Sign-in links are built from it, not from the request |
 | `TRUSTED_PROXY_HOPS` | optional, default 1. See `web/.env.example` |
 | `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | optional, default 50 and 10 briefs a day |

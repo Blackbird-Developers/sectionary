@@ -128,7 +128,9 @@ export async function userFromAccessToken(accessToken: string): Promise<Verified
   const meta = json.user_metadata ?? {};
   const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
   const avatar = text(meta.avatar_url ?? meta.picture, 500);
-  return { id: json.id, email: json.email, name: text(meta.full_name ?? meta.name, 120), avatarUrl: avatar?.startsWith("https://") ? avatar : null };
+  // GitHub accounts often have no full name, only the username (user_name).
+  const name = text(meta.full_name, 120) ?? text(meta.name, 120) ?? text(meta.user_name ?? meta.preferred_username, 120);
+  return { id: json.id, email: json.email, name, avatarUrl: avatar?.startsWith("https://") ? avatar : null };
 }
 
 function userFrom(json: Record<string, unknown>): VerifiedUser {

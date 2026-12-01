@@ -94,8 +94,8 @@ export { safeNext };
 
 export const NEXT_COOKIE = "sx_next";
 export const EMAIL_COOKIE = "sx_signin_email";
-/** Set by "Continue with Google" on this device, so its trip back to /auth/callback signs in without asking. */
-export const GOOGLE_COOKIE = "sx_signin_google";
+/** Set by "Continue with Google/GitHub" on this device, so its trip back to /auth/callback signs in without asking. */
+export const PROVIDER_COOKIE = "sx_signin_provider";
 
 /**
  * How long the email's code and link work: Supabase's Email OTP expiry
@@ -115,24 +115,24 @@ export async function rememberSignIn(email: string, next: string) {
   jar.set(NEXT_COOKIE, next, opts);
 }
 
-/** Where to go after a sign-in that leaves this site and comes back (Google), on this device only (10 minutes). */
+/** Where to go after a sign-in that leaves this site and comes back (Google, GitHub), on this device only (10 minutes). */
 export async function rememberNext(next: string) {
   const jar = await cookies();
   const opts = { httpOnly: true, secure: secure(), sameSite: "lax" as const, path: "/", maxAge: 600 };
   jar.set(NEXT_COOKIE, next, opts);
-  jar.set(GOOGLE_COOKIE, "1", opts);
+  jar.set(PROVIDER_COOKIE, "1", opts);
 }
 
 /**
  * Whether this browser started the sign-in that a token at /auth/callback
  * finishes: it asked for an email to this same address (rememberSignIn), or
- * pressed Continue with Google (rememberNext). A link someone else made from
- * their own token fails both, so the callback asks before signing in as them.
+ * pressed Continue with Google or GitHub (rememberNext). A link someone else
+ * made from their own token fails both, so the callback asks before signing in as them.
  */
 export async function signInStartedHere(email: string): Promise<boolean> {
   const jar = await cookies();
   const asked = jar.get(EMAIL_COOKIE)?.value?.trim().toLowerCase();
-  return jar.get(GOOGLE_COOKIE)?.value === "1" || (!!asked && asked === email.trim().toLowerCase());
+  return jar.get(PROVIDER_COOKIE)?.value === "1" || (!!asked && asked === email.trim().toLowerCase());
 }
 
 /** The path saved by rememberSignIn, cleared once used. */
@@ -141,6 +141,6 @@ export async function takeNext(): Promise<string> {
   const next = safeNext(jar.get(NEXT_COOKIE)?.value);
   await clearCookie(NEXT_COOKIE);
   await clearCookie(EMAIL_COOKIE);
-  await clearCookie(GOOGLE_COOKIE);
+  await clearCookie(PROVIDER_COOKIE);
   return next;
 }

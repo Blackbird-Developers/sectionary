@@ -4,7 +4,7 @@ import { useActionState, useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, Mail } from "lucide-react";
 import { requestSignIn, signInWithCode, type SignInState } from "@/app/(app)/account/actions";
 import { Button } from "@/components/ui/button";
-import { CODE_LENGTH, googleSignIn, RESEND_SECONDS } from "@/lib/sign-in";
+import { CODE_LENGTH, enabledProviders, PROVIDERS, RESEND_SECONDS } from "@/lib/sign-in";
 import { useFinishSignIn } from "@/lib/finish-sign-in";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +17,7 @@ const quiet =
 
 /**
  * Log in and sign up are one flow (SEC-27): a new address simply gets an
- * account. Step one is Google or an email address; step two is the six-digit
+ * account. Step one is Google, GitHub or an email address; step two is the six-digit
  * code from the email. Until custom SMTP lets us change Supabase's email
  * (docs/AUTH-AND-BILLING.md) the email holds a link instead, which works too.
  */
@@ -54,16 +54,19 @@ function EmailStep({ next, sent, send, sending }: { next: string; sent: SignInSt
   const error = sent.status === "error" ? sent.message : null;
   return (
     <div className="flex flex-col gap-4">
-      {googleSignIn && (
+      {enabledProviders.length > 0 && (
         <>
-          {/* A full page load, not a client navigation: the route sends the browser on to Google. */}
-          <a
-            href={`/auth/google?next=${encodeURIComponent(next)}`}
-            className="inline-flex h-11 items-center justify-center gap-2.5 rounded-lg border bg-card text-[14px] font-medium outline-none transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <GoogleMark />
-            Continue with Google
-          </a>
+          {enabledProviders.map((provider) => (
+            // A full page load, not a client navigation: the route sends the browser on to the provider.
+            <a
+              key={provider}
+              href={`/auth/${provider}?next=${encodeURIComponent(next)}`}
+              className="inline-flex h-11 items-center justify-center gap-2.5 rounded-lg border bg-card text-[14px] font-medium outline-none transition-colors duration-150 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {provider === "google" ? <GoogleMark /> : <GitHubMark />}
+              Continue with {PROVIDERS[provider].label}
+            </a>
+          ))}
           <div className="flex items-center gap-3 text-[12px] text-muted-foreground" aria-hidden>
             <span className="h-px flex-1 bg-border" />
             or use email
@@ -276,6 +279,15 @@ function GoogleMark() {
       <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.56-2.76c-.98.66-2.24 1.06-3.72 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23Z" />
       <path fill="#FBBC05" d="M5.84 14.11A6.6 6.6 0 0 1 5.5 12c0-.73.13-1.44.34-2.11V7.05H2.18A11 11 0 0 0 1 12c0 1.78.43 3.45 1.18 4.95l3.66-2.84Z" />
       <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.05l3.66 2.84C6.71 7.31 9.14 5.38 12 5.38Z" />
+    </svg>
+  );
+}
+
+/** GitHub's mark in the text colour, so it reads in light and dark. */
+function GitHubMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-[18px]" fill="currentColor" aria-hidden>
+      <path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.4-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z" />
     </svg>
   );
 }
