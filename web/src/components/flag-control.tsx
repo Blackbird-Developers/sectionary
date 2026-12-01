@@ -1,14 +1,16 @@
 "use client";
 
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
-import { Check, EyeOff, Flag, RotateCcw, Tag, Undo2 } from "lucide-react";
+import { Check, EyeOff, Flag, FlagOff, RotateCcw, Tag, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { labelFor, typeOf, type Block } from "@/lib/blocks";
-import { ACTION_LABEL, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
-import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type NewReview } from "@/lib/reviews";
+import { ACTION_LABEL, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
+import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type ReviewOutcome } from "@/lib/reviews";
 
 /** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
 export const RetagPicker = lazy(() => import("@/components/retag-picker"));
@@ -26,24 +28,60 @@ export function useFlagged(blockId: string): boolean {
   return staff && ids.has(blockId);
 }
 
+/** The press that flagged the block, still on its way or answered: the panel waits for it before it reads the block. */
+type Press = Promise<ReviewOutcome | Error>;
+
+/** Where the wall's panel is drawn: fixed to the window, beside the flag that opened it, and never off the screen. */
+type Place = { host: HTMLElement; left: number; width: number; top?: number; bottom?: number; maxHeight: number };
+const PANEL_WIDTH = 320;
+/** Above the flag when there is room for the whole panel, otherwise on whichever side has more. */
+function placeBy(button: HTMLElement): Place {
+  const r = button.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight, gap = 8, edge = 12;
+  const width = Math.min(PANEL_WIDTH, vw - edge * 2);
+  const left = Math.min(Math.max(r.right - width, edge), vw - width - edge);
+  const above = r.top - gap - edge, below = vh - r.bottom - gap - edge;
+  // Drawn inside the dialog the card is in, when it is in one: a modal dialog covers everything outside it.
+  const host = button.closest<HTMLElement>("dialog") ?? document.body;
+  return above >= 460 || above >= below ? { host, left, width, bottom: vh - r.top + gap, maxHeight: above } : { host, left, width, top: r.bottom + gap, maxHeight: below };
+}
+
 /**
  * Flag a block: staff only, and drawn for nobody else (the server refuses them too, see
- * server/staff.ts). On a wall card it sits beside Save and opens upward; in the block view it sits
- * beside the Web / Mobile switch and opens downward.
+ * server/staff.ts).
+ *
+ * One press flags it: the block is in the Flagged pile of /review at once, with nothing more to
+ * say.
+ *
+ * On a wall card that is all it does, and pressing the flag of a flagged block takes the flag
+ * back: browsing, the flag is a mark for later, and the review is done in /review. (`panel` brings
+ * back the small panel that used to open beside the flag, above it or below, wherever it fits in
+ * the window.) In the block view the press also opens a popup over the block (ui/dialog.tsx) for
+ * whoever wants to finish the review on the spot: say what is wrong, hide it, send its page for a
+ * retake, correct its type, or take the flag back.
  *
  * Like Save on the card, the panel is only mounted when the flag is pressed: it asks the server for
  * the block's reviews, which on a wall of cards would be one request per card.
  */
-export function FlagControl({ block, variant, className }: { block: Block; variant: "card" | "bar"; className?: string }) {
+export function FlagControl({ block, variant, panel: withPanel = variant === "bar", className }: { block: Block; variant: "card" | "bar"; /** Open the review beside the flag when it is pressed. Off on a wall card, on in the block view. */ panel?: boolean; className?: string }) {
   const staff = useIsStaff();
   const flagged = useFlagged(block.id);
   const [open, setOpen] = useState(false);
+  // What the last press did, said once for a screen reader: the flag changing colour is all a sighted reviewer needs.
+  const [said, setSaid] = useState("");
+  const [press, setPress] = useState<Press | null>(null);
+  const [place, setPlace] = useState<Place | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
 
-  // Close on outside click and on Escape, without closing the block view behind it.
+  // The wall's panel closes on an outside click, on Escape (without closing anything behind it) and
+  // when the wall moves under it: it is fixed to the window, the card is not. The popup closes itself.
   useEffect(() => {
-    if (!open) return;
-    const down = (e: PointerEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    if (!open || variant !== "card") return;
+    const inside = (target: EventTarget | null) => target instanceof Node && Boolean(ref.current?.contains(target) || panelRef.current?.contains(target));
+    const down = (e: PointerEvent) => !inside(e.target) && setOpen(false);
+    const moved = (e: Event) => !inside(e.target) && setOpen(false);
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -53,23 +91,79 @@ export function FlagControl({ block, variant, className }: { block: Block; varia
     };
     document.addEventListener("pointerdown", down);
     document.addEventListener("keydown", esc, true);
+    window.addEventListener("scroll", moved, true);
+    window.addEventListener("resize", moved);
     return () => {
       document.removeEventListener("pointerdown", down);
       document.removeEventListener("keydown", esc, true);
+      window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("resize", moved);
     };
-  }, [open]);
+  }, [open, variant]);
 
   if (!staff) return null;
-  const label = flagged ? "Flagged for review" : "Flag this block";
+
+  /** The flag alone, no panel: flag it, or take the flag back. */
+  const toggle = () => {
+    if (!flagged) {
+      setFlagged(block.id, true);
+      setSaid("Flagged for review");
+      reviewApi.create({ blockId: block.id, action: "hide", apply: false }).catch(() => {
+        setFlagged(block.id, false);
+        setSaid("It could not be flagged");
+      });
+      return;
+    }
+    setFlagged(block.id, false);
+    setSaid("Flag removed");
+    // The flag that waits is found, then closed as not needed. A block marked only because its page waits for a retake has none: the mark stays.
+    reviewApi
+      .ofBlock(block.id)
+      .then((state) => {
+        const waiting = state.items.find((i) => (i.review.status === "open" || i.review.status === "needs_person") && i.review.action !== "retake")?.review;
+        if (!waiting) throw new Error("no flag to remove");
+        return reviewApi.decide(waiting.id, { decision: "keep", note: "Flag removed." });
+      })
+      .catch(() => {
+        setFlagged(block.id, true);
+        setSaid("The flag could not be removed here: open Review");
+      });
+  };
+
+  const pressed = () => {
+    if (!withPanel) return toggle();
+    if (open) return setOpen(false);
+    if (variant === "card" && button.current) setPlace(placeBy(button.current));
+    if (flagged) setPress(null);
+    else {
+      // Flagged at once, for this browser too; an answer that says no takes the marker back.
+      setFlagged(block.id, true);
+      setPress(
+        reviewApi.create({ blockId: block.id, action: "hide", apply: false }).then(
+          (out) => out,
+          (e: Error) => {
+            setFlagged(block.id, false);
+            return e;
+          },
+        ),
+      );
+    }
+    setOpen(true);
+  };
+
+  const label = withPanel ? (flagged ? "Flagged for review: open its review" : "Flag this block for review") : flagged ? "Flagged for review. Press to remove the flag" : "Flag this block for review";
+  const panel = open && <FlagPanel block={block} press={press} popup={variant === "bar"} />;
   return (
     <div ref={ref} className={cn("relative", className)}>
       <button
+        ref={button}
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={pressed}
         aria-label={label}
         title={label}
-        aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-haspopup={withPanel ? "dialog" : undefined}
+        aria-expanded={withPanel ? open : undefined}
+        aria-pressed={withPanel ? undefined : flagged}
         className={cn(
           "inline-flex items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring",
           variant === "card"
@@ -80,7 +174,31 @@ export function FlagControl({ block, variant, className }: { block: Block; varia
       >
         <Flag className={cn(variant === "card" ? "size-4" : "size-[18px]", flagged && "fill-amber-400 text-amber-600")} aria-hidden />
       </button>
-      {open && <FlagPanel block={block} up={variant === "card"} />}
+      {!withPanel && (
+        <span className="sr-only" aria-live="polite">
+          {said}
+        </span>
+      )}
+      {variant === "bar" ? (
+        <Dialog open={open} onClose={() => setOpen(false)} label="Review this block" className="max-w-lg">
+          {panel}
+        </Dialog>
+      ) : (
+        panel &&
+        place &&
+        createPortal(
+          <div
+            ref={panelRef}
+            role="dialog"
+            aria-label="Review this block"
+            style={{ left: place.left, width: place.width, top: place.top, bottom: place.bottom, maxHeight: place.maxHeight }}
+            className="fixed z-50 overflow-y-auto overscroll-contain rounded-xl border bg-popover p-3 text-left text-[13px] text-popover-foreground shadow-xl [scrollbar-width:thin]"
+          >
+            {panel}
+          </div>,
+          place.host,
+        )
+      )}
     </div>
   );
 }
@@ -96,9 +214,17 @@ export function FlagMarker({ blockId, className }: { blockId: string; className?
   );
 }
 
-type Done = { text: string; reviewId: string };
+/** What the last action did, and how Undo takes it back: a decided flag goes back to waiting ("open"), a review made here is withdrawn ("rejected"). */
+type Done = { text: string; reviewId: string; to: "open" | "rejected" };
+/** An action that needs an "anyway", kept so the confirmation can send it again. */
+type Again = (confirm: string[]) => Promise<ReviewOutcome>;
 
-function FlagPanel({ block, up }: { block: Block; up: boolean }) {
+/**
+ * The review of one block, in the wall's small panel or the block view's popup. While the block has
+ * a flag waiting, every action here decides that flag, so finishing the review on the spot takes it
+ * out of the queue instead of leaving a second review beside it.
+ */
+function FlagPanel({ block, press, popup }: { block: Block; press: Press | null; popup: boolean }) {
   const [state, setState] = useState<BlockState | null>(null);
   // Correcting the type: the picker takes the place of the form.
   const [retagging, setRetagging] = useState(false);
@@ -107,7 +233,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
   const [section, setSection] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<{ checks: ReviewCheck[]; body: NewReview } | null>(null);
+  const [confirm, setConfirm] = useState<{ checks: ReviewCheck[]; again: Again } | null>(null);
   const [done, setDone] = useState<Done | null>(null);
 
   const refresh = useCallback(
@@ -122,32 +248,45 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
       ),
     [block.id],
   );
+  // The block is read after the press that flagged it has answered, so its flag is in what comes back.
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let alive = true;
+    void (async () => {
+      const flag = press ? await press : null;
+      if (!alive) return;
+      if (flag instanceof Error) setError(`It could not be flagged: ${flag.message}`);
+      await refresh();
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [press, refresh]);
 
-  const send = async (body: NewReview) => {
+  /** The flag this block has waiting, which the actions below decide. */
+  const waiting = state?.items.find((i) => (i.review.status === "open" || i.review.status === "needs_person") && i.review.action !== "retake")?.review ?? null;
+
+  const run = async (job: Again, to: Done["to"], confirmed: string[] = []) => {
     setBusy(true);
     setError(null);
     try {
-      const out = await reviewApi.create(body);
+      const out = await job(confirmed);
       setConfirm(null);
       setRetagging(false);
-      setDone({ text: summary(out.review, out.retake), reviewId: out.review.id });
+      setDone({ text: summary(out.review, out.retake), reviewId: out.review.id, to });
       await refresh();
     } catch (e) {
-      if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") setConfirm({ checks: e.checks.filter((c) => c.confirm), body });
+      if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") setConfirm({ checks: e.checks.filter((c) => c.confirm), again: (codes) => job(codes) });
       else setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   };
-  const undo = async () => {
-    if (!done) return;
+  /** One job without a result line of its own: the panel just shows the block as it is afterwards. */
+  const quietly = async (job: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
-      await reviewApi.decide(done.reviewId, { decision: "undo", to: "rejected" });
+      await job();
       setDone(null);
       await refresh();
     } catch (e) {
@@ -157,32 +296,75 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
     }
   };
 
-  const review = (action: NewReview["action"], apply = true): NewReview => ({
-    blockId: block.id, action, issue, comment: comment.trim() || undefined, apply,
-    ...(action === "hide" && section && { scope: "section" as const }),
-  });
+  const note = comment.trim() || undefined;
+  const to: Done["to"] = waiting ? "open" : "rejected";
+  const hide = () =>
+    run(
+      (confirmed) =>
+        waiting
+          ? reviewApi.decide(waiting.id, { decision: "hide", issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed })
+          : reviewApi.create({ blockId: block.id, action: "hide", issue, comment: note, scope: section ? "section" : undefined, confirm: confirmed }),
+      to,
+    );
+  const retake = () =>
+    run(() => (waiting ? reviewApi.decide(waiting.id, { decision: "retake", issue: issue ?? undefined, note }) : reviewApi.create({ blockId: block.id, action: "retake", issue, comment: note })), to);
   const retag = (type: string, tags: string[] | undefined, apply: boolean) =>
-    send({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: comment.trim() || undefined, apply });
-  const pageFault = Boolean(issue && PAGE_ISSUES.includes(issue));
-  const ready = Boolean(issue) && !(issue === "other" && !comment.trim()) && !busy;
+    run(
+      () =>
+        waiting && apply
+          ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, note })
+          : reviewApi.create({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, apply }),
+      waiting && apply ? "open" : "rejected",
+    );
+  const bringBack = () => run(() => reviewApi.create({ blockId: block.id, action: "keep" }), "rejected");
+  /** Say what is wrong on the flag and leave it in the queue. */
+  const saveNote = () => waiting && quietly(() => reviewApi.decide(waiting.id, { decision: "detail", issue: issue ?? undefined, comment: note }).then(() => (setIssue(null), setComment(""))));
+  const removeFlag = () => waiting && quietly(() => reviewApi.decide(waiting.id, { decision: "keep", note: "Flag removed." }));
+  const flagAgain = () => quietly(() => reviewApi.create({ blockId: block.id, action: "hide", issue, comment: note, apply: false }));
+  const undo = () => done && quietly(() => reviewApi.decide(done.reviewId, { decision: "undo", to: done.to }));
+
+  // What the flag already says counts: a hide of a flag that names its issue needs none picked here.
+  const said = issue ?? waiting?.issue ?? null;
+  const pageFault = Boolean(said && PAGE_ISSUES.includes(said));
+  const ready = Boolean(said) && !(said === "other" && !note && !waiting?.comment) && !busy;
   // The section a whole-store hide covers is the block's type as the server has it now.
   const kind = labelFor(state?.type ?? typeOf(block));
 
   return (
-    <div
-      role="dialog"
-      aria-label="Flag this block"
-      className={cn(
-        "absolute right-0 z-30 w-80 max-w-[calc(100vw-1.5rem)] rounded-xl border bg-popover p-3 text-left text-[13px] text-popover-foreground shadow-xl",
-        up ? "bottom-full mb-2" : "top-full mt-1.5",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <p className="font-heading text-[14px] font-semibold">Review this block</p>
-        <Link href="/review" className="rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+    <div className={cn(popup && "p-5 text-[13px]")}>
+      <div className={cn("flex items-center justify-between gap-2", popup && "pr-9")}>
+        <div className="min-w-0">
+          <p className={cn("font-heading font-semibold", popup ? "text-[17px] tracking-[-0.01em]" : "text-[14px]")}>Review this block</p>
+          {popup && (
+            <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
+              {kind} · {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
+            </p>
+          )}
+        </div>
+        <Link href="/review" className="shrink-0 rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           Open the queue
         </Link>
       </div>
+
+      {!state && !error && <div className="shimmer mt-3 h-24 rounded-lg bg-muted" aria-busy />}
+
+      {waiting && !done && (
+        <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-amber-400/15 px-2.5 py-2">
+          <Flag className="size-4 shrink-0 fill-amber-400 text-amber-600" aria-hidden />
+          <p role="status" className="min-w-0 flex-1 text-[12px] text-pretty">
+            <span className="font-medium">Flagged. It is in the queue.</span>
+            {(waiting.issue || waiting.comment) && (
+              <span className="text-muted-foreground">
+                {" "}
+                {[waiting.issue && issueLabel(waiting.issue), waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ")}
+              </span>
+            )}
+          </p>
+          <Button size="sm" variant="outline" disabled={busy} onClick={removeFlag}>
+            <FlagOff /> Remove flag
+          </Button>
+        </div>
+      )}
 
       {state?.hidden && (
         <div className="mt-2 flex items-center gap-2 rounded-lg bg-muted px-2.5 py-2">
@@ -190,7 +372,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
           <p className="min-w-0 flex-1 text-[12px] text-pretty">
             Hidden from the wall{state.reason ? `: ${state.reason.replace(/^review: /, "")}` : ""}. It stays on its page.
           </p>
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => send({ blockId: block.id, action: "keep" })}>
+          <Button size="sm" variant="outline" disabled={busy} onClick={bringBack}>
             Bring back
           </Button>
         </div>
@@ -203,7 +385,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
         </p>
       )}
 
-      {done ? (
+      {!state ? null : done ? (
         <div className="mt-3 flex items-start gap-2">
           <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
             <Check className="size-3" strokeWidth={3} aria-hidden />
@@ -223,7 +405,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
             </p>
           ))}
           <div className="mt-2.5 flex gap-2">
-            <Button size="sm" disabled={busy} onClick={() => send({ ...confirm.body, confirm: confirm.checks.map((c) => c.code) })}>
+            <Button size="sm" disabled={busy} onClick={() => run(confirm.again, to, confirm.checks.map((c) => c.code))}>
               Hide anyway
             </Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(null)}>
@@ -235,11 +417,11 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
         <div className="mt-3">
           <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
             <RetagPicker
-              current={state?.blockType ?? null}
-              tags={state?.tags ?? []}
+              current={waiting?.proposedType ?? state.blockType}
+              tags={waiting?.proposedTags ?? state.tags}
               busy={busy}
               onPick={(type, tags) => retag(type, tags, true)}
-              onSuggest={(type, tags) => retag(type, tags, false)}
+              onSuggest={waiting ? undefined : (type, tags) => retag(type, tags, false)}
               onCancel={() => setRetagging(false)}
             />
           </Suspense>
@@ -247,7 +429,9 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
       ) : (
         <>
           <fieldset className="mt-3">
-            <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">What is wrong</legend>
+            <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+              {waiting ? "Review it here: what is wrong" : "What is wrong"}
+            </legend>
             <div className="flex flex-wrap gap-1">
               {ISSUES.map((i) => (
                 <button
@@ -269,7 +453,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
           <textarea
             value={comment}
             onChange={(e) => setComment(e.target.value)}
-            rows={2}
+            rows={popup ? 3 : 2}
             maxLength={2000}
             placeholder={issue === "other" ? "Say what is wrong (needed for Other)" : "Comment (optional)"}
             aria-label="Comment"
@@ -283,22 +467,28 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
           </label>
           {pageFault && (
             <p className="mt-2 rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
-              {issueLabel(issue)} usually means the whole page was captured wrongly, so a page retake is the fix. Hiding the block also opens one.
+              {issueLabel(said)} usually means the whole page was captured wrongly, so a page retake is the fix. Hiding the block also opens one.
             </p>
           )}
           <div className="mt-3 flex flex-wrap gap-1.5">
-            <Button size="sm" variant={pageFault ? "outline" : "default"} disabled={!ready || state?.hidden === true} onClick={() => send(review("hide"))}>
+            <Button size="sm" variant={pageFault ? "outline" : "default"} disabled={!ready || state.hidden} onClick={hide}>
               <EyeOff /> Hide from wall
             </Button>
-            <Button size="sm" variant={pageFault ? "default" : "outline"} disabled={!ready} onClick={() => send(review("retake"))}>
+            <Button size="sm" variant={pageFault ? "default" : "outline"} disabled={!ready} onClick={retake}>
               <RotateCcw /> Retake page
             </Button>
-            <Button size="sm" variant="ghost" disabled={!ready || state?.hidden === true} onClick={() => send(review("hide", false))} title="Leave it on the wall and put it in the queue for someone to decide">
-              <Flag /> Flag only
-            </Button>
-            <Button size="sm" variant="ghost" disabled={busy || !state} onClick={() => setRetagging(true)} title="The block is fine but its type is wrong: pick the right one">
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRetagging(true)} title="The block is fine but its type is wrong: pick the right one">
               <Tag /> Correct type
             </Button>
+            {waiting ? (
+              <Button size="sm" variant="ghost" disabled={busy || !(issue || note)} onClick={saveNote} title="Keep it in the queue, with what you said is wrong">
+                <Check /> Save to the flag
+              </Button>
+            ) : (
+              <Button size="sm" variant="ghost" disabled={busy || state.hidden} onClick={flagAgain} title="Leave it on the wall and put it in the queue for someone to decide">
+                <Flag /> Flag for review
+              </Button>
+            )}
           </div>
         </>
       )}
@@ -306,7 +496,7 @@ function FlagPanel({ block, up }: { block: Block; up: boolean }) {
       {error && <p className="mt-2 text-[12px] text-destructive">{error}</p>}
 
       {state && state.items.length > 0 && (
-        <ul className="mt-3 flex max-h-40 flex-col gap-1.5 overflow-auto border-t pt-2.5">
+        <ul className={cn("mt-3 flex flex-col gap-1.5 overflow-auto border-t pt-2.5", popup ? "max-h-48" : "max-h-40")}>
           {state.items.slice(0, 6).map(({ review: r }) => (
             <li key={r.id} className="text-[12px] leading-snug">
               <ReviewLine review={r} />
@@ -328,9 +518,11 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "n
 
 /** One review in a line or two: what, why, who, and what was done about it. */
 export function ReviewLine({ review: r }: { review: ReviewRecord }) {
+  // A hide that is still waiting is a flag: nothing was hidden.
+  const flag = r.action === "hide" && (r.status === "open" || r.status === "needs_person");
   return (
     <>
-      <span className="font-medium">{ACTION_LABEL[r.action]}</span>
+      <span className="font-medium">{flag ? "Flag" : ACTION_LABEL[r.action]}</span>
       {r.proposedType && <span> → {labelFor(r.proposedType)}</span>}
       {r.issue && !(r.action === "retag" && r.issue === "wrong-type") && <span> · {issueLabel(r.issue)}</span>}
       {r.score != null && <span className="font-mono text-[11px] tabular-nums"> ({r.score}/5)</span>}
@@ -339,6 +531,12 @@ export function ReviewLine({ review: r }: { review: ReviewRecord }) {
         · {r.reviewer.label} · {day(r.createdAt)} · {STATUS_LABEL[r.status]}
       </span>
       {r.comment && <span className="block text-muted-foreground">“{r.comment}”</span>}
+      {r.regions.length > 0 && (
+        <span className="block text-muted-foreground">
+          {r.regions.length === 1 ? "1 part marked" : `${r.regions.length} parts marked`}:{" "}
+          {r.regions.map((p) => [p.element ? elementLabel(p.element) : "Part", p.issue && `(${elementIssueLabel(p.issue).toLowerCase()})`, p.note && `“${p.note}”`].filter(Boolean).join(" ")).join(", ")}
+        </span>
+      )}
       {r.resolutionNote && <span className="block text-muted-foreground">{r.resolutionNote}</span>}
     </>
   );

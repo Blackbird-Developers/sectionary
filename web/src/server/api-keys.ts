@@ -47,16 +47,16 @@ export async function revokeApiKey(userId: string, id: string): Promise<void> {
 }
 
 /** The account behind a bearer key, or null when the key is unknown or revoked. */
-export async function userForApiKey(key: string | null): Promise<{ user: SessionUser; keyId: string } | null> {
+export async function userForApiKey(key: string | null): Promise<{ user: SessionUser; keyId: string; keyName: string } | null> {
   if (!key || !key.startsWith(PREFIX) || key.length > 100) return null;
   const sql = database();
-  const [row] = await sql`SELECT id, user_id, last_used_at FROM api_keys WHERE key_hash=${hashToken(key)} AND revoked_at IS NULL`;
+  const [row] = await sql`SELECT id, user_id, name, last_used_at FROM api_keys WHERE key_hash=${hashToken(key)} AND revoked_at IS NULL`;
   if (!row) return null;
   const user = await userById(row.user_id);
   if (!user) return null;
   const last = row.last_used_at instanceof Date ? row.last_used_at.getTime() : 0;
   if (Date.now() - last > TOUCH_MS) await sql`UPDATE api_keys SET last_used_at=now() WHERE id=${row.id}`;
-  return { user, keyId: row.id };
+  return { user, keyId: row.id, keyName: row.name as string };
 }
 
 /** The bearer token in an Authorization header, or null. */

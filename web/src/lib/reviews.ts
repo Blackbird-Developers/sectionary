@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
 import type { Block } from "@/contracts/block";
 import { typeOf } from "@/lib/blocks";
-import type { ReviewCheck, ReviewRecord } from "@/lib/review-rules";
+import type { Store } from "@/contracts/store";
+import type { SiteProfile } from "@/contracts/api";
+import type { ReviewCheck, ReviewRecord, ReviewRegion, SiteAction, SiteReviewRecord, SiteVerdict } from "@/lib/review-rules";
 
 // Block reviews in the browser (staff only): the shapes /api/reviews answers with, and the calls.
 // Every route answers 404 to anyone who is not staff (server/staff.ts).
@@ -52,9 +54,13 @@ export type NewReview = {
   blockId: string; action: "keep" | "hide" | "retake" | "retag"; issue?: string | null; comment?: string; scope?: "block" | "section"; apply?: boolean; confirm?: string[];
   /** For a retag: the block type to set, and the style tags to set with it (left out, the block keeps its tags). */
   type?: string; tags?: string[];
+  /** The parts of the block the review is about (marked in the queue). */
+  regions?: ReviewRegion[];
 };
 export type Decision =
-  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[] }
+  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; regions?: ReviewRegion[] }
+  /** Say what is wrong on a flag and leave it waiting. */
+  | { decision: "detail"; issue?: string | null; comment?: string; regions?: ReviewRegion[] }
   | { decision: "undo"; to: "open" | "rejected" };
 /** A block as the flag panel shows it. */
 export type BlockState = { hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; items: ReviewListItem[] };
@@ -68,20 +74,87 @@ export const reviewApi = {
   queue: (params: URLSearchParams) => call<QueueResponse>(`/api/reviews/queue?${params}`),
   /** How many blocks each pile holds: its own request, so the pills and the blocks never wait for each other. */
   counts: () => call<{ counts: QueueCounts }>("/api/reviews/queue?counts=1").then((r) => r.counts),
-  flagged: () => call<{ ids: string[] }>("/api/reviews/flags"),
+  flagged: () => call<{ ids: string[]; sites?: string[] }>("/api/reviews/flags"),
+};
+
+// ---------------------------------------------------------------- sites
+
+/** What a site flag, verdict or action did. `flagged`: the site still has a review waiting. `hidden`: it is hidden from the wall now. */
+export type SiteReviewOutcome = { review: SiteReviewRecord; flagged: boolean; hidden: boolean };
+/** A site as the flag popup shows it. `hiddenBlocks`: how many of its blocks a site-wide hide keeps off the wall. `retakes`: its pages waiting for the crawler after a site retake. */
+export type SiteState = { host: string; flagged: boolean; hiddenBlocks: number; retakes: number; verdict: SiteReviewRecord | null; items: SiteReviewRecord[] };
+export type SiteQueueSource = "open" | "unreviewed" | "hidden" | "retakes" | "problem" | "not-valuable" | "valuable";
+export type SiteQueueItem = {
+  store: Store;
+  /** Every page of the site at its latest capture. */
+  pages: SiteProfile["pages"];
+  /** The waiting review this site is in the queue for; null when the site itself is (judged, unreviewed). */
+  reviewId: string | null;
+  /** Every review of the site, newest first. */
+  reviews: SiteReviewRecord[];
+  /** Its verdict in force, if it has one. */
+  verdict: SiteVerdict | null;
+  /** How its blocks stand: captured, on the wall, hidden by a review, flagged and waiting. */
+  blocks: { captured: number; onWall: number; hidden: number; flagged: number };
+  /** The whole site is hidden from the wall. */
+  hidden: boolean;
+  /** How many of its pages wait for the crawler. */
+  retakes: number;
+};
+export type SiteQueueCounts = Record<SiteQueueSource, number>;
+/** A block of a site that can show on the wall, as the picker draws it. */
+export type SiteBlock = { id: string; type: string; viewport: string; pageUrl: string; pageType: string; thumb: string | null; src: string | null; w: number; h: number; bg: string };
+/** `action`: "hide" from the wall (every block, or only those in `blocks`), "retake" every page, or "show" to bring a hidden site back. */
+export type NewSiteReview = { host: string; /** A page's URL: the review is about that one page of the site. */ page?: string; verdict?: SiteVerdict; action?: SiteAction | "show"; blocks?: string[]; issue?: string | null; comment?: string };
+export type SiteDecision =
+  | { decision: SiteVerdict | SiteAction | "dismiss" | "needs_person"; issue?: string | null; note?: string; blocks?: string[] }
+  | { decision: "detail"; issue?: string | null; comment?: string }
+  | { decision: "undo"; to: "open" | "rejected" };
+
+export const siteReviewApi = {
+  create: (body: NewSiteReview) => call<SiteReviewOutcome>("/api/reviews/sites", { method: "POST", body: JSON.stringify(body) }),
+  decide: (id: string, body: SiteDecision) => call<SiteReviewOutcome>(`/api/reviews/sites/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  /** A site's state, or with `page` (its URL) that of one page of it. */
+  ofSite: (host: string, page?: string) => call<SiteState>(`/api/reviews/sites?host=${encodeURIComponent(host)}${page ? `&page=${encodeURIComponent(page)}` : ""}`),
+  /** The site's blocks that can show on the wall, for choosing which to hide. */
+  blocksOf: (host: string) => call<{ blocks: SiteBlock[] }>(`/api/reviews/sites?host=${encodeURIComponent(host)}&blocks=1`).then((r) => r.blocks),
+  mine: () => call<{ items: SiteReviewRecord[]; total: number }>("/api/reviews/sites?mine=1&limit=50"),
+  queue: (params: URLSearchParams) => call<{ items: SiteQueueItem[]; total: number }>(`/api/reviews/sites/queue?${params}`),
+  counts: () => call<{ counts: SiteQueueCounts }>("/api/reviews/sites/queue?counts=1").then((r) => r.counts),
 };
 
 // The blocks with a review waiting, for the marker on the wall: asked once per page load, by staff
 // only, and kept in step with what this browser does.
-let flagged: Promise<Set<string>> | null = null;
+let flagged: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 let snapshot: ReadonlySet<string> = new Set();
+// The same for sites, by host: the one request answers both.
+let siteSnapshot: ReadonlySet<string> = new Set();
+/** Whether the flags have been read: until then a press cannot know a block is already flagged (the server does: it answers with the flag that waits). */
+let flagsKnown = false;
 
 export function loadFlagged(): void {
   if (flagged) return;
-  flagged = reviewApi.flagged().then((r) => new Set(r.ids), () => new Set<string>());
-  void flagged.then((ids) => { snapshot = ids; listeners.forEach((l) => l()); });
+  flagged = reviewApi.flagged().then(
+    (r) => {
+      // What this browser flagged while the answer was on its way stays flagged.
+      snapshot = new Set([...r.ids, ...snapshot]);
+      siteSnapshot = new Set([...(r.sites ?? []), ...siteSnapshot]);
+      flagsKnown = true;
+      listeners.forEach((l) => l());
+    },
+    () => {},
+  );
 }
+export const flagsLoaded = () => flagsKnown;
+export function setSiteFlagged(host: string, on: boolean): void {
+  if (siteSnapshot.has(host) === on) return;
+  const next = new Set(siteSnapshot);
+  if (on) next.add(host); else next.delete(host);
+  siteSnapshot = next;
+  listeners.forEach((l) => l());
+}
+export const flaggedSitesSnapshot = () => siteSnapshot;
 export function setFlagged(blockId: string, on: boolean): void {
   if (snapshot.has(blockId) === on) return;
   const next = new Set(snapshot);

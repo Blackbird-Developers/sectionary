@@ -26,16 +26,28 @@ export const ISSUES = [
 ] as const;
 export type Issue = (typeof ISSUES)[number]["key"];
 export const isIssue = (value: unknown): value is Issue => ISSUES.some((i) => i.key === value);
-export const issueLabel = (key: string | null | undefined) => ISSUES.find((i) => i.key === key)?.label ?? key ?? "";
+export const issueLabel = (key: string | null | undefined) => ISSUES.find((i) => i.key === key)?.label ?? (key === "whole-site" ? "Whole site" : key === "site-review" ? "Site review" : (key ?? ""));
 
 /** With one of these the page itself is probably wrong, not only the block. */
 export const PAGE_ISSUES: readonly string[] = ["blank", "whole-page", "cut-mid-section"];
 /** A block covering more of its page than this is a page problem too. */
 export const PAGE_SHARE = 0.5;
 
+/**
+ * What an agent may hide with no person confirming (brief, owner question 3): a failed capture and
+ * an empty strip, which leave nothing to judge. Whether a block is worth showing ("low-value") and
+ * everything else stays a person's call: the agent marks those "needs a person" with its reason.
+ */
+export const AGENT_MAY_HIDE: readonly string[] = ["blank", "sliver"];
+
 export type ReviewAction = "keep" | "hide" | "retake" | "retag";
 export type ReviewStatus = "open" | "applied" | "rejected" | "needs_person";
-export type ReviewScope = "block" | "section" | "page";
+/** "site": one hide that took every block of a store off the wall (migration 0025). */
+export type ReviewScope = "block" | "section" | "page" | "site";
+/** What a site-wide hide or retake records as the block review's issue: not one a person picks for a block. */
+export const WHOLE_SITE = "whole-site";
+/** What a hide of blocks chosen in a site review records as each block review's issue. */
+export const SITE_PICK = "site-review";
 
 /** Where a reviewed block sat: enough to find the matching block of a later capture. */
 export type CaptureKey = { host: string; url: string; viewport: string; index: number; top: number; height: number; type: string };
@@ -81,11 +93,103 @@ export function hiddenReason(issue: string | null | undefined, why?: string | nu
   return `review: ${issue || "hide"}${rated}${text ? `: ${text}` : ""}`.slice(0, 300);
 }
 
-export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown; type?: unknown; tags?: unknown };
+/**
+ * What a marked part of a block is. A closed list, so every reviewer (and the agent that learns
+ * from them) uses the same words: "badge" here and "tag" there would be two things to a reader of
+ * the reviews. "other" is for what the list lacks; its note says what.
+ */
+export const ELEMENTS = [
+  { key: "heading", label: "Heading", hint: "A title or headline" },
+  { key: "text", label: "Text", hint: "A paragraph or line of copy" },
+  { key: "button", label: "Button", hint: "A button or call to action" },
+  { key: "link", label: "Link", hint: "A text link" },
+  { key: "badge", label: "Badge", hint: "A small marker on something: Sale, New, -20%" },
+  { key: "label", label: "Label", hint: "A short caption naming something: a field name, a category" },
+  { key: "image", label: "Image", hint: "A photo or illustration" },
+  { key: "video", label: "Video", hint: "A video or an animation" },
+  { key: "icon", label: "Icon", hint: "A small symbol" },
+  { key: "logo", label: "Logo", hint: "A brand or partner mark" },
+  { key: "price", label: "Price", hint: "A price, with or without the old one struck out" },
+  { key: "rating", label: "Rating", hint: "Stars or a review count" },
+  { key: "product-card", label: "Product card", hint: "One product in a grid or a row" },
+  { key: "card", label: "Card", hint: "Any other boxed item in a set" },
+  { key: "form-field", label: "Form field", hint: "An input, a dropdown, a checkbox" },
+  { key: "menu", label: "Menu", hint: "Navigation links or a menu" },
+  { key: "banner", label: "Banner", hint: "A promo or announcement strip" },
+  { key: "slider-control", label: "Slider control", hint: "Arrows, dots or tabs that move a carousel" },
+  { key: "popup", label: "Popup", hint: "A cookie banner, a modal, a chat bubble" },
+  { key: "other", label: "Other", hint: "Say what in the comment" },
+] as const;
+export type Element = (typeof ELEMENTS)[number]["key"];
+export const isElement = (value: unknown): value is Element => ELEMENTS.some((e) => e.key === value);
+export const elementLabel = (key: string | null | undefined) => ELEMENTS.find((e) => e.key === key)?.label ?? key ?? "";
+
+/** What is wrong with a marked part, when anything is. The block's own words where they fit (blank, overlay), so the two read alike. */
+export const ELEMENT_ISSUES = [
+  { key: "blank", label: "Blank", hint: "Empty or failed to load" },
+  { key: "cut-off", label: "Cut off", hint: "The block ends in the middle of it" },
+  { key: "overlay", label: "Overlay", hint: "Something covers it, or it covers the block" },
+  { key: "broken", label: "Broken", hint: "It rendered wrongly: overlapping, squashed, out of place" },
+  { key: "misplaced", label: "Not this block's", hint: "It belongs to the block above or below" },
+  { key: "low-value", label: "Low value", hint: "Nothing a user would learn from" },
+  { key: "other", label: "Other", hint: "Say what in the comment" },
+] as const;
+export type ElementIssue = (typeof ELEMENT_ISSUES)[number]["key"];
+export const isElementIssue = (value: unknown): value is ElementIssue => ELEMENT_ISSUES.some((i) => i.key === value);
+export const elementIssueLabel = (key: string | null | undefined) => ELEMENT_ISSUES.find((i) => i.key === key)?.label ?? key ?? "";
+
+/**
+ * A part of a block a reviewer marked (cropped) in the queue: a box in fractions (0 to 1) of the
+ * block's own width and height, from its top left corner. First what it is (`element`), then, only
+ * when something is wrong with it, what (`issue`) and why (`note`). A part with no issue is a label
+ * and nothing more: "this is a badge". Fractions, so the box holds whatever size the screenshot is
+ * drawn or stored at.
+ *
+ * `element` is null only on parts marked before it existed.
+ */
+export type ReviewRegion = { x: number; y: number; w: number; h: number; element: string | null; issue: string | null; note: string | null };
+/** How many parts one review may mark, and the smallest side of one (1% of the block). */
+export const MAX_REGIONS = 8;
+const MIN_REGION = 0.01;
+
+/**
+ * Marked parts, checked: boxes kept inside the block, rounded to a ten-thousandth, notes trimmed.
+ * Each says what it is; "Other", as an element or as an issue, needs its comment. Null or absent is none.
+ */
+export function cleanRegions(value: unknown): ReviewRegion[] | { error: string } {
+  if (value == null) return [];
+  if (!Array.isArray(value)) return { error: "regions must be a list of boxes." };
+  if (value.length > MAX_REGIONS) return { error: `Mark at most ${MAX_REGIONS} parts in one review.` };
+  const out: ReviewRegion[] = [];
+  const round = (n: number) => Math.round(n * 10_000) / 10_000;
+  for (const item of value) {
+    const r = item as Record<string, unknown> | null;
+    if (!r || typeof r !== "object" || ![r.x, r.y, r.w, r.h].every((n) => typeof n === "number" && Number.isFinite(n))) return { error: "Each marked part needs x, y, w and h as numbers from 0 to 1." };
+    const x = Math.min(Math.max(r.x as number, 0), 1), y = Math.min(Math.max(r.y as number, 0), 1);
+    const w = Math.min(r.w as number, 1 - x), h = Math.min(r.h as number, 1 - y);
+    if (w < MIN_REGION || h < MIN_REGION) return { error: "A marked part is too small, or outside the block." };
+    const note = typeof r.note === "string" ? r.note.replace(/\s+/g, " ").trim().slice(0, 500) || null : null;
+    if (!isElement(r.element)) return { error: "Say what each marked part is: a button, a badge, a label…" };
+    if (r.issue != null && r.issue !== "" && !isElementIssue(r.issue)) return { error: `A marked part's issue must be one of: ${ELEMENT_ISSUES.map((i) => i.key).join(", ")}` };
+    const issue = isElementIssue(r.issue) ? r.issue : null;
+    if ((r.element === "other" || issue === "other") && !note) return { error: 'A marked part set to "Other" needs a comment saying what.' };
+    out.push({ x: round(x), y: round(y), w: round(w), h: round(h), element: r.element, issue, note });
+  }
+  return out;
+}
+
+/** A marked part in the block's own pixels (the size it was captured at), for a reader that crops the screenshot. */
+export function regionBox(r: Pick<ReviewRegion, "x" | "y" | "w" | "h">, block: { width: number; height: number }): { left: number; top: number; width: number; height: number } {
+  return { left: Math.round(r.x * block.width), top: Math.round(r.y * block.height), width: Math.max(1, Math.round(r.w * block.width)), height: Math.max(1, Math.round(r.h * block.height)) };
+}
+
+export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown; type?: unknown; tags?: unknown; apply?: unknown; regions?: unknown };
 export type CleanReview = {
   action: ReviewAction; issue: Issue | null; comment: string | null; scope: "block" | "section";
   /** For a retag: the type to set, and the style tags to set with it (null leaves the block's tags as they are). */
   type: string | null; tags: string[] | null;
+  /** The parts of the block the review is about; empty for the whole block. */
+  regions: ReviewRegion[];
 };
 /** The closed lists a retag picks from: the tagger's own (platform/src/taxonomy.ts). Passed in, so this file stays without imports. */
 export type TagLists = { types: readonly string[]; tags: readonly string[] };
@@ -109,11 +213,16 @@ export function cleanReview(input: ReviewInput, lists?: TagLists): CleanReview |
     // Correcting a type is saying the type was wrong: no need to make the reviewer say so twice.
     issue ??= "wrong-type";
   }
-  if (action !== "keep" && !issue) return { error: "Say what is wrong: pick an issue." };
+  // A flag (a hide that is not applied) may come with nothing: one press on the wall puts the block
+  // in the queue, and whoever decides it there says what is wrong.
+  const flag = action === "hide" && input.apply === false;
+  if (action !== "keep" && !issue && !flag) return { error: "Say what is wrong: pick an issue." };
   if (issue === "other" && !comment) return { error: '"Other" needs a comment saying what is wrong.' };
   const scope = input.scope === "section" ? "section" : "block";
   if (scope === "section" && action !== "hide") return { error: "Only a hide can cover a whole section." };
-  return { action, issue, comment, scope, type, tags };
+  const regions = cleanRegions(input.regions);
+  if ("error" in regions) return regions;
+  return { action, issue, comment, scope, type, tags, regions };
 }
 
 /** A review as the app shows it. */
@@ -138,6 +247,8 @@ export type ReviewRecord = {
   checks: ReviewCheck[];
   /** How many blocks this review hid (a section hide covers several). */
   hid: number;
+  /** The parts of the block the reviewer marked; empty when the review is of the whole block. */
+  regions: ReviewRegion[];
   createdAt: string;
 };
 
@@ -216,3 +327,78 @@ export function placeAfterRecapture(was: Placed[], now: Placed[]): Map<string, {
 
 export const STATUS_LABEL: Record<ReviewStatus, string> = { open: "Open", applied: "Done", rejected: "Not done", needs_person: "Needs a person" };
 export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake page", retag: "Correct type" };
+
+// ---------------------------------------------------------------- reviews of a whole site
+//
+// A site (a store) is flagged like a block, from the Sites page or its profile, and then judged:
+// is it worth having in the library, and is anything wrong with how it was captured. A verdict is
+// a record only (migration 0025). Two actions do something: hiding the whole site from the wall,
+// and asking for every page of it to be captured again. Both are reversible, and neither removes
+// the site from Sites or a block from its page.
+
+/** What is wrong with a site, for people. An agent's own labels are stored as given. */
+export const SITE_ISSUES = [
+  { key: "broken-capture", label: "Broken capture", hint: "Pages are blank, cut wrongly or missing" },
+  { key: "blocked", label: "Blocked", hint: "A bot wall, cookie wall or password page instead of the store" },
+  { key: "not-a-store", label: "Not a store", hint: "Not an e-commerce site" },
+  { key: "duplicate", label: "Duplicate", hint: "The same store is in the library under another host" },
+  { key: "offline", label: "Offline", hint: "The store is closed, parked or gone" },
+  { key: "wrong-details", label: "Wrong details", hint: "Its name, platform or industry is wrong" },
+  { key: "low-quality", label: "Low quality", hint: "A weak or unfinished design" },
+  { key: "other", label: "Other", hint: "Say what in the comment" },
+] as const;
+export type SiteIssue = (typeof SITE_ISSUES)[number]["key"];
+export const isSiteIssue = (value: unknown): value is SiteIssue => SITE_ISSUES.some((i) => i.key === value);
+export const siteIssueLabel = (key: string | null | undefined) => SITE_ISSUES.find((i) => i.key === key)?.label ?? key ?? "";
+
+/** What a reviewer says about a site. */
+export const SITE_VERDICTS = [
+  { key: "valuable", label: "Of value", hint: "Worth having in the library, nothing wrong" },
+  { key: "problem", label: "Has problems", hint: "Worth having, but something is wrong: say what" },
+  { key: "not-valuable", label: "Not of value", hint: "Nothing a user would learn from" },
+] as const;
+export type SiteVerdict = (typeof SITE_VERDICTS)[number]["key"];
+export const isSiteVerdict = (value: unknown): value is SiteVerdict => SITE_VERDICTS.some((v) => v.key === value);
+export const siteVerdictLabel = (key: string | null | undefined) => SITE_VERDICTS.find((v) => v.key === key)?.label ?? "Flagged";
+
+/** What can be done to a whole site, beside judging it. */
+export type SiteAction = "hide" | "retake";
+export const isSiteAction = (value: unknown): value is SiteAction => value === "hide" || value === "retake";
+export const SITE_ACTION_LABEL: Record<SiteAction, string> = { hide: "Hide from wall", retake: "Retake site" };
+
+export type CleanSiteReview = { verdict: SiteVerdict | null; issue: SiteIssue | null; comment: string | null };
+
+/**
+ * A person's review of a site, checked. With no verdict it is a flag, and may come with nothing
+ * (one press on a site). "Has problems" must say which problem; "Other" needs a comment.
+ */
+export function cleanSiteReview(input: { verdict?: unknown; issue?: unknown; comment?: unknown }): CleanSiteReview | { error: string } {
+  if (input.verdict != null && input.verdict !== "" && !isSiteVerdict(input.verdict)) return { error: `verdict must be one of: ${SITE_VERDICTS.map((v) => v.key).join(", ")}` };
+  const verdict = isSiteVerdict(input.verdict) ? input.verdict : null;
+  if (input.issue != null && input.issue !== "" && !isSiteIssue(input.issue)) return { error: `issue must be one of: ${SITE_ISSUES.map((i) => i.key).join(", ")}` };
+  const issue = isSiteIssue(input.issue) ? input.issue : null;
+  const comment = typeof input.comment === "string" ? input.comment.replace(/\s+/g, " ").trim().slice(0, 2000) || null : null;
+  if (verdict === "problem" && !issue) return { error: "Say what the problem is: pick an issue." };
+  if (issue === "other" && !comment) return { error: '"Other" needs a comment saying what is wrong.' };
+  return { verdict, issue, comment };
+}
+
+/** A site review as the app shows it. */
+export type SiteReviewRecord = {
+  id: string;
+  host: string;
+  /** Null for a review of the whole site; set, the review is about that one page of it. */
+  pageUrl: string | null;
+  reviewer: { kind: "person" | "agent"; label: string };
+  /** Null while it is only a flag. */
+  verdict: SiteVerdict | null;
+  /** Set when the review did something to the site: hid it from the wall, or sent its pages for a retake. */
+  action: SiteAction | null;
+  issue: string | null;
+  comment: string | null;
+  status: ReviewStatus;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  createdAt: string;
+};

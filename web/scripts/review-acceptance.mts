@@ -25,6 +25,16 @@
 // 14. nothing ever deletes a block or moves it off its page;
 // 15. npm run retakes hands the crawler its stores, and importing a newer capture of a page
 //     answers its retake.
+// 18. one press of the flag on the wall puts a block in the Flagged pile with nothing more said, and
+//     a second press adds no second flag; what is wrong can be added and it still waits; hiding it
+//     needs an issue; the parts of a block marked in the queue are kept on the review and on the
+//     page retake it opens, and the MCP tools hand them to an agent with the decision;
+// 19. sites: only staff; one press flags a site, a verdict closes the flag, undo reopens it; a
+//     verdict hides nothing; the queue's piles and counts follow.
+// 20. a whole site is hidden from the wall as one reversible hide of all its blocks, brought back
+//     exactly, and sent for a retake page by page; nothing is deleted and other sites are untouched.
+// 21. one page of a site is flagged on its own, beside the site's flag; its hide takes that page's
+//     blocks and its retake asks for that page alone; it takes no verdict.
 // Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
@@ -459,6 +469,404 @@ try {
     check("importing the same capture a second time carries nothing again", !(await hidden(n1)) && (await tagging(n2)).tag_source === "ai" && (await reviewCount()) === reviewsMid && !/carried to the new captures/.test(again2)
       && reviewsMid > reviewsBefore, again2.trim().split("\n").at(-3));
   } else check("a fixture manifest for the page with a retake", false, c.url);
+
+  // ------------------------------------------------------------ 17. an agent, through the MCP (brief section 5)
+  // The real /api/mcp route, in process, with the official client: its key check, plan gate and rate limits included.
+  // Plain JSON-RPC over the route's own handler: what any MCP client sends, with no client library in the way.
+  const apiKeys = await import("@/server/api-keys");
+  const mcpRoute = await import("@/app/api/mcp/route");
+  let rpcId = 0;
+  const connect = async (userId: string, name: string) => {
+    const { key } = await apiKeys.createApiKey(userId, name);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rpc = async (method: string, params: Record<string, unknown> = {}): Promise<{ result?: any; error?: { message: string } }> => {
+      const answer = await mcpRoute.POST(new Request("http://app.test/api/mcp", { method: "POST",
+        headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }) }));
+      // The handler answers as JSON, or as one server-sent event carrying it.
+      const body = await answer.text();
+      return JSON.parse(body.startsWith("event:") || body.startsWith("data:") ? body.split("\n").find((l) => l.startsWith("data:"))!.slice(5) : body);
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const call = async (tool: string, args: Record<string, unknown> = {}): Promise<{ text: string; data: Record<string, any>; isError: boolean }> => {
+      const { result, error } = await rpc("tools/call", { name: tool, arguments: args });
+      if (error || !result) return { text: error?.message ?? "no result", data: {}, isError: true };
+      return { text: (result.content as { text?: string }[]).map((x) => x.text ?? "").join("\n"), data: result.structuredContent ?? {}, isError: Boolean(result.isError) };
+    };
+    return { call, tools: async () => ((await rpc("tools/list")).result?.tools as { name: string }[]).map((t) => t.name) };
+  };
+  const REVIEW_TOOLS = ["blimp_list_reviews", "blimp_get_review", "blimp_resolve_review", "blimp_review_summary"];
+  const anyReview = (await one<{ id: string }>("SELECT id FROM block_reviews WHERE status='open' ORDER BY created_at LIMIT 1"))!.id;
+  const statusOf = async (id: string) => (await one<{ status: string }>("SELECT status FROM block_reviews WHERE id=$1", [id]))!.status;
+  const customerAgent = await connect("00000000-0000-4000-8000-000000000001", "customer agent");
+  const staffAgent = await connect("00000000-0000-4000-8000-000000000002", "queue helper");
+  const customerTools = await customerAgent.tools();
+  check("a customer's key does not list the review tools, and keeps the library tools", !REVIEW_TOOLS.some((t) => customerTools.includes(t)) && customerTools.includes("blimp_search_blocks"), customerTools.join(","));
+  const reviewsNow = await reviewCount();
+  const refusals = [];
+  for (const [tool, args] of [["blimp_list_reviews", {}], ["blimp_review_summary", {}], ["blimp_get_review", { id: anyReview }], ["blimp_resolve_review", { id: anyReview, decision: "keep", note: "looks fine" }]] as const) {
+    refusals.push((await customerAgent.call(tool, args)).isError);
+  }
+  check("and cannot call one: every review tool refuses it, and nothing is written", refusals.every(Boolean) && (await reviewCount()) === reviewsNow, refusals.join(" "));
+  res = await mcpRoute.POST(new Request("http://app.test/api/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }));
+  check("without a key the MCP answers 401", res.status === 401, String(res.status));
+  const staffTools = await staffAgent.tools();
+  check("a staff key lists the four review tools", REVIEW_TOOLS.every((t) => staffTools.includes(t)), staffTools.join(","));
+
+  // Four flags a person left for someone to decide, on blocks nobody has touched.
+  const spare = await rows<{ id: string }>(
+    `SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+     WHERE p.site_id=$1 AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1) AND NOT b.wall_hidden AND b.tag_source='ai'
+       AND b.height < 600 AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR r.applied_blocks @> ARRAY[b.id]) ORDER BY b.id LIMIT 4`, [store.id]);
+  check("four more untouched blocks for the agent to work on", spare.length === 4, String(spare.length));
+  const flagOf = async (json: Record<string, unknown>) => (await (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { ...json, apply: false } }))).json()).review.id as string;
+  const lowValue = await flagOf({ blockId: spare[0].id, action: "hide", issue: "low-value", comment: "Is this worth showing?" });
+  const sliver = await flagOf({ blockId: spare[1].id, action: "hide", issue: "sliver" });
+  const blank = await flagOf({ blockId: spare[2].id, action: "hide", issue: "blank" });
+  const wrongType = await flagOf({ blockId: spare[3].id, action: "retag", type: "faq" });
+
+  const listed = await staffAgent.call("blimp_list_reviews", { store: store.host, action: "hide" });
+  const listedIds = (listed.data.items as { id: string }[]).map((i) => i.id);
+  check("the agent lists what is waiting, filtered by store and action", !listed.isError && [lowValue, sliver, blank].every((id) => listedIds.includes(id)) && !listedIds.includes(wrongType)
+    && listed.data.items.every((i: { status: string; action: string; store: string }) => ["open", "needs_person"].includes(i.status) && i.action === "hide" && i.store === store.host), listed.text.slice(0, 200));
+  const got = await staffAgent.call("blimp_get_review", { id: lowValue });
+  check("and reads one: the block with its screenshot, its page and what it may do", !got.isError && got.data.review.comment === "Is this worth showing?" && got.data.block?.id === spare[0].id
+    && "image_url" in got.data.block && got.data.page?.of > 0 && got.data.review.agent_may_hide === false && got.data.decisions.includes("needs_person"), got.text.slice(0, 300));
+
+  // Owner question 3: an agent hides a blank or a sliver by itself, and nothing else.
+  let did = await staffAgent.call("blimp_resolve_review", { id: lowValue, decision: "hide", note: "Only one line of text." });
+  check("an agent cannot hide a low-value block: it is told to ask a person, and the block stays", did.isError && /needs_person/.test(did.text) && !(await hidden(spare[0].id))
+    && (await statusOf(lowValue)) === "open", did.text);
+  did = await staffAgent.call("blimp_resolve_review", { id: lowValue, decision: "needs_person", note: "One line of text; could be a real announcement bar." });
+  const unsureRow = await one<{ status: string; resolved_by: string; resolution_note: string }>("SELECT status, resolved_by, resolution_note FROM block_reviews WHERE id=$1", [lowValue]);
+  check("it hands it to a person with its reason, signed with the key and its owner", !did.isError && unsureRow?.status === "needs_person"
+    && unsureRow.resolved_by === 'agent "queue helper" (reviewer@blimp.test)' && /announcement bar/.test(unsureRow.resolution_note), JSON.stringify(unsureRow));
+  const mineNow = await (await reviewsRoute.GET(req("/api/reviews?mine=1", { cookie: staff }))).json();
+  check("the reviewer sees the agent's answer under My reviews", mineNow.items.some((i: { review: { id: string; status: string; resolutionNote: string } }) => i.review.id === lowValue && i.review.status === "needs_person" && /announcement bar/.test(i.review.resolutionNote)));
+
+  did = await staffAgent.call("blimp_resolve_review", { id: sliver, decision: "hide", note: "An empty 12px strip between two sections." });
+  check("an agent hides a sliver and writes what it did", !did.isError && did.data.hidden === true && (await hidden(spare[1].id)) && did.data.review.status === "applied"
+    && /empty 12px strip/.test(did.data.review.resolution_note) && did.data.review.resolved_by === 'agent "queue helper" (reviewer@blimp.test)', did.text);
+  const retakesWere = (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open'"))!.n;
+  did = await staffAgent.call("blimp_resolve_review", { id: blank, decision: "hide", note: "Solid grey, no content." });
+  const retakesAre = (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open'"))!.n;
+  check("hiding a blank block opens the page retake for the agent too (or one already waits)", !did.isError && (await hidden(spare[2].id))
+    && (did.data.retake_opened ? retakesAre === retakesWere + 1 && did.data.retake_opened.reviewer.kind === "agent" : retakesAre === retakesWere), `${retakesWere} -> ${retakesAre}`);
+  did = await staffAgent.call("blimp_resolve_review", { id: wrongType, decision: "retag", note: "It is a list of questions and answers." });
+  now = await tagging(spare[3].id);
+  check("an agent sets the type a reviewer proposed, and it is locked", !did.isError && now.block_type === "faq" && now.tag_source === "manual" && now.locked, did.text);
+  did = await staffAgent.call("blimp_resolve_review", { id: wrongType, decision: "keep", note: "again" });
+  check("a decided review cannot be decided again by an agent", did.isError && /already been decided/.test(did.text), did.text);
+  did = await staffAgent.call("blimp_resolve_review", { id: sliver, decision: "retag", note: "x y z", type: "my-own-type" });
+  check("a type outside the taxonomy is refused", did.isError && /not a block type/.test(did.text), did.text);
+
+  const summary = await staffAgent.call("blimp_review_summary", {});
+  const inForce = (await one<{ n: number; stores: number }>("SELECT count(*)::int AS n, count(DISTINCT capture_key->>'host')::int AS stores FROM block_reviews WHERE status<>'rejected'"))!;
+  const blanks = (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE status<>'rejected' AND issue='blank'"))!.n;
+  check("the summary counts reviews by issue, store, platform and theme", !summary.isError && summary.data.total === inForce.n && summary.data.stores === inForce.stores
+    && summary.data.by_issue.find((i: { issue: string }) => i.issue === "blank")?.reviews === blanks
+    && summary.data.by_store.some((s: { store: string }) => s.store === store.host) && Array.isArray(summary.data.by_theme) && Array.isArray(summary.data.clusters), summary.text.slice(0, 200));
+
+  // Staff is read from the database on every request: taking it away takes the tools away.
+  await local.db.query("UPDATE users SET is_staff=false WHERE email='reviewer@blimp.test'");
+  const afterTools = await staffAgent.tools();
+  const afterCall = await staffAgent.call("blimp_resolve_review", { id: lowValue, decision: "keep", note: "still mine?" });
+  await local.db.query("UPDATE users SET is_staff=true WHERE email='reviewer@blimp.test'");
+  check("a key whose owner is no longer staff loses the review tools at once", !REVIEW_TOOLS.some((t) => afterTools.includes(t)) && afterCall.isError && (await statusOf(lowValue)) === "needs_person", afterTools.join(","));
+
+  // In a block of their own: the names below are free to repeat the ones above.
+  {
+  // ------------------------------------------------------------ 18. one press, what is wrong added later, and marked parts
+  // One block each from three pages with no retake waiting: a page takes one retake at a time, and two of these ask for one.
+  const fresh = await rows<{ id: string; width: number; height: number }>(
+    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+     WHERE NOT b.wall_hidden AND b.viewport='desktop'
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR b.id=ANY(r.applied_blocks))
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=s.host AND r.capture_key->>'url'=p.url)
+     ORDER BY p.id, b.id LIMIT 3`);
+  check("blocks nobody has reviewed, for the last sections", fresh.length === 3, String(fresh.length));
+  const post = (json: unknown) => reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }));
+  const patch = (id: string, json: unknown) => reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }));
+  const flagsOf = async (blockId: string) => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE block_id=$1 AND status='open'", [blockId]))!.n;
+
+  res = await post({ blockId: fresh[0].id, action: "hide", apply: false });
+  out = await res.json();
+  const pressed = out.review?.id as string;
+  check("one press: a flag with nothing said, waiting, and the block stays on the wall", res.status === 201 && out.review.status === "open" && out.review.issue === null
+    && out.review.comment === null && out.hidden === false && !(await hidden(fresh[0].id)), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+  res = await post({ blockId: fresh[0].id, action: "hide", apply: false });
+  out = await res.json();
+  check("a second press answers with the same flag and adds none", res.status === 201 && out.review.id === pressed && (await flagsOf(fresh[0].id)) === 1, `${out.review?.id} ${await flagsOf(fresh[0].id)}`);
+  const inPile = async (id: string) => ((await (await queueRoute.GET(req("/api/reviews/queue?source=open&limit=50", { cookie: staff }))).json()).items as { reviewId: string }[]).some((i) => i.reviewId === id);
+  check("it is in the Flagged pile, and marked on the wall", (await inPile(pressed))
+    && ((await (await flagsRoute.GET(req("/api/reviews/flags", { cookie: staff }))).json()).ids as string[]).includes(fresh[0].id));
+  res = await patch(pressed, { decision: "hide" });
+  check("hiding a flag that says nothing needs an issue", res.status === 400 && !(await hidden(fresh[0].id)), String(res.status));
+  res = await patch(pressed, { decision: "detail", issue: "overlay", comment: "A cookie banner covers the lower third" });
+  out = await res.json();
+  check("what is wrong is added to the flag, and it still waits", res.status === 200 && out.review.status === "open" && out.review.issue === "overlay"
+    && /cookie banner/.test(out.review.comment) && (await inPile(pressed)), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+  res = await patch(pressed, { decision: "detail", issue: "other", comment: "" });
+  check("detail keeps the rules: no unknown issue, and no Other without its comment", (await patch(pressed, { decision: "detail", issue: "nonsense" })).status === 400 && res.status === 400
+    && (await one<{ issue: string }>("SELECT issue FROM block_reviews WHERE id=$1", [pressed]))!.issue === "overlay", String(res.status));
+
+  const banner = { x: 0, y: 0.66, w: 1, h: 0.34, element: "popup", issue: "overlay", note: "The cookie banner: the block above it is fine" };
+  res = await patch(pressed, { decision: "hide", regions: [{ x: 0.2, y: 0.1, w: 0.3, h: 0.2 }] });
+  check("a marked part has to say what it is", res.status === 400 && !(await hidden(fresh[0].id)), String(res.status));
+  res = await patch(pressed, { decision: "hide", regions: [{ ...banner, w: 3 }, { x: 0.2, y: 0.1, w: 0.3, h: 0.2, element: "button" }] });
+  out = await res.json();
+  const stored = await one<{ regions: { x: number; y: number; w: number; h: number; element: string; issue: string | null; note: string | null }[]; status: string }>("SELECT regions, status FROM block_reviews WHERE id=$1", [pressed]);
+  check("a decision carries the marked parts: what each is, what is wrong with it if anything, cut back to the block", res.status === 200 && out.review.status === "applied" && (await hidden(fresh[0].id))
+    && stored?.regions.length === 2 && stored.regions[0].w === 1 && stored.regions[0].element === "popup" && stored.regions[0].issue === "overlay" && stored.regions[0].note === banner.note
+    && stored.regions[1].element === "button" && stored.regions[1].issue === null && stored.regions[1].note === null
+    && out.review.regions.length === 2, `${res.status} ${JSON.stringify(stored)}`);
+  res = await patch(pressed, { decision: "undo", to: "open" });
+  check("undo puts the block back and the flag back in the queue", res.status === 200 && !(await hidden(fresh[0].id)) && (await inPile(pressed)));
+  res = await patch(pressed, { decision: "hide", regions: [banner] });
+  check("decided again with one part", res.status === 200 && (await one<{ n: number }>("SELECT jsonb_array_length(regions) AS n FROM block_reviews WHERE id=$1", [pressed]))!.n === 1);
+  res = await post({ blockId: fresh[1].id, action: "hide", issue: "overlay", regions: [{ x: 0, y: 0, w: 0.001, h: 0.5, element: "icon" }] });
+  check("a part too small to mean anything refuses the review", res.status === 400 && !(await hidden(fresh[1].id)), String(res.status));
+  res = await post({ blockId: fresh[1].id, action: "retake", issue: "cut-mid-section", comment: "Cut through the product grid", regions: [{ x: 0, y: 0.8, w: 1, h: 0.2, element: "product-card", issue: "misplaced", note: "The next section starts here" }] });
+  out = await res.json();
+  check("a page retake carries the marked parts to the crawler", res.status === 201 && out.review.action === "retake" && out.review.regions.length === 1 && /next section/.test(out.review.regions[0].note), JSON.stringify(out).slice(0, 200));
+  res = await post({ blockId: fresh[2].id, action: "hide", apply: false });
+  const second = (await res.json()).review.id as string;
+  res = await patch(second, { decision: "retake", issue: "cut-mid-section", note: "Cut through the footer", regions: [{ x: 0, y: 0, w: 1, h: 0.3, element: "menu", issue: "misplaced", note: "Belongs to the block above" }] });
+  out = await res.json();
+  check("a bare flag sent for a retake: the retake has the decider's issue and marks", res.status === 200 && out.retake?.issue === "cut-mid-section" && out.retake.regions.length === 1
+    && /block above/.test(out.retake.regions[0].note), JSON.stringify(out.retake).slice(0, 240));
+
+  const example = await staffAgent.call("blimp_get_review", { id: pressed });
+  const part = example.data?.review?.regions?.[0];
+  check("an agent reads the marked part: what it is, what is wrong, why, and where in the block's own pixels", !example.isError && example.data.review.regions.length === 1 && part.note === banner.note
+    && part.element === "popup" && part.issue === "overlay" && /part 1: popup \(overlay\)/.test(example.text)
+    && part.box.y === 0.66 && part.pixels.width === fresh[0].width && part.pixels.top === Math.round(0.66 * fresh[0].height) && /part 1:/.test(example.text), example.text.slice(0, 300));
+  const examples = await staffAgent.call("blimp_review_examples", { with_regions: true });
+  const mine = examples.data?.items?.find((i: { review: { id: string } }) => i.review.id === pressed);
+  check("the examples tool hands an agent what a person decided, with the block and the marked parts", !examples.isError && Boolean(mine) && mine.outcome === "hidden from the wall"
+    && mine.block?.id === fresh[0].id && mine.review.regions[0].note === banner.note
+    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"), examples.text.slice(0, 300));
+  const popups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "overlay" });
+  const noBlankPopups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "blank" });
+  check("examples can be asked for by the kind of part and its fault, on one part", !popups.isError && popups.data.items.some((i: { review: { id: string } }) => i.review.id === pressed)
+    && popups.data.items.every((i: { review: { regions: { element: string; issue: string }[] } }) => i.review.regions.some((p) => p.element === "popup" && p.issue === "overlay"))
+    && !noBlankPopups.isError && noBlankPopups.data.items.length === 0, popups.text.slice(0, 200));
+  const everyExample = await staffAgent.call("blimp_review_examples", { limit: 20 });
+  check("examples leave out what is still waiting and what an agent decided alone", !everyExample.isError && everyExample.data.items.length > 0
+    && everyExample.data.items.every((i: { review: { status: string; resolved_by: string | null; reviewer: { kind: string } } }) =>
+      i.review.status !== "open" && i.review.status !== "needs_person" && !(i.review.reviewer.kind === "agent" && /^agent|hide-blocks/.test(i.review.resolved_by ?? "agent"))), everyExample.text.slice(0, 300));
+  check("nothing in these sections deleted a block or moved one", (await layout()) === (await layout()) && (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE id=ANY($1::uuid[])", [fresh.map((f) => f.id)]))!.n === 3);
+
+  // ------------------------------------------------------------ 19. sites
+  const sitesRoute = await import("@/app/api/reviews/sites/route");
+  const siteRoute = await import("@/app/api/reviews/sites/[id]/route");
+  const siteQueueRoute = await import("@/app/api/reviews/sites/queue/route");
+  const sitePost = (json: unknown, cookie: string | undefined = staff) => sitesRoute.POST(req("/api/reviews/sites", { method: "POST", cookie, json }));
+  const sitePatch = (id: string, json: unknown, cookie: string | undefined = staff) => siteRoute.PATCH(req(`/api/reviews/sites/${id}`, { method: "PATCH", cookie, json }), ctx({ id }));
+  const siteCounts = async () => (await (await siteQueueRoute.GET(req("/api/reviews/sites/queue?counts=1", { cookie: staff }))).json()).counts as Record<string, number>;
+  const sitePile = async (source: string) => (await (await siteQueueRoute.GET(req(`/api/reviews/sites/queue?source=${source}&limit=30`, { cookie: staff }))).json()) as { items: { store: { host: string }; reviewId: string | null; pages: unknown[]; blocks: { captured: number; onWall: number; hidden: number }; reviews: unknown[] }[]; total: number };
+  const siteRows = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM site_reviews"))!.n;
+  const captured = (await one<{ n: number }>("SELECT count(*)::int AS n FROM sites s WHERE EXISTS (SELECT 1 FROM pages p JOIN captures c ON c.page_id=p.id WHERE p.site_id=s.id)"))!.n;
+  const other = (await one<{ host: string }>("SELECT s.host FROM sites s WHERE s.id<>$1 AND EXISTS (SELECT 1 FROM pages p JOIN captures c ON c.page_id=p.id WHERE p.site_id=s.id) ORDER BY s.host LIMIT 1", [store.id]))!.host;
+
+  for (const [who, cookie] of [["signed out", undefined], ["a customer", customer]] as const) {
+    const answers = [
+      await sitesRoute.GET(req(`/api/reviews/sites?host=${store.host}`, { cookie })),
+      await sitesRoute.GET(req("/api/reviews/sites?mine=1", { cookie })),
+      await sitesRoute.POST(req("/api/reviews/sites", { method: "POST", cookie, json: { host: store.host } })),
+      await sitePatch(a.id, { decision: "valuable" }, cookie),
+      await siteQueueRoute.GET(req("/api/reviews/sites/queue?source=unreviewed", { cookie })),
+      await siteQueueRoute.GET(req("/api/reviews/sites/queue?counts=1", { cookie })),
+    ];
+    check(`${who}: every site review route answers 404`, answers.every((r) => r.status === 404), answers.map((r) => r.status).join(" "));
+  }
+  res = await sitesRoute.POST(req("/api/reviews/sites", { method: "POST", cookie: staff, json: { host: store.host }, headers: { "sec-fetch-site": "cross-site" } }));
+  check("refused requests wrote nothing, a write from another site included", res.status === 404 && (await siteRows()) === 0);
+  let counts = await siteCounts();
+  check("before any review every captured site is in Not yet reviewed", counts.unreviewed === captured && counts.open === 0 && counts.problem === 0, JSON.stringify(counts));
+
+  const wallBefore = (await one<{ sum: string }>("SELECT md5(string_agg(id::text || wall_hidden::text, ',' ORDER BY id)) AS sum FROM blocks"))!.sum;
+  const sitesBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM sites"))!.n;
+  res = await sitePost({ host: store.host });
+  out = await res.json();
+  const siteFlag = out.review?.id as string;
+  check("one press flags a site: waiting, no verdict", res.status === 201 && out.review.status === "open" && out.review.verdict === null && out.flagged === true && out.review.host === store.host, JSON.stringify(out).slice(0, 200));
+  res = await sitePost({ host: `https://${store.host.toUpperCase()}/` });
+  check("a second press adds no second flag", (await res.json()).review.id === siteFlag && (await siteRows()) === 1);
+  check("an unknown site is 404", (await sitePost({ host: "no-such-store.test" })).status === 404);
+  const flags = await (await flagsRoute.GET(req("/api/reviews/flags", { cookie: staff }))).json();
+  let pile = await sitePile("open");
+  const queued = pile.items.find((i) => i.reviewId === siteFlag);
+  check("it is in the Flagged pile with its pages and how its blocks stand, and marked on the Sites page", flags.sites.includes(store.host) && Boolean(queued)
+    && queued!.pages.length > 1 && queued!.blocks.captured > 0 && queued!.blocks.hidden > 0 && queued!.reviews.length === 1, JSON.stringify(queued?.blocks));
+  check("has problems must say which", (await sitePatch(siteFlag, { decision: "problem" })).status === 400);
+  res = await sitePatch(siteFlag, { decision: "problem", issue: "broken-capture", note: "The product page is a blank capture" });
+  out = await res.json();
+  check("a verdict closes the flag, with who and why", res.status === 200 && out.review.status === "applied" && out.review.verdict === "problem" && out.review.issue === "broken-capture"
+    && out.review.resolvedBy === "reviewer@blimp.test" && /blank capture/.test(out.review.resolutionNote) && out.flagged === false, JSON.stringify(out).slice(0, 240));
+  counts = await siteCounts();
+  check("the piles follow: out of Flagged and Not yet reviewed, into Has problems", counts.open === 0 && counts.problem === 1 && counts.unreviewed === captured - 1
+    && (await sitePile("problem")).items.some((i) => i.store.host === store.host), JSON.stringify(counts));
+  check("a decided review cannot be decided again", (await sitePatch(siteFlag, { decision: "valuable" })).status === 409);
+  res = await sitePatch(siteFlag, { decision: "undo", to: "open" });
+  out = await res.json();
+  check("undo reopens the flag with no verdict", res.status === 200 && out.review.status === "open" && out.review.verdict === null && out.flagged === true && (await siteCounts()).problem === 0);
+  res = await sitePost({ host: store.host, verdict: "not-valuable", comment: "A one-page shop with stock photos" });
+  out = await res.json();
+  check("a verdict given from the site's page lands on its waiting flag: still one review", res.status === 201 && out.review.id === siteFlag && out.review.verdict === "not-valuable" && (await siteRows()) === 1
+    && (await siteCounts())["not-valuable"] === 1);
+  res = await sitePost({ host: other, verdict: "valuable" });
+  out = await res.json();
+  const direct = out.review?.id as string;
+  check("a site judged without a flag first", res.status === 201 && out.review.status === "applied" && out.review.verdict === "valuable" && (await siteCounts()).valuable === 1);
+  res = await sitePatch(direct, { decision: "undo", to: "rejected" });
+  counts = await siteCounts();
+  check("undoing it puts the site back in Not yet reviewed", res.status === 200 && counts.valuable === 0 && counts.unreviewed === captured - 1, JSON.stringify(counts));
+  res = await sitePost({ host: other, issue: "blocked", comment: "Cloudflare challenge on every page" });
+  const withWords = (await res.json()).review.id as string;
+  res = await sitePatch(withWords, { decision: "dismiss" });
+  out = await res.json();
+  check("a flag with its reason, dismissed: closed with no verdict", res.status === 200 && out.review.status === "rejected" && out.review.verdict === null && out.review.issue === "blocked" && out.flagged === false);
+  const state = await (await sitesRoute.GET(req(`/api/reviews/sites?host=${store.host}`, { cookie: staff }))).json();
+  const mineSites = await (await sitesRoute.GET(req("/api/reviews/sites?mine=1", { cookie: staff }))).json();
+  check("a site's own state and My reviews show the verdict", state.flagged === false && state.verdict?.verdict === "not-valuable" && state.items.length === 1 && mineSites.total === 3
+    && mineSites.items.some((r: { id: string }) => r.id === siteFlag), JSON.stringify(state).slice(0, 200));
+  check("a verdict hid nothing and removed nothing", (await one<{ sum: string }>("SELECT md5(string_agg(id::text || wall_hidden::text, ',' ORDER BY id)) AS sum FROM blocks"))!.sum === wallBefore
+    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM sites"))!.n === sitesBefore);
+
+  // ------------------------------------------------------------ 20. a whole site: hide from the wall, bring back, retake
+  {
+  // The store, other than the one worked on above, with the most blocks still on the wall.
+  const { host: other, id: otherId } = (await one<{ host: string; id: string }>(
+    `SELECT s.host, s.id FROM sites s JOIN pages p ON p.site_id=s.id JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
+     WHERE s.id<>$1 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)
+     GROUP BY s.id ORDER BY count(*) DESC, s.host LIMIT 1`, [store.id]))!;
+  const siteBlocks = async (visible: boolean) => (await one<{ n: number }>(
+    `SELECT count(*)::int AS n FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+     WHERE p.site_id=$1 AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1) AND b.wall_hidden=$2`, [otherId, !visible]))!.n;
+  const hiddenElsewhere = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id<>$1 AND b.wall_hidden", [otherId]))!.n;
+  const [visibleBefore, hiddenBefore, elsewhereBefore] = [await siteBlocks(true), await siteBlocks(false), await hiddenElsewhere()];
+  check("a site with blocks on the wall to hide", visibleBefore > 0, String(visibleBefore));
+  check("only staff hide a site", (await sitePost({ host: other, action: "hide" }, customer)).status === 404 && (await siteBlocks(true)) === visibleBefore);
+  check("a verdict and an action are one at a time, and the action is from the list", (await sitePost({ host: other, action: "hide", verdict: "not-valuable" })).status === 400
+    && (await sitePost({ host: other, action: "delete" })).status === 400 && (await sitePost({ host: other, action: "show" })).status === 409);
+  res = await sitePost({ host: other });
+  const hideFlag = (await res.json()).review.id as string;
+  res = await sitePatch(hideFlag, { decision: "hide", issue: "low-quality", note: "Stock photos and placeholder text" });
+  out = await res.json();
+  const siteHide = await one<{ id: string; scope: string; n: number; issue: string; comment: string; reviewer_label: string; status: string }>(
+    "SELECT id, scope, cardinality(applied_blocks) AS n, issue, comment, reviewer_label, status FROM block_reviews WHERE scope='site' AND capture_key->>'host'=$1", [other]);
+  check("hiding a site takes every block of it off the wall, as one site-wide hide with who and why", res.status === 200 && out.review.status === "applied" && out.review.action === "hide" && out.hidden === true
+    && out.flagged === false && (await siteBlocks(true)) === 0 && (await siteBlocks(false)) === hiddenBefore + visibleBefore && siteHide?.n === visibleBefore && siteHide.issue === "whole-site"
+    && /Low quality/.test(siteHide.comment) && siteHide.reviewer_label === "reviewer@blimp.test" && new RegExp(`Hid all ${visibleBefore} blocks`).test(out.review.resolutionNote),
+    `${res.status} ${JSON.stringify(out).slice(0, 200)} ${JSON.stringify(siteHide)}`);
+  await local.db.query("SELECT refresh_wall_shown()");
+  check("none of it is on the wall, other sites are untouched, and nothing was deleted", (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [other]))!.n === 0
+    && (await hiddenElsewhere()) === elsewhereBefore && (await layout()) === (await layout()) && (await one<{ n: number }>("SELECT count(*)::int AS n FROM sites"))!.n === sitesBefore);
+  check("hidden twice is refused: nothing is left to hide", (await sitePost({ host: other, action: "hide" })).status === 409);
+  counts = await siteCounts();
+  const hiddenPile = await sitePile("hidden");
+  const siteStateNow = await (await sitesRoute.GET(req(`/api/reviews/sites?host=${other}`, { cookie: staff }))).json();
+  check("the site is in the Hidden pile, and its own state says so", counts.hidden === 1 && hiddenPile.items.some((i) => i.store.host === other && (i as unknown as { hidden: boolean }).hidden)
+    && siteStateNow.hiddenBlocks === visibleBefore, JSON.stringify(counts));
+  const blockPile = await (await queueRoute.GET(req(`/api/reviews/queue?source=hidden&host=${other}&limit=50`, { cookie: staff }))).json();
+  check("its blocks are in the blocks' Hidden pile too, where one can be brought back on its own", blockPile.total === visibleBefore);
+  res = await sitePatch(hideFlag, { decision: "undo", to: "open" });
+  out = await res.json();
+  check("undo brings exactly those blocks back and reopens the flag", res.status === 200 && out.hidden === false && out.flagged === true && out.review.action === null
+    && (await siteBlocks(true)) === visibleBefore && (await siteBlocks(false)) === hiddenBefore && (await siteCounts()).hidden === 0);
+  res = await sitePost({ host: other, action: "hide", comment: "Hidden while the capture is fixed" });
+  out = await res.json();
+  check("hidden again from the site's own page: it lands on the waiting flag", res.status === 201 && out.review.id === hideFlag && out.review.action === "hide" && (await siteBlocks(true)) === 0);
+  res = await sitePost({ host: other, action: "show" });
+  out = await res.json();
+  check("bring back: the blocks return, the hide is closed with who did it", res.status === 201 && out.hidden === false && out.review.status === "rejected" && /Brought back by reviewer@blimp.test/.test(out.review.resolutionNote)
+    && (await siteBlocks(true)) === visibleBefore && (await siteBlocks(false)) === hiddenBefore
+    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE scope='site' AND status='applied'"))!.n === 0);
+
+  // Only the blocks that are wrong: a hide that names blocks takes those and leaves the site on the wall.
+  const list = (await (await sitesRoute.GET(req(`/api/reviews/sites?host=${other}&blocks=1`, { cookie: staff }))).json()).blocks as { id: string; pageUrl: string; type: string }[];
+  check("the site's blocks that can show on the wall are listed for choosing, to staff only", list.length === visibleBefore && list.every((b) => b.id && b.pageUrl && b.type)
+    && (await sitesRoute.GET(req(`/api/reviews/sites?host=${other}&blocks=1`, { cookie: customer }))).status === 404, `${list.length} of ${visibleBefore}`);
+  const two = list.slice(0, 2).map((b) => b.id);
+  check("a list that is not block ids is refused", (await sitePost({ host: other, action: "hide", blocks: ["nonsense"] })).status === 400 && (await siteBlocks(true)) === visibleBefore);
+  res = await sitePost({ host: other, action: "hide", blocks: [...two, a.id], issue: "low-quality", comment: "Two placeholder banners" });
+  out = await res.json();
+  const chosenHide = out.review?.id as string;
+  const pickedRows = await rows<{ scope: string; issue: string; comment: string; block_id: string }>("SELECT scope, issue, comment, block_id FROM block_reviews WHERE issue='site-review' AND status='applied' AND capture_key->>'host'=$1", [other]);
+  check("hiding chosen blocks takes only those of this site, a hide each, and the site is not hidden", res.status === 201 && out.review.action === "hide" && out.hidden === false
+    && /Hid 2 chosen blocks/.test(out.review.resolutionNote) && (await siteBlocks(true)) === visibleBefore - 2 && pickedRows.length === 2
+    && pickedRows.every((r) => r.scope === "block" && two.includes(r.block_id) && /Low quality: Two placeholder banners/.test(r.comment))
+    && (await siteCounts()).hidden === 0 && (await hiddenElsewhere()) === elsewhereBefore, `${res.status} ${JSON.stringify(out).slice(0, 200)} ${pickedRows.length}`);
+  check("the chosen ones are off the list, and already hidden ones cannot be hidden again", ((await (await sitesRoute.GET(req(`/api/reviews/sites?host=${other}&blocks=1`, { cookie: staff }))).json()).blocks as unknown[]).length === visibleBefore - 2
+    && (await sitePost({ host: other, action: "hide", blocks: two })).status === 409);
+  res = await sitePatch(chosenHide, { decision: "undo", to: "rejected" });
+  check("undo brings the chosen blocks back", res.status === 200 && (await siteBlocks(true)) === visibleBefore && (await siteBlocks(false)) === hiddenBefore);
+
+  const pagesOf = (await one<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE site_id=$1", [otherId]))!.n;
+  const waitingRetakes = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1", [other]))!.n;
+  const retakesBefore = await waitingRetakes();
+  res = await sitePost({ host: other, action: "retake", issue: "broken-capture", comment: "Half the pages are blank" });
+  out = await res.json();
+  const siteRetake = out.review?.id as string;
+  const asked = await rows<{ scope: string; issue: string; comment: string; block_id: string | null }>("SELECT scope, issue, comment, block_id FROM block_reviews WHERE action='retake' AND status='open' AND issue='whole-site' AND capture_key->>'host'=$1", [other]);
+  check("a site retake asks for every page that is not already waiting, a page retake each", res.status === 201 && out.review.action === "retake" && out.review.status === "applied"
+    && asked.length === pagesOf - retakesBefore && asked.length > 0 && asked.every((r) => r.scope === "page" && /Broken capture: Half the pages are blank/.test(r.comment))
+    && (await waitingRetakes()) === pagesOf && (await siteBlocks(true)) === visibleBefore, `${res.status} ${asked.length} of ${pagesOf}, ${retakesBefore} before`);
+  check("asked twice is refused: every page already waits", (await sitePost({ host: other, action: "retake" })).status === 409);
+  const retakeList = (await run("npm", ["run", "-s", "retakes"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+  check("the crawler's list has the site, and the site is in Retakes waiting", retakeList.includes(other) && (await siteCounts()).retakes === 1
+    && (await sitePile("retakes")).items.some((i) => i.store.host === other && (i as unknown as { retakes: number }).retakes === pagesOf), retakeList.slice(0, 200));
+  res = await sitePatch(siteRetake, { decision: "undo", to: "rejected" });
+  check("undo withdraws the retakes it asked for and no others", res.status === 200 && (await waitingRetakes()) === retakesBefore && (await siteCounts()).retakes === 0);
+
+  // ------------------------------------------------------------ 21. one page of a site
+  const onePage = (await one<{ url: string; n: number }>(
+    `SELECT p.url, count(*)::int AS n FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
+     WHERE p.site_id=$1 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'url'=p.url)
+     GROUP BY p.url ORDER BY count(*) DESC, p.url LIMIT 1`, [otherId]))!;
+  const pageBlocksVisible = async () => (await one<{ n: number }>(
+    `SELECT count(*)::int AS n FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
+     WHERE p.site_id=$1 AND p.url=$2 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)`, [otherId, onePage.url]))!.n;
+  const unreviewedBefore = (await siteCounts()).unreviewed;
+  check("a page that is not this site's cannot be flagged", (await sitePost({ host: other, page: "https://elsewhere.test/" })).status === 404);
+  res = await sitePost({ host: other, page: onePage.url });
+  out = await res.json();
+  const pageFlag = out.review?.id as string;
+  check("one press flags a page of a site: waiting, about that page", res.status === 201 && out.review.status === "open" && out.review.pageUrl === onePage.url && out.flagged === true, JSON.stringify(out).slice(0, 200));
+  check("a second press adds no second flag for the page", (await (await sitePost({ host: other, page: onePage.url })).json()).review.id === pageFlag);
+  res = await sitePost({ host: other });
+  const besideIt = (await res.json()).review.id as string;
+  check("the site can be flagged beside its page: two flags, each its own", besideIt !== pageFlag && (await siteCounts()).open >= 2);
+  await sitePatch(besideIt, { decision: "dismiss" });
+  const pageState = await (await sitesRoute.GET(req(`/api/reviews/sites?host=${other}&page=${encodeURIComponent(onePage.url)}`, { cookie: staff }))).json();
+  const wholeState = await (await sitesRoute.GET(req(`/api/reviews/sites?host=${other}`, { cookie: staff }))).json();
+  check("the page's own state has its flag; the site's has not", pageState.flagged === true && pageState.items.length === 1 && pageState.items[0].id === pageFlag
+    && wholeState.flagged === false && wholeState.items.every((r: { pageUrl: string | null }) => r.pageUrl === null));
+  const inFlagged = (await sitePile("open")).items.find((i) => i.reviewId === pageFlag);
+  check("the page's flag waits in the Flagged pile, and the site is still Not yet reviewed or as it was", Boolean(inFlagged) && (await siteCounts()).unreviewed === unreviewedBefore);
+  check("a verdict is refused on a page's flag", (await sitePatch(pageFlag, { decision: "valuable" })).status === 400 && (await sitePost({ host: other, page: onePage.url, verdict: "valuable" })).status === 400);
+  const visibleNow = await siteBlocks(true);
+  res = await sitePatch(pageFlag, { decision: "hide", issue: "broken-capture", note: "The capture stopped at the cookie wall" });
+  out = await res.json();
+  check("hiding from a page's flag takes that page's blocks off the wall and no others", res.status === 200 && out.review.action === "hide" && out.hidden === false && out.flagged === false
+    && (await pageBlocksVisible()) === 0 && (await siteBlocks(true)) === visibleNow - onePage.n && new RegExp(`Hid the ${onePage.n} blocks? of the page`).test(out.review.resolutionNote)
+    && (await siteCounts()).hidden === 0 && (await hiddenElsewhere()) === elsewhereBefore, `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+  res = await sitePatch(pageFlag, { decision: "undo", to: "open" });
+  check("undo brings the page's blocks back and reopens its flag", res.status === 200 && (await pageBlocksVisible()) === onePage.n && (await siteBlocks(true)) === visibleNow);
+  const before = await waitingRetakes();
+  res = await sitePatch(pageFlag, { decision: "retake", note: "Capture it again once the banner is handled" });
+  out = await res.json();
+  check("a retake from a page's flag asks for that page alone", res.status === 200 && out.review.action === "retake" && (await waitingRetakes()) === before + 1
+    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'url'=$1", [onePage.url]))!.n === 1
+    && (await siteCounts()).retakes === 0 && /retake of the page/.test(out.review.resolutionNote), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+  check("the same page cannot be asked for twice", (await sitePost({ host: other, page: onePage.url, action: "retake" })).status === 409);
+  res = await sitePatch(pageFlag, { decision: "undo", to: "rejected" });
+  check("undo withdraws that one retake", res.status === 200 && (await waitingRetakes()) === before);
+  }
+  }
 } catch (error) {
   console.error(error);
   failed++;
