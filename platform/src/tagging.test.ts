@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { BLOCK_TYPES, ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, STYLE_TAGS, validateTags, type BlockTags } from "./taxonomy.js";
 import {
-  batchCost, blockIdOf, blockTypeAgreement, buildRequest, customIdOf, estimateRequest, inputHash, parseResult,
+  batchCost, blockIdOf, blockTypeAgreement, buildRequest, customIdOf, estimateRequest, inputHash, mergeCorrections, parseResult,
   planWithinCap, priceOf, resolveModel, sentSize, type BlockInput,
 } from "./tagging.js";
 
@@ -186,4 +186,20 @@ test("agreement counts every gold block, a missing answer is a miss", () => {
   assert.equal(r.matched, 2);
   assert.equal(r.rate, 0.5);
   assert.deepEqual(r.confusions, [{ gold: "buy-box", predicted: "subscription-picker", count: 1 }, { gold: "faq", predicted: "(no answer)", count: 1 }]);
+});
+
+test("the corrections file is appended to: a fix stays a test after its block is gone, and one taken back is dropped", () => {
+  const c = (blockId: string, key: string, type = "hero") => ({ blockId, key, gold: { block_type: type } });
+  const kept = [c("a", "s|/|desktop|1"), c("b", "s|/|desktop|2"), c("gone", "s|/x|desktop|0"), c("undone", "s|/|desktop|9")];
+  // Now typed by hand in the database: a (still), b's place on a newer capture (n), and a new one (z). "undone" is there but no longer manual.
+  const fresh = [c("a", "s|/|desktop|1"), c("n", "s|/|desktop|2", "faq"), c("z", "s|/|mobile|4")];
+  const merged = mergeCorrections(kept, fresh, new Set(["undone", "b"]));
+  assert.deepEqual(merged.map((m) => m.blockId).sort(), ["a", "gone", "n", "z"]);
+  assert.equal(merged.find((m) => m.key === "s|/|desktop|2")!.gold.block_type, "faq", "one place on a page is one test: the newest correction");
+  assert.ok(merged.some((m) => m.blockId === "gone"), "its capture was deleted: still what a person said it was");
+  assert.ok(!merged.some((m) => m.blockId === "undone"), "taken back: no longer a test");
+  // Run against a database that has none of the blocks (a local one): nothing is lost.
+  assert.deepEqual(mergeCorrections(kept, [], new Set()).map((m) => m.blockId).sort(), ["a", "b", "gone", "undone"]);
+  // A recapture carried the type to the new block while the old row keeps it: one test, the newer block.
+  assert.deepEqual(mergeCorrections([], [c("old", "s|/|desktop|1"), c("new", "s|/|desktop|1")], new Set()).map((m) => m.blockId), ["new"]);
 });

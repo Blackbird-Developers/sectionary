@@ -4,10 +4,10 @@ import { database, pgArray } from "@/server/db";
 import { refreshWallSoon } from "@/server/wall";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
-  AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, issueLabel,
+  AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, issueLabel, RULES_REVIEWER,
   type CaptureKey, type ReviewCheck, type ReviewRecord, type ReviewRegion, type ReviewStatus,
 } from "@/lib/review-rules";
-import type { QueueItem, QueueSource, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
+import type { QueueAges, QueueItem, QueueSource, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
 
 // Block reviews (migration 22): the one place a block is hidden from the wall or brought back by
 // the app. The routes under /api/reviews call these after the staff check (server/staff.ts); the
@@ -68,6 +68,8 @@ const SECTION = (sql: Sql) => sql`regexp_replace(coalesce(b.block_type, b.type_h
 type Facts = {
   id: string; viewport: string; index: number; top: number; height: number; hidden: boolean; type: string; section: string;
   url: string; siteId: string; host: string; pageHeight: number | null;
+  /** The page's type (home, product…): what step of the store's flow the block is on. */
+  pageType: string;
   /** The tagger's or a reviewer's type (null when untagged), its style tags, and whose they are. */
   blockType: string | null; tags: string[]; tagSource: string;
 };
@@ -75,7 +77,7 @@ type Facts = {
 /** What the rules need to know about a block, read inside the transaction that will change it. */
 async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null> {
   const [r] = await tx`SELECT b.id, b.viewport, b.block_index, b.top, b.height, b.wall_hidden, coalesce(b.block_type, b.type_hint) AS type, ${SECTION(sql)} AS section,
-      p.url, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
+      p.url, p.type AS page_type, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
       (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS cut_height,
       (CASE WHEN b.viewport='mobile' THEN c.mobile ELSE c.desktop END)->>'fullHeight' AS full_height
     FROM ${blockJoins(sql)} WHERE b.id=${blockId}`;
@@ -83,7 +85,7 @@ async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null>
   const full = Number(r.full_height);
   const pageHeight = Math.max(Number.isFinite(full) ? full : 0, Number(r.cut_height) || 0);
   return { id: r.id, viewport: r.viewport, index: r.block_index, top: r.top, height: r.height, hidden: r.wall_hidden, type: r.type, section: r.section,
-    url: r.url, siteId: r.site_id, host: r.host, pageHeight: pageHeight > 0 ? pageHeight : null,
+    url: r.url, siteId: r.site_id, host: r.host, pageHeight: pageHeight > 0 ? pageHeight : null, pageType: r.page_type as string,
     blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source as string };
 }
 
@@ -102,7 +104,7 @@ async function applyHide(sql: Sql, tx: Tx, f: Facts, issue: string | null, comme
   }
   const [{ keeps }] = await tx`SELECT EXISTS (SELECT 1 FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
       WHERE p.site_id=${f.siteId} AND ${LATEST(sql)} AND NOT b.wall_hidden AND b.id <> ALL(${pgArray(targets)}::uuid[])) AS keeps`;
-  const checks = hideChecks({ host: f.host, issue, blockHeight: f.height, pageHeight: f.pageHeight, storeKeepsOthers: keeps === true });
+  const checks = hideChecks({ host: f.host, issue, blockHeight: f.height, pageHeight: f.pageHeight, storeKeepsOthers: keeps === true, pageType: f.pageType });
   const unconfirmed = checks.filter((c) => c.confirm && !confirmed.includes(c.code));
   if (unconfirmed.length) throw new ReviewError(unconfirmed.map((c) => c.message).join(" "), 409, "CONFIRM_REQUIRED", checks);
   const hidden = await tx`UPDATE blocks SET wall_hidden=true, wall_hidden_reason=${hiddenReason(issue, comment)}, wall_hidden_at=now(), updated_at=now()
@@ -207,7 +209,8 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       const done = await applyHide(sql, tx, f, clean.issue, clean.comment, clean.scope, confirmed);
       const review = await insert({ scope: clean.scope, status: "applied", note: done.note, checks: done.checks, ids: done.ids });
       const cause = done.checks.find((c) => c.opensRetake);
-      const retake = cause ? await openRetake(tx, by, { blockId: f.id, key, issue: clean.issue, comment: `Opened automatically: ${cause.message}`, parentId: review.id }) : null;
+      // The parts marked on the hide go to the retake too: they say what the crawler got wrong.
+      const retake = cause ? await openRetake(tx, by, { blockId: f.id, key, issue: clean.issue, comment: `Opened automatically: ${cause.message}`, parentId: review.id, regions: clean.regions }) : null;
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
     if (clean.action === "keep") {
@@ -230,7 +233,7 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
  *
  * "detail" is not a decision: it says what is wrong on a flag that came with nothing (one press on
  * the wall) and leaves it waiting. `regions` on any of them are the parts of the block the reviewer
- * marked; they are kept on the review, and on the page retake a "retake" opens.
+ * marked; they are kept on the review, and on the page retake a "retake" or a hide opens.
  */
 export async function decideReview(by: Reviewer, id: string, input: Record<string, unknown>): Promise<ReviewOutcome> {
   if (!UUID.test(id)) throw new ReviewError("Review not found", 404, "NOT_FOUND");
@@ -310,6 +313,10 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const issue = isIssue(input.issue) ? input.issue : ((row.issue as string | null) ?? null);
       // A flag made with one press says nothing: whoever hides it says what is wrong.
       if (!issue) throw new ReviewError("Say what is wrong: pick an issue.", 400, "BAD_REQUEST");
+      // A capture rule's flag is a suspicion nobody has looked at: a person hides it, not a rule and an agent between them.
+      if (agent && row.reviewer_label === RULES_REVIEWER) {
+        throw new ReviewError("This flag was made by a capture rule, and a person decides those: an agent cannot hide it. Keep it, send its page for a retake, or mark it needs_person and say what you see.", 403, "AGENT_NOT_ALLOWED");
+      }
       if (agent && !(issue && AGENT_MAY_HIDE.includes(issue))) {
         throw new ReviewError(`An agent may hide only ${AGENT_MAY_HIDE.map((i) => issueLabel(i).toLowerCase()).join(" and ")} blocks without a person. ` +
           `This one is "${issue ? issueLabel(issue) : "no issue"}": mark it needs_person and say what you found.`, 403, "AGENT_NOT_ALLOWED");
@@ -320,7 +327,7 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const review = await close("applied", note ? `${done.note} ${note}` : done.note,
         sql`, action='hide', issue=${issue}, scope=${scope}, checks=${json(done.checks)}, applied_blocks=${pgArray(done.ids)}::uuid[] ${withRegions}`);
       const cause = done.checks.find((c) => c.opensRetake);
-      const retake = cause ? await openRetake(tx, by, { blockId: f.id, key: keyOf(f), issue, comment: `Opened automatically: ${cause.message}`, parentId: id }) : null;
+      const retake = cause ? await openRetake(tx, by, { blockId: f.id, key: keyOf(f), issue, comment: `Opened automatically: ${cause.message}`, parentId: id, regions: review.regions }) : null;
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
     if (decision === "retag") {
@@ -428,6 +435,33 @@ export async function reviewCounts(): Promise<Record<QueueSource, number>> {
     (SELECT count(*)::int FROM wall_shown w WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=w.id)) AS unreviewed,
     (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${UNSURE(sql)}) AS unsure`;
   return { open: c.open, retakes: c.retakes, hidden: c.hidden, unreviewed: c.unreviewed, "ai-unsure": c.unsure };
+}
+
+/** How long a review may wait before it counts as overdue, in days. */
+export const OVERDUE_DAYS = 7;
+/** How far back "came in" and "decided" are counted, in days. */
+const FLOW_DAYS = 14;
+
+/**
+ * How old the waiting piles are, and whether they grow: for each, the oldest review still waiting
+ * and how many have waited over a week; and over the last fortnight, how many flags came in and
+ * how many were decided. Read from block_reviews alone (its status index), with no table of its own:
+ * a review keeps when it was made and when it was closed.
+ *
+ * "Came in" is a review that had to wait: one decided the moment it was made (a hide from the
+ * queue, the 26 Nov AI review) is neither in nor out.
+ */
+export async function reviewAges(): Promise<QueueAges> {
+  const sql = database();
+  const waited = sql`(r.resolved_at IS NULL OR r.resolved_at > r.created_at)`;
+  const pile = (cond: postgres.Fragment) => sql`(SELECT jsonb_build_object('oldest', min(r.created_at), 'overdue', count(*) FILTER (WHERE r.created_at < now() - make_interval(days => ${OVERDUE_DAYS})))
+    FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${cond})`;
+  const [a] = await sql`SELECT ${pile(WAITING(sql))} AS open, ${pile(RETAKES(sql))} AS retakes, ${pile(UNSURE(sql))} AS unsure,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.action<>'retake' AND r.created_at > now() - make_interval(days => ${FLOW_DAYS}) AND ${waited}) AS came_in,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.action<>'retake' AND r.status IN ('applied', 'rejected')
+      AND r.resolved_at > now() - make_interval(days => ${FLOW_DAYS}) AND r.resolved_at > r.created_at) AS decided`;
+  const age = (v: { oldest: string | null; overdue: number }) => ({ oldest: iso(v.oldest ? new Date(v.oldest) : null), overdue: Number(v.overdue) || 0 });
+  return { open: age(a.open), retakes: age(a.retakes), "ai-unsure": age(a.unsure), overdueDays: OVERDUE_DAYS, flow: { days: FLOW_DAYS, cameIn: a.came_in, decided: a.decided } };
 }
 
 /**

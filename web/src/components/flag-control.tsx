@@ -511,7 +511,9 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
 /** What an action did, in a sentence. */
 function summary(review: ReviewRecord, retake: ReviewRecord | null): string {
   const base = review.status === "open" ? (review.action === "retake" ? "Page retake requested." : "Flagged. It is in the queue.") : (review.resolutionNote ?? "Done.");
-  return retake ? `${base} A page retake was opened.` : base;
+  // A hide on a flow page says so: the block is off the wall and still in the store's flow.
+  const flow = review.checks.find((c) => c.code === "flow-step")?.message;
+  return [base, retake ? "A page retake was opened." : null, flow].filter(Boolean).join(" ");
 }
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
@@ -533,7 +535,7 @@ export function ReviewLine({ review: r }: { review: ReviewRecord }) {
       {r.comment && <span className="block text-muted-foreground">“{r.comment}”</span>}
       {r.regions.length > 0 && (
         <span className="block text-muted-foreground">
-          {r.regions.length === 1 ? "1 part marked" : `${r.regions.length} parts marked`}:{" "}
+          {r.regions.length === 1 ? "1 part marked" : `${r.regions.length} parts marked`}{r.regions.some((p) => p.earlier) ? " (on an earlier capture)" : ""}:{" "}
           {r.regions.map((p) => [p.element ? elementLabel(p.element) : "Part", p.issue && `(${elementIssueLabel(p.issue).toLowerCase()})`, p.note && `“${p.note}”`].filter(Boolean).join(" ")).join(", ")}
         </span>
       )}

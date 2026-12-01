@@ -14,6 +14,7 @@ import { profileSites } from "./profile.js";
 import { rebuildBenchmarks } from "./benchmarks.js";
 import { refreshWall } from "./wall.js";
 import { carriedLine, carryReviews, NOTHING_CARRIED } from "./recapture.js";
+import { addOutcome, flagCapture, NOTHING_DONE, outcomeLine, withdrawRuleFlags } from "./rule-flags.js";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -198,7 +199,14 @@ function detectBlockChanges(oldBlocks: ManifestBlock[], newBlocks: ManifestBlock
   return { added, removed, changed };
 }
 
-const input = resolve(process.argv[2] ?? "fixtures/manifests");
+// npm run import -- <manifests> [--no-rules] [--rule-hides]
+// The capture rules (rule-flags.ts) look at every new capture and flag what they suspect; a flag hides nothing.
+//   --no-rules     leaves them out
+//   --rule-hides   lets the two rules measured to be safe (blank, sliver) hide what they find from the wall instead of
+//                  flagging it, and open a retake for a blank block's page. Also on with RULE_HIDES=on in platform/.env.
+const input = resolve(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "fixtures/manifests");
+const withRules = !process.argv.includes("--no-rules");
+const ruleHides = process.argv.includes("--rule-hides") || process.env.RULE_HIDES === "on";
 const manifestPaths = await manifestsAt(input);
 if (!manifestPaths.length) throw new Error(`No manifest.json files found under ${input}`);
 const root = (await import("node:fs/promises").then((fs) => fs.stat(input))).isDirectory() ? input : dirname(input);
@@ -214,7 +222,11 @@ const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_
 // Hand-set types exist from migration 0023 on.
 const [{ manual: hasManualTags }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
   WHERE table_schema = 'public' AND table_name = 'blocks' AND column_name = 'tag_source') AS manual`;
+// Marked parts exist from migration 0025 on.
+const [{ regions: hasRegions }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name = 'block_reviews' AND column_name = 'regions') AS regions`;
 const carried = { ...NOTHING_CARRIED };
+const ruleFlags = NOTHING_DONE();
 
 try {
   for (const manifestPath of manifestPaths) try {
@@ -267,9 +279,14 @@ try {
 
       // A page retake a reviewer asked for (migration 0022) is answered by a capture made after it
       // was asked: it closes here, saying so, and the reviewer sees that under "My reviews".
+      // One that carries marked parts says so: whoever asked knows to look at them in the new capture.
       if (hasReviews) {
+        const again = `Captured again on ${manifest.page.capturedAt.slice(0, 10)}.`;
         const closed = await tx.execute(sql`UPDATE block_reviews SET status = 'applied', resolved_by = 'import', resolved_at = now(),
-            resolution_note = ${`Captured again on ${manifest.page.capturedAt.slice(0, 10)}.`}, updated_at = now()
+            resolution_note = ${hasRegions
+              ? sql`${again}::text || CASE jsonb_array_length(regions) WHEN 0 THEN '' WHEN 1 THEN ' One part was marked: check it in the new capture.'
+                  ELSE ' ' || jsonb_array_length(regions) || ' parts were marked: check them in the new capture.' END`
+              : sql`${again}`}, updated_at = now()
           WHERE action = 'retake' AND status = 'open' AND capture_key->>'host' = ${manifest.site.host.toLowerCase()} AND capture_key->>'url' = ${manifest.page.url}
             AND created_at < ${manifest.page.capturedAt}::timestamptz`);
         retakesClosed += closed.count;
@@ -286,11 +303,25 @@ try {
       // What reviewers decided about the capture before follows its blocks to this one, or a person
       // is asked (recapture.ts). Only for a new capture that is now the page's newest: an older one
       // imported late is not what the wall shows.
-      if (hasReviews && prevCapture.length > 0 && !replay) {
+      if (hasReviews && !replay) {
         const [{ newer }] = await tx.execute(sql`SELECT EXISTS (SELECT 1 FROM captures WHERE page_id = ${page.id} AND captured_at > ${manifest.page.capturedAt}::timestamptz) AS newer`) as unknown as { newer: boolean }[];
-        if (!newer) {
-          const c = await carryReviews(tx, { from: prevCapture[0].id, to: capture.id, capturedOn: manifest.page.capturedAt.slice(0, 10), manualTags: hasManualTags });
+        const capturedOn = manifest.page.capturedAt.slice(0, 10);
+        if (!newer && prevCapture.length > 0) {
+          // A rule's flag is about the capture it was made on: the ones still waiting go, and the rules look at this one below.
+          if (withRules) await withdrawRuleFlags(tx, prevCapture[0].id, capturedOn);
+          const c = await carryReviews(tx, { from: prevCapture[0].id, to: capture.id, capturedOn, manualTags: hasManualTags, regions: hasRegions });
           for (const k of Object.keys(c) as (keyof typeof c)[]) carried[k] += c[k];
+        }
+        // The capture rules (rule-flags.ts): a blank block, a whole page cut as one, an empty strip. Each suspect becomes
+        // a flag in the review queue; nothing is hidden unless this run was asked to let blank and sliver hide
+        // (--rule-hides). After the carry, so a block someone already decided is left alone.
+        if (!newer && withRules) {
+          const files = new Map(manifest.blocks.map((b) => [`${b.viewport}:${b.index}`, b.file]));
+          const f = await flagCapture(tx, capture.id, async (viewport, index) => {
+            const file = files.get(`${viewport}:${index}`);
+            return file ? readFile(resolve(dirname(manifestPath), file)).catch(() => null) : null;
+          }, { hide: ruleHides });
+          addOutcome(ruleFlags, f);
         }
       }
 
@@ -377,7 +408,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${carriedLine(carried) ? `, ${carriedLine(carried)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${carriedLine(carried) ? `, ${carriedLine(carried)}` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.

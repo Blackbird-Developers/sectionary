@@ -6,7 +6,7 @@ import { byIds, getBlock } from "@/server/mcp/data";
 import { decodeCursor, encodeCursor, MAX_ITEMS } from "@/server/mcp/shape";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import { decideReview, ReviewError, type Reviewer } from "@/server/reviews";
-import { AGENT_MAY_HIDE, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
+import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
 
 // The review tools (block-review brief, section 5): an agent reads the reviews people and other
 // agents left, acts on the plain ones and writes back what it did, so the reviewer sees the answer
@@ -19,8 +19,8 @@ import { AGENT_MAY_HIDE, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox
 //
 // Every write goes through decideReview (server/reviews.ts), the same function the app's queue
 // uses, so the hide checks and the page-retake rule cannot differ. It knows the caller is an agent
-// and holds it to less than a person: no undo, no "anyway", no whole-section hide, and a hide only
-// for the issues in AGENT_MAY_HIDE.
+// and holds it to less than a person: no undo, no "anyway", no whole-section hide, a hide only
+// for the issues in AGENT_MAY_HIDE, and no hide at all of a flag a capture rule made.
 
 type Sql = ReturnType<typeof database>;
 type Result = { content: { type: "text"; text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -47,9 +47,12 @@ const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : d == null ? n
  * `box` is in fractions (0 to 1) of the block's width and height from its top left corner; `pixels`
  * is the same box in the block's own CSS pixels (null when the block row is gone), to crop its
  * screenshot with: the image is `size.width` wide before any 2x scaling.
+ * `earlier` is true when the part was marked on a capture before the one the review is on now and
+ * the block came back different: the box says where the part was and may not line up, so read the
+ * words and do not crop by it.
  */
 const regionItem = z.object({
-  element: z.string().nullable(), issue: z.string().nullable(), note: z.string().nullable(),
+  element: z.string().nullable(), issue: z.string().nullable(), note: z.string().nullable(), earlier: z.boolean(),
   box: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }),
   pixels: z.object({ left: z.number(), top: z.number(), width: z.number(), height: z.number() }).nullable(),
 });
@@ -82,9 +85,9 @@ function toItem(r: Record<string, unknown>): ReviewItem {
     parent_id: (r.parent_id as string | null) ?? null,
     block_id: (r.block_id as string | null) ?? null, store: key.host, page_url: key.url, viewport: key.viewport, block_type: key.type, position: key.index,
     hidden: typeof r.wall_hidden === "boolean" ? r.wall_hidden : null,
-    agent_may_hide: Boolean(issue && AGENT_MAY_HIDE.includes(issue)),
+    agent_may_hide: agentMayHide({ issue, reviewer: r.reviewer_label as string }),
     regions: (Array.isArray(r.regions) ? (r.regions as ReviewRegion[]) : []).map((p) => ({
-      element: p.element ?? null, issue: p.issue ?? null, note: p.note ?? null, box: { x: p.x, y: p.y, w: p.w, h: p.h },
+      element: p.element ?? null, issue: p.issue ?? null, note: p.note ?? null, earlier: p.earlier === true, box: { x: p.x, y: p.y, w: p.w, h: p.h },
       pixels: typeof r.block_width === "number" && typeof r.block_height === "number" ? regionBox(p, { width: r.block_width, height: r.block_height }) : null,
     })),
   };
@@ -100,7 +103,7 @@ const line = (r: ReviewItem) =>
   (r.regions.length ? ` · ${r.regions.length} part${r.regions.length === 1 ? "" : "s"} marked` : "");
 /** The marked parts of a review, one per line, for the text answer. */
 const partLines = (r: ReviewItem) =>
-  r.regions.map((p, n) => `  part ${n + 1}: ${p.element ?? "unnamed"}${p.issue ? ` (${p.issue})` : ""} · ${p.pixels ? `${p.pixels.width}×${p.pixels.height} at (${p.pixels.left}, ${p.pixels.top})` : `x ${p.box.x}, y ${p.box.y}, w ${p.box.w}, h ${p.box.h} of the block`}${p.note ? ` · "${p.note}"` : ""}`);
+  r.regions.map((p, n) => `  part ${n + 1}: ${p.element ?? "unnamed"}${p.issue ? ` (${p.issue})` : ""} · ${p.pixels ? `${p.pixels.width}×${p.pixels.height} at (${p.pixels.left}, ${p.pixels.top})` : `x ${p.box.x}, y ${p.box.y}, w ${p.box.w}, h ${p.box.h} of the block`}${p.note ? ` · "${p.note}"` : ""}${p.earlier ? " · marked on an earlier capture, the block has changed since" : ""}`);
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 // Reversible (a person brings a block back in the queue, or `npm run hide-blocks -- --unhide`), so not destructive.
@@ -120,6 +123,8 @@ export function registerReviewTools(
       title: "List block reviews",
       description:
         "Staff only. Reviews of blocks left by people and agents: a flag waiting for a decision, a page retake waiting for the crawler, a hide in force, or one already closed. " +
+        "A flag from the reviewer '" + RULES_REVIEWER + "' is a rule's suspicion from what it measured (blank, whole-page or sliver), not a judgement. You cannot hide one, whatever its issue: " +
+        "if the rule is right, mark it needs_person and say what you see; if it is wrong, keep it. " +
         "By default the ones waiting (open, and needs_person: an agent was unsure). Oldest first. At most 20; page on with `cursor`. " +
         "Open one with blimp_get_review before deciding it.",
       inputSchema: z.object({
@@ -204,6 +209,7 @@ export function registerReviewTools(
       const waiting = review.status === "open" || review.status === "needs_person";
       const decisions = !waiting ? []
         : review.action === "retake" ? ["keep (no retake needed)", "needs_person"]
+        : review.reviewer.label === RULES_REVIEWER ? ["keep", "retake", "retag", "needs_person (a capture rule's flag is hidden only by a person)"]
         : [review.agent_may_hide ? "hide" : `hide (only after you set issue to one of: ${mayHide}; otherwise a person decides)`, "keep", "retake", "retag", "needs_person"];
       return ok({ review, block, page, earlier, decisions },
         [line(review).slice(2), ...partLines(review),
@@ -221,7 +227,7 @@ export function registerReviewTools(
       description:
         "Staff only. Decide a review that is waiting, and say what you did: the reviewer reads `note` under their reviews. " +
         "hide: take the block off the wall (it stays on its page). An agent may hide only when the issue is one of: " + mayHide + "; pass `issue` if the reviewer gave another and you are sure. " +
-        "Hiding a blank block also opens a page retake by itself. " +
+        "A flag made by '" + RULES_REVIEWER + "' is never yours to hide. Hiding a blank block also opens a page retake by itself. A hidden block stays on its page and in its store's flow: the answer says so when it is on a flow page. " +
         "keep: nothing is wrong; the flag closes. retake: the page was captured wrongly; queues it for the crawler. " +
         "retag: set the block's type (and style tags) from blimp_list_taxonomy; left out, the type the reviewer proposed. The type is then kept from the tagger. " +
         "needs_person: you are not sure, or the fix is not yours to make; say why. " +
@@ -252,7 +258,9 @@ export function registerReviewTools(
         const retake = out.retake ? toItem(rows.find((r) => r.id === out.retake!.id)!) : null;
         return ok({ review, retake_opened: retake, hidden: out.hidden },
           [`${review.status}: ${review.resolution_note ?? ""}`.trim(), retake ? `A page retake was opened for ${retake.page_url} (${retake.id}).` : "",
-            `The block is ${out.hidden ? "hidden from the wall" : "on the wall"}.`].filter(Boolean).join("\n"));
+            `The block is ${out.hidden ? "hidden from the wall" : "on the wall"}.`,
+            // On a home, collection, product or cart page: off the wall, and still a part of that step of the store's flow.
+            out.review.checks.find((c) => c.code === "flow-step")?.message ?? ""].filter(Boolean).join("\n"));
       } catch (error) {
         if (!(error instanceof ReviewError)) throw error;
         if (error.code === "CONFIRM_REQUIRED") return fail(`${error.message} That needs a person's confirmation: mark the review needs_person and say so.`);
