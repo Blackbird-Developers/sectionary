@@ -7,6 +7,30 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-01 · Ben (with Claude)
+
+**The review learner (`npm run learn`).** Staff review blocks by hand in the
+app (migration 22). The learner reads every decision a person made there and
+keeps what it teaches in `docs/lessons/` (`lessons.json`, and `LESSONS.md` for
+people), so the manual work is never lost. It never reviews a block itself and
+writes nothing to the database. The aim is fewer retakes, the expensive part:
+the harvester recaptures a whole store, not a page.
+
+- What it keeps: causes of bad blocks with a proposed harvester, tagger or app
+  change for a person to approve; store notes for retakes; how the team decides;
+  the types people correct; questions where the decisions disagree.
+- Each run reads only the decisions changed since the last one (an undo makes
+  one new again), 40 at a time with their screenshots, Claude Sonnet 5.5.
+  A merge never drops a lesson the model left out. Cap $3 a run.
+- `npm run retakes` prints the learner's note beside each store, and the CSV
+  gained a `learner_note` column.
+- `--dry-run`, `--stats` (numbers only, free), `--fresh`, and `--pr` (learn on a
+  branch from origin/main and open a pull request, for the weekly run).
+- First run: 21 decisions (Leke, 30 Nov to 1 Dec), $0.10. Its main finding:
+  marking a block blank opens a page retake that the team then cancels every
+  time, and thin blank collection-grid strips come from grids that had not
+  loaded. Several of the 21 look like tests of the app; LESSONS.md asks.
+
 ## 2026-11-26 · Ben (with Claude)
 
 **Block review and the hide mark (migration 0019).** Many blocks on the Blocks

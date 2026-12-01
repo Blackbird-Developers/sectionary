@@ -17,9 +17,16 @@ test("the crawl command recaptures exactly those stores", () => {
 test("the CSV has one line per page, and quotes what a comment may hold", () => {
   const csv = toCsv([retake("a.test", "/", { issue: "whole-page", comment: 'cut as one block, "again"\nsecond line' }), retake("b.test", "/cart", { issue: null })]);
   assert.equal(csv, [
-    "host,url,issue,comment,asked_by,asked_at",
-    'a.test,https://a.test/,whole-page,"cut as one block, ""again""\nsecond line",ana@blimp.test,2026-11-30T10:00:00.000Z',
-    "b.test,https://b.test/cart,,,ana@blimp.test,2026-11-30T10:00:00.000Z",
+    "host,url,issue,comment,asked_by,asked_at,learner_note",
+    'a.test,https://a.test/,whole-page,"cut as one block, ""again""\nsecond line",ana@blimp.test,2026-11-30T10:00:00.000Z,',
+    "b.test,https://b.test/cart,,,ana@blimp.test,2026-11-30T10:00:00.000Z,",
     "",
   ].join("\n"));
+});
+
+test("the CSV carries what the learner knows about a store", () => {
+  const csv = toCsv([retake("a.test", "/"), retake("b.test", "/")], (host) => (host === "a.test" ? "Wait for the hero video, then hide #promo-popup" : null));
+  const [, a, b] = csv.split("\n");
+  assert.equal(a, 'a.test,https://a.test/,blank,,ana@blimp.test,2026-11-30T10:00:00.000Z,"Wait for the hero video, then hide #promo-popup"');
+  assert.equal(b, "b.test,https://b.test/,blank,,ana@blimp.test,2026-11-30T10:00:00.000Z,");
 });
