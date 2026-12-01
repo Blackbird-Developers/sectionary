@@ -1,12 +1,16 @@
-// Runs once when a server starts. On AWS it fills the server's answer cache
+// Runs once when a server starts. On AWS it starts the review learner's daily
+// run (server/learner-daily.ts), and fills the server's answer cache
 // (server/response-cache.ts) before the first visitor needs it, so a fresh
 // task, after a deploy or a scale-out, does not make the first people to open
 // the wall wait out cold database queries. Nothing runs on Vercel (its CDN
 // caches instead), in development, or without a database.
 
-export function register() {
+export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.NODE_ENV !== "production" || process.env.VERCEL || !process.env.DATABASE_URL) return;
+  // One server a day runs the learner; the others find the day taken.
+  const { startDailyLearner } = await import("./server/learner-daily");
+  startDailyLearner();
   if (!process.env.NEXT_PUBLIC_BLOCKS_SRC?.startsWith("/api/")) return;
   // register() must finish before the server takes requests, so the warm-up
   // starts a moment later, against the server's own port.

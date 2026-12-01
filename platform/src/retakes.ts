@@ -6,7 +6,7 @@
 // waiting and hands the crawler its stores.
 //
 //   npm run retakes                        what is waiting, by store, and the crawl command for it
-//   npm run retakes -- --out retakes.csv   also write one line per page: host, url, issue, comment, asked_by, asked_at
+//   npm run retakes -- --out retakes.csv   also write one line per page: host, url, issue, comment, asked_by, asked_at, learner_note
 //   npm run retakes -- --hosts             only the stores, comma-separated, for
 //                                          npm run crawl -- --hosts "$(npm run -s retakes -- --hosts)" --recapture
 //
@@ -14,11 +14,15 @@
 // A retake closes by itself when the importer brings in a capture of that page made after it was
 // asked for (platform/src/import.ts); one whose page the new crawl did not pick stays open until a
 // reviewer answers it in the queue (K, "no retake needed").
+// What the review learner knows about a store (its current lessons, learner_runs) is printed beside
+// it, so whoever runs the retake sees what went wrong there before.
 // Environment: DATABASE_URL (platform/.env).
 
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import postgres from "postgres";
+import { noteFor } from "../../web/src/lib/learner.ts";
+import { latestLessons } from "../../web/src/server/learner-run.ts";
 
 export interface Retake { host: string; url: string; issue: string | null; comment: string | null; askedBy: string; askedAt: string }
 
@@ -33,9 +37,9 @@ export function byStore(retakes: Retake[]): { host: string; pages: Retake[] }[] 
 export const crawlCommand = (hosts: string[]) => `npm run crawl -- --hosts ${hosts.join(",")} --recapture`;
 
 const cell = (value: string | null) => (value == null ? "" : /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
-/** One line per page, with a header: host, url, issue, comment, asked_by, asked_at. */
-export function toCsv(retakes: Retake[]): string {
-  return ["host,url,issue,comment,asked_by,asked_at", ...retakes.map((r) => [r.host, r.url, r.issue, r.comment, r.askedBy, r.askedAt].map(cell).join(","))].join("\n") + "\n";
+/** One line per page, with a header: host, url, issue, comment, asked_by, asked_at, learner_note. */
+export function toCsv(retakes: Retake[], note: (host: string) => string | null = () => null): string {
+  return ["host,url,issue,comment,asked_by,asked_at,learner_note", ...retakes.map((r) => [r.host, r.url, r.issue, r.comment, r.askedBy, r.askedAt, note(r.host)].map(cell).join(","))].join("\n") + "\n";
 }
 
 async function main() {
@@ -60,13 +64,18 @@ async function main() {
     const stores = byStore(retakes);
     if (args.includes("--hosts")) { console.log(stores.map((s) => s.host).join(",")); return; }
     if (!retakes.length) { console.log("No page retakes are waiting."); return; }
+    // Before migration 24 is applied there is no table: the retakes still print, without notes.
+    const learned = await latestLessons(sql).catch(() => null);
+    const note = (host: string) => noteFor(learned, host);
     console.log(`${retakes.length} page(s) of ${stores.length} store(s) are waiting for a retake:`);
     for (const s of stores) {
       console.log(`\n${s.host}`);
+      const n = note(s.host);
+      if (n) console.log(`  learner: ${n}`);
       for (const p of s.pages) console.log(`  ${p.url}\n    ${p.issue ?? "retake"}${p.comment ? `: ${p.comment}` : ""} (${p.askedBy}, ${p.askedAt.slice(0, 10)})`);
     }
     const out = option("out");
-    if (out) { await writeFile(resolve(out), toCsv(retakes)); console.log(`\nWrote ${retakes.length} line(s) to ${resolve(out)}.`); }
+    if (out) { await writeFile(resolve(out), toCsv(retakes, note));console.log(`\nWrote ${retakes.length} line(s) to ${resolve(out)}.`); }
     console.log(`\nTo recapture them, from the repository root:\n  ${crawlCommand(stores.map((s) => s.host))}\nThen import the new captures (npm run import): each retake closes when its page's new capture arrives.`);
   } finally {
     await sql.end({ timeout: 5 });
