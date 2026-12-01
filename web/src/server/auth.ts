@@ -101,7 +101,7 @@ export const PROVIDER_COOKIE = "sx_signin_provider";
  * How long the email's code and link work: Supabase's Email OTP expiry
  * (docs/AUTH-AND-BILLING.md). What rememberSignIn keeps lasts as long.
  */
-const SIGN_IN_EMAIL_SECONDS = 3600;
+const SIGN_IN_EMAIL_SECONDS = 1200;
 
 /**
  * Remembered across the trip to the inbox, on this device only, for as long

@@ -38,7 +38,7 @@ export function TwoStepSignIn({ pending: started }: { pending: { email: string }
       <>
         {intro("This sign-in timed out or was already finished.")}
         <p className="text-[14px] text-muted-foreground">
-          <Link href="/account" className="text-link underline-offset-4 hover:underline">Start again with a new email link</Link>.
+          <Link href="/account" className="text-link underline-offset-4 hover:underline">Start again with a new sign-in code</Link>.
         </p>
       </>
     );
