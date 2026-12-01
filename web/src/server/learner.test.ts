@@ -1,10 +1,10 @@
-// npm test: the review learner's pure half (no database, no model).
+// npm test: the review learner's pure half, lib/learner.ts (no database, no model).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   LEARN_SCHEMA, chunk, describe, emptyLessons, isAnswer, isProblem, meaning, mergeAnswer, noteFor, ref, renderMarkdown, summarize, unread,
   type Answer, type Decision, type Lessons,
-} from "./learn-core.js";
+} from "../lib/learner.ts";
 
 let n = 0;
 const decision = (more: Partial<Decision> = {}): Decision => {
@@ -15,7 +15,7 @@ const decision = (more: Partial<Decision> = {}): Decision => {
     action: "hide", status: "applied", issue: "blank", comment: null, note: null, scope: "block",
     host: "a.test", url: "https://a.test/products/x", pageType: "product", viewport: "desktop", blockType: "hero",
     top: 0, height: 900, pageHeight: 6000, strategy: "shopify-sections", capturedAt: "2026-11-24T08:00:00.000Z",
-    previousType: null, proposedType: null, blockId: "b1", imageKey: "https://cdn.test/a.webp", imageWidth: 2880, imageHeight: 1800,
+    previousType: null, proposedType: null, blockId: "b1", imageKey: "https://cdn.test/a.webp", thumbKey: "https://cdn.test/a_thumb.webp",
     ...more,
   };
 };
@@ -41,7 +41,7 @@ test("what the model reads names the decision, the store, the place on the page 
   assert.match(text, /store a\.test, product page \/products\/x, desktop/);
   assert.match(text, /3000px tall \(50% of a 6000px page\)/);
   assert.match(text, /cut by: shopify-sections · captured 2026-11-24/);
-  assert.match(describe(decision({ imageKey: null })), /no screenshot/);
+  assert.match(describe(decision({ thumbKey: null })), /no screenshot/);
 });
 
 test("undone decisions are not problems, and a type set to itself is not a correction", () => {

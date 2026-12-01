@@ -1,4 +1,5 @@
-// The review learner (npm run learn), the pure half: no database, no network, no files.
+// The review learner, the pure half: no database, no network, no files. No imports either, so the
+// app, its tests and the platform scripts all read this one file.
 //
 // People review blocks in the app (block_reviews, migration 22). The learner reads what they did and
 // keeps it as lessons, so the manual work is never lost and the expensive part, recapturing a store
@@ -11,9 +12,10 @@
 //   - questions     where the team's decisions disagree, for a person to settle
 // The learner never reviews a block itself: it learns from the team's decisions only.
 //
-// lessons.json (docs/lessons/) is the state, LESSONS.md the same for people. Both are rebuilt from
-// the state on every run, so a run only ever adds to what was learned: a cause the model leaves out
-// of its answer is kept as it was.
+// It runs once a day in the app (server/learner-daily.ts), or when a person runs npm run learn
+// (server/learner-run.ts does the work for both). The lessons live in learner_runs (migration 24),
+// staff read them at /review/lessons. A run only ever adds to what was learned: a cause the model
+// leaves out of its answer is kept as it was.
 
 /** One person's decision, with what is known about the block and its capture. */
 export interface Decision {
@@ -46,10 +48,29 @@ export interface Decision {
   previousType: string | null;
   proposedType: string | null;
   blockId: string | null;
+  /** The block's screenshot, and its 600px thumbnail: the model is shown the thumbnail. */
   imageKey: string | null;
-  imageWidth: number | null;
-  imageHeight: number | null;
+  thumbKey: string | null;
 }
+
+/** USD per million tokens, standard rate (https://claude.com/pricing). LEARN_PRICE_INPUT / LEARN_PRICE_OUTPUT override. */
+const PRICES: [RegExp, { input: number; output: number }][] = [
+  [/^claude-sonnet-5-5/, { input: 2, output: 10 }],
+  [/^claude-haiku-5-5/, { input: 0.1, output: 0.5 }],
+];
+export type Price = { input: number; output: number };
+export function priceOf(model: string, env: Record<string, string | undefined> = {}): Price {
+  if (env.LEARN_PRICE_INPUT && env.LEARN_PRICE_OUTPUT) return { input: Number(env.LEARN_PRICE_INPUT), output: Number(env.LEARN_PRICE_OUTPUT) };
+  const hit = PRICES.find(([re]) => re.test(model));
+  if (!hit) throw new Error(`No price known for ${model}: set LEARN_PRICE_INPUT and LEARN_PRICE_OUTPUT (USD per million tokens) so the cost cap holds.`);
+  return hit[1];
+}
+/** What a request cost, from its usage. */
+export const costOf = (u: { input_tokens: number; output_tokens: number; cache_creation_input_tokens?: number | null; cache_read_input_tokens?: number | null }, p: Price) =>
+  ((u.input_tokens + (u.cache_creation_input_tokens ?? 0) * 1.25 + (u.cache_read_input_tokens ?? 0) * 0.1) * p.input + u.output_tokens * p.output) / 1e6;
+/** An upper-end guess before sending: about 3 characters a token for text, width x height / 750 for an image, and a typical answer. */
+export const estimateUsd = (textChars: number, images: { width: number; height: number }[], p: Price, outputTokens = 6_000) =>
+  ((Math.ceil(textChars / 3) + images.reduce((n, i) => n + Math.ceil((i.width * i.height) / 750), 0)) * p.input + outputTokens * p.output) / 1e6;
 
 /** The short id a lesson cites: the first 8 characters of the review's id. */
 export const ref = (id: string) => `r:${id.slice(0, 8)}`;
@@ -89,7 +110,7 @@ export function describe(d: Decision): string {
     d.note && d.note !== d.comment ? `  note: "${d.note}"` : null,
     `  store ${d.host}, ${d.pageType ?? "?"} page ${path(d.url)}, ${d.viewport}`,
     `  block type ${d.blockType ?? "?"}, ${place}`,
-    `  cut by: ${d.strategy ?? "?"}${d.capturedAt ? ` · captured ${d.capturedAt.slice(0, 10)}` : ""}${d.imageKey ? "" : " · no screenshot"}`,
+    `  cut by: ${d.strategy ?? "?"}${d.capturedAt ? ` · captured ${d.capturedAt.slice(0, 10)}` : ""}${d.thumbKey ? "" : " · no screenshot"}`,
   ].filter(Boolean).join("\n");
 }
 
@@ -383,7 +404,7 @@ const table = (head: string[], rows: (string | number)[][]) =>
 const counts = (c: Count[]) => (c.length ? c.map(([k, n]) => `${k} ${n}`).join(", ") : "none");
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : "never");
 
-/** LESSONS.md: the lessons for the team to read, rebuilt from lessons.json on every run. */
+/** The lessons as Markdown, to share outside the app (npm run learn -- --md FILE). */
 export function renderMarkdown(l: Lessons): string {
   const s = l.stats;
   const spent = l.runs.reduce((sum, r) => sum + r.usd, 0);
@@ -392,7 +413,7 @@ export function renderMarkdown(l: Lessons): string {
     "",
     `Updated ${day(l.updatedAt)} from ${s.decisions} review decisions by ${s.people.join(", ") || "nobody yet"} (${day(s.first)} to ${day(s.last)}). The model has read ${l.learnedFrom} of them so far; it has cost $${spent.toFixed(2)} in all.`,
     "",
-    "Written by `npm run learn` (platform/src/learn.ts) from the team's decisions in the review app. It never reviews a block itself. The changes it proposes below wait for a person to approve them; nothing here is applied by itself.",
+    "Written by the review learner (once a day in the app, or `npm run learn`) from the team's decisions in the review app. It never reviews a block itself. The changes it proposes below wait for a person to approve them; nothing here is applied by itself.",
     "",
   ];
   if (l.summary) out.push("## Latest", "", l.summary, "");

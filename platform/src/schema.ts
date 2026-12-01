@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, customType, date, index, integer, jsonb, pgTable, primaryKey, real, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, customType, date, index, integer, jsonb, numeric, pgTable, primaryKey, real, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 const vector = customType<{ data: number[] | null; driverData: string | null }>({
   dataType: () => "vector(1024)",
@@ -134,6 +134,15 @@ export const blockReviews = pgTable("block_reviews", {
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
   checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]), ...timestamps,
 }, (t) => [index("block_reviews_status_idx").on(t.status, t.createdAt), index("block_reviews_block_idx").on(t.blockId), index("block_reviews_reviewer_idx").on(t.reviewerId, t.createdAt)]);
+
+// The review learner's runs and lessons (migration 0024). One daily row per day; the newest 'done' row's lessons are the current ones.
+export const learnerRuns = pgTable("learner_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), day: date("day").notNull().default(sql`(now() AT TIME ZONE 'UTC')::date`),
+  trigger: text("trigger").notNull(), status: text("status").notNull().default("running"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), finishedAt: timestamp("finished_at", { withTimezone: true }),
+  decisionsRead: integer("decisions_read").notNull().default(0), model: text("model"), usd: numeric("usd", { precision: 10, scale: 4 }).notNull().default("0"),
+  message: text("message"), lessons: jsonb("lessons"),
+}, (t) => [uniqueIndex("learner_runs_daily_uidx").on(t.day).where(sql`trigger = 'daily'`), index("learner_runs_done_idx").on(t.finishedAt).where(sql`status = 'done'`)]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

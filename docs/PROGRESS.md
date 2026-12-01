@@ -9,27 +9,35 @@ This file starts on 2026-10-01 so every lane can append to it.
 
 ## 2026-12-01 · Ben (with Claude)
 
-**The review learner (`npm run learn`).** Staff review blocks by hand in the
+**The review learner (migration 0024).** Staff review blocks by hand in the
 app (migration 22). The learner reads every decision a person made there and
-keeps what it teaches in `docs/lessons/` (`lessons.json`, and `LESSONS.md` for
-people), so the manual work is never lost. It never reviews a block itself and
-writes nothing to the database. The aim is fewer retakes, the expensive part:
-the harvester recaptures a whole store, not a page.
+keeps what it teaches, so the manual work is never lost. It never reviews a
+block itself and never writes `block_reviews`. The aim is fewer retakes, the
+expensive part: the harvester recaptures a whole store, not a page.
 
 - What it keeps: causes of bad blocks with a proposed harvester, tagger or app
   change for a person to approve; store notes for retakes; how the team decides;
   the types people correct; questions where the decisions disagree.
-- Each run reads only the decisions changed since the last one (an undo makes
-  one new again), 40 at a time with their screenshots, Claude Sonnet 5.5.
-  A merge never drops a lesson the model left out. Cap $3 a run.
-- `npm run retakes` prints the learner's note beside each store, and the CSV
+- It runs once a day inside the app on AWS (`server/learner-daily.ts`, started by
+  `instrumentation.ts`), from 05:00 UTC. `learner_runs` hands the day to one
+  server, so it runs once however many servers there are. A day with nothing new
+  costs nothing: the model is only asked about new decisions. Off with
+  `LEARNER_DAILY=off`; it uses the app's `ANTHROPIC_API_KEY`.
+- Each run reads the decisions changed since the last one (an undo makes one new
+  again; one under a minute old waits), 40 at a time with their thumbnails,
+  Claude Sonnet 5.5, $3 cap a run. A merge never drops a lesson the model left
+  out. The lessons are saved in `learner_runs` after every group.
+- Staff read the lessons at `/review/lessons` (linked from `/review`).
+- `npm run learn` in `platform/` runs the same code now (`--dry-run`, `--fresh`,
+  `--status`, `--md FILE` to share the lessons as Markdown).
+- `npm run retakes` prints the learner's note beside each store, and its CSV
   gained a `learner_note` column.
-- `--dry-run`, `--stats` (numbers only, free), `--fresh`, and `--pr` (learn on a
-  branch from origin/main and open a pull request, for the weekly run).
-- First run: 21 decisions (Leke, 30 Nov to 1 Dec), $0.10. Its main finding:
-  marking a block blank opens a page retake that the team then cancels every
-  time, and thin blank collection-grid strips come from grids that had not
-  loaded. Several of the 21 look like tests of the app; LESSONS.md asks.
+- **Before merging:** run `npm run db:migrate` in `platform/` (migration 0024),
+  or the deploy rolls back.
+- A trial run on the first 21 decisions (Leke, 30 Nov to 1 Dec) cost $0.10. Its
+  main finding: marking a block blank opens a page retake that the team then
+  cancels every time, and thin blank collection-grid strips come from grids
+  that had not loaded. Several of the 21 look like tests of the app.
 
 ## 2026-11-26 · Ben (with Claude)
 

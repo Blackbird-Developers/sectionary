@@ -44,6 +44,7 @@ test("every migration applies on a fresh Postgres 17, in order", () => {
     "0014_design_metadata.sql", "0015_block_clips.sql", "0016_saved_library_and_sites.sql",
     "0017_wall_covering_indexes.sql", "0018_wall_shown.sql", "0019_blocks_wall_hidden.sql",
     "0020_onboarding.sql", "0021_onboarding_existing_accounts.sql", "0022_block_reviews.sql", "0023_manual_tags.sql",
+    "0024_learner_runs.sql",
   ]);
 });
 

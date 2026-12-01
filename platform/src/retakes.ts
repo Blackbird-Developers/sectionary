@@ -14,14 +14,15 @@
 // A retake closes by itself when the importer brings in a capture of that page made after it was
 // asked for (platform/src/import.ts); one whose page the new crawl did not pick stays open until a
 // reviewer answers it in the queue (K, "no retake needed").
-// What the review learner knows about a store (npm run learn, docs/lessons/lessons.json) is printed
-// beside it, so whoever runs the retake sees what went wrong there before.
+// What the review learner knows about a store (its current lessons, learner_runs) is printed beside
+// it, so whoever runs the retake sees what went wrong there before.
 // Environment: DATABASE_URL (platform/.env).
 
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import postgres from "postgres";
-import { noteFor, type Lessons } from "./learn-core.js";
+import { noteFor } from "../../web/src/lib/learner.ts";
+import { latestLessons } from "../../web/src/server/learner-run.ts";
 
 export interface Retake { host: string; url: string; issue: string | null; comment: string | null; askedBy: string; askedAt: string }
 
@@ -39,11 +40,6 @@ const cell = (value: string | null) => (value == null ? "" : /[",\n\r]/.test(val
 /** One line per page, with a header: host, url, issue, comment, asked_by, asked_at, learner_note. */
 export function toCsv(retakes: Retake[], note: (host: string) => string | null = () => null): string {
   return ["host,url,issue,comment,asked_by,asked_at,learner_note", ...retakes.map((r) => [r.host, r.url, r.issue, r.comment, r.askedBy, r.askedAt, note(r.host)].map(cell).join(","))].join("\n") + "\n";
-}
-
-/** The learner's lessons (npm run learn), when there are any. */
-async function lessons(): Promise<Lessons | null> {
-  try { return JSON.parse(await readFile(resolve(import.meta.dirname, "../../docs/lessons/lessons.json"), "utf8")) as Lessons; } catch { return null; }
 }
 
 async function main() {
@@ -68,7 +64,8 @@ async function main() {
     const stores = byStore(retakes);
     if (args.includes("--hosts")) { console.log(stores.map((s) => s.host).join(",")); return; }
     if (!retakes.length) { console.log("No page retakes are waiting."); return; }
-    const learned = await lessons();
+    // Before migration 24 is applied there is no table: the retakes still print, without notes.
+    const learned = await latestLessons(sql).catch(() => null);
     const note = (host: string) => noteFor(learned, host);
     console.log(`${retakes.length} page(s) of ${stores.length} store(s) are waiting for a retake:`);
     for (const s of stores) {

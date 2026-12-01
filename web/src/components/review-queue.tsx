@@ -90,6 +90,9 @@ export function ReviewQueue() {
             </button>
           ))}
         </div>
+        <Link href="/review/lessons" className="ml-auto rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          What the learner has learned
+        </Link>
       </div>
       {tab === "queue" ? <Queue /> : <MyReviews />}
     </div>
