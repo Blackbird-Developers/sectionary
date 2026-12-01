@@ -132,7 +132,9 @@ export const blockReviews = pgTable("block_reviews", {
   previousType: text("previous_type"), previousTags: text("previous_tags").array(), previousSource: text("previous_source"),
   status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
-  checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]), ...timestamps,
+  checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]),
+  // The parts of the block the reviewer marked (migration 0025): [{ x, y, w, h, element, issue, note }], boxes in fractions of the block's box.
+  regions: jsonb("regions").notNull().default([]), ...timestamps,
 }, (t) => [index("block_reviews_status_idx").on(t.status, t.createdAt), index("block_reviews_block_idx").on(t.blockId), index("block_reviews_reviewer_idx").on(t.reviewerId, t.createdAt)]);
 
 // The review learner's runs and lessons (migration 0024). One daily row per day; the newest 'done' row's lessons are the current ones.
@@ -143,6 +145,20 @@ export const learnerRuns = pgTable("learner_runs", {
   decisionsRead: integer("decisions_read").notNull().default(0), model: text("model"), usd: numeric("usd", { precision: 10, scale: 4 }).notNull().default("0"),
   message: text("message"), lessons: jsonb("lessons"),
 }, (t) => [uniqueIndex("learner_runs_daily_uidx").on(t.day).where(sql`trigger = 'daily'`), index("learner_runs_done_idx").on(t.finishedAt).where(sql`status = 'done'`)]);
+
+// One review of a whole site (migration 0025): a flag while verdict is null, then whether the site is of value or what is wrong with it.
+// A verdict is a record only; the two actions (hide from the wall, retake) are written as block_reviews rows.
+export const siteReviews = pgTable("site_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(), siteId: uuid("site_id").references(() => sites.id, { onDelete: "set null" }), host: text("host").notNull(),
+  // Null for the whole site; set, the review is about that one page of it.
+  pageUrl: text("page_url"),
+  reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
+  verdict: text("verdict"), issue: text("issue"), comment: text("comment"),
+  // 'hide' (every block off the wall) or 'retake' (every page to the crawler), and the block_reviews rows it wrote, for undo.
+  action: text("action"), madeReviews: uuid("made_reviews").array().notNull().default([]),
+  status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"), ...timestamps,
+}, (t) => [index("site_reviews_status_idx").on(t.status, t.createdAt), index("site_reviews_site_idx").on(t.siteId, t.createdAt), index("site_reviews_reviewer_idx").on(t.reviewerId, t.createdAt)]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

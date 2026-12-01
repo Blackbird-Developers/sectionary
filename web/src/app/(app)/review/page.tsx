@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { currentUser } from "@/server/auth";
 import { ReviewQueue } from "@/components/review-queue";
 
-export const metadata: Metadata = { title: "Review blocks", robots: { index: false } };
+export const metadata: Metadata = { title: "Review", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
 /**
@@ -11,8 +11,10 @@ export const dynamic = "force-dynamic";
  * not-found page and none of the queue; the data behind it (/api/reviews) checks again on its own
  * and answers 404.
  */
-export default async function ReviewPage() {
+export default async function ReviewPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const user = await currentUser();
   if (!user?.isStaff) notFound();
-  return <ReviewQueue />;
+  // /review?tab=sites opens on the sites: where the flag on a site's page links to.
+  const { tab } = await searchParams;
+  return <ReviewQueue initialTab={tab === "sites" ? "sites" : tab === "mine" ? "mine" : "queue"} />;
 }

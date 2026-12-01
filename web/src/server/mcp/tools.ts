@@ -7,12 +7,16 @@ import { appName, findBlocks, findStores, getBlock, getStore, isTypeHint, librar
 import { benchmarks, PAGE_STYLE_NOTE, pageProfile, storeDesign, storeFlow } from "@/server/design";
 import { CATEGORICAL_BENCHMARKS, MIN_BENCHMARK_N, NUMERIC_BENCHMARKS } from "@/contracts/design";
 import type { McpTier } from "@/server/plans";
+import { registerReviewTools, REVIEW_TOOLS, type StaffKey } from "@/server/mcp/review-tools";
 
 // The Blimp MCP server (SEC-31, brief section 9). v1: taxonomy, block and
 // store search, one block, one store. v2: store design, page profile, flow,
 // benchmarks and similar blocks. All read-only. One fresh server per request
 // (createMcpHandler in the route). A valid key counts as signed in, so the
 // accessibility signals are included (brief section 12 item 5).
+//
+// A staff member's key also gets the five review tools (review-tools.ts), one of
+// which writes: it decides a block review. No other key lists or can call them.
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
 const VIEWPORTS = ["desktop", "mobile"] as const;
@@ -65,8 +69,15 @@ function check(field: string, value: string | undefined, valid: readonly string[
 
 // ---------------------------------------------------------------- the server
 
-/** Which plan the key's account is on (plans.ts, mcpTier) and, during a trial, when it ends. */
-export type McpAccess = { tier: McpTier; trialEndsAt: string | null };
+/**
+ * Which plan the key's account is on (plans.ts, mcpTier) and, during a trial, when it ends.
+ * `staff` is set by the route for a key whose account has users.is_staff, and only then: it is what
+ * turns the review tools on.
+ */
+export type McpAccess = { tier: McpTier; trialEndsAt: string | null; staff?: StaffKey };
+
+/** The review tools are the team's own work, not a plan feature: a staff key has them on any plan, without the trial line. */
+const STAFF_TOOLS = new Set<string>(REVIEW_TOOLS);
 
 /** Tools a Free account may call. Every other tool answers with how to upgrade, and no data. */
 const FREE_TOOLS = new Set(["blimp_list_taxonomy"]);
@@ -85,7 +96,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
   const access: McpAccess = given ?? { tier: "free", trialEndsAt: null };
   const free = access.tier === "free";
   const server = new McpServer(
-    { name: "blimp", version: "2.1.0", title: "Blimp" },
+    { name: "blimp", version: "2.2.0", title: "Blimp" },
     {
       instructions:
         "Blimp is a library of e-commerce website sections (blocks) captured from real stores, desktop and phone. " +
@@ -93,7 +104,12 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         "Search with blimp_search_blocks, then open the few worth it with blimp_get_block. " +
         "For a store's design system use blimp_get_store_design; for one page, blimp_get_page_profile; for what is typical, blimp_get_benchmark. " +
         "Facts are measured from public pages; fields that were not collected are null, never guessed." +
-        (free ? ` This account is on the Free plan: only blimp_list_taxonomy answers; the other tools need Pro (${origin}/account).` : ""),
+        (free ? ` This account is on the Free plan: only blimp_list_taxonomy answers; the other tools need Pro (${origin}/account).` : "") +
+        (access.staff
+          ? " This key belongs to Blimp staff, so the review tools are on: blimp_list_reviews for what is waiting, blimp_get_review before deciding one, " +
+            "blimp_resolve_review to decide it and say what you did, blimp_review_summary to find faults that repeat, blimp_review_examples for how people decided before " +
+            "(read some first: they show what the team hides and keeps, and the parts of a block a person marked). When unsure, resolve as needs_person; never guess a hide."
+          : ""),
     },
   );
 
@@ -103,6 +119,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
   const register = server.registerTool.bind(server);
   server.registerTool = ((name: string, config: never, handler: (...args: unknown[]) => Promise<Result>) =>
     register(name, config, (async (...args: unknown[]) => {
+      if (STAFF_TOOLS.has(name)) return handler(...args);
       if (free && !FREE_TOOLS.has(name)) return fail(upgradeText(origin));
       const result = await handler(...args);
       if (access.tier === "trial" && access.trialEndsAt && !result.isError) {
@@ -478,6 +495,9 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         ...(found.items.length ? found.items.map(line) : ["No similar block in another store."])].join("\n"));
     },
   );
+
+  // Registered for staff keys and nobody else, so a customer's key neither lists nor reaches them.
+  if (access.staff) registerReviewTools(server, { origin, by: access.staff, blockItem, ok, fail });
 
   return server;
 }

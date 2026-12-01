@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { StoreIcon } from "@/components/store-icon";
 import { Stack } from "@/components/site-profile";
+import { SiteFlagControl, SiteFlagMarker } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { loadSitesDirectory } from "@/lib/load-blocks";
 import { type SiteCard } from "@/lib/site-profile";
@@ -323,6 +324,16 @@ function SiteCardView({ card }: { card: SiteCard }) {
   // a voice-control user reads off the card are the same words. The status is
   // drawn over the cover but read last: "My ZOO Box, Shopify, 84 blocks".
   return (
+    // The flag sits beside the link, not in it: a button inside a link is not one a keyboard or a screen reader can use.
+    <div className="group/site relative">
+    {/* Staff only: at rest, a marker when the site has a review waiting; on hover or focus, the flag itself. */}
+    <SiteFlagMarker host={store.host} className="absolute top-3 right-3 z-20 transition-opacity duration-150 group-focus-within/site:opacity-0 group-hover/site:opacity-0" />
+    <SiteFlagControl
+      host={store.host}
+      brand={store.brand}
+      variant="card"
+      className="absolute top-2.5 right-2.5 z-20 opacity-0 group-focus-within/site:opacity-100 group-hover/site:opacity-100 focus-visible:opacity-100"
+    />
     <Link
       href={`/sites/${encodeURIComponent(store.host)}`}
       className="group block rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -369,6 +380,7 @@ function SiteCardView({ card }: { card: SiteCard }) {
         </div>
       </div>
     </Link>
+    </div>
   );
 }
 

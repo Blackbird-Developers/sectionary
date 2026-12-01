@@ -17,6 +17,7 @@ import { flowOf } from "@/lib/flows";
 import { markReturn } from "@/lib/return-to";
 import { BackLink } from "@/components/back-link";
 import { SaveToBoard } from "@/components/save-to-board";
+import { SiteFlagControl } from "@/components/site-flag";
 import { PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import type { ProfilePage, SiteView } from "@/lib/site-profile";
@@ -150,8 +151,11 @@ export function SiteProfileView({ host }: { host: string }) {
               {store.host} <ExternalLink className="size-3" />
             </a>
           </div>
+          {/* Staff only (it draws nothing for anyone else): flag the site, and judge it in the popup. Beside the other actions when there are any. */}
+          {blockTotal === 0 && <SiteFlagControl host={store.host} brand={store.brand} variant="button" className="sm:ml-auto" />}
           {blockTotal > 0 && (
             <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+              <SiteFlagControl host={store.host} brand={store.brand} variant="button" />
               {/* The whole site into Saved or a folder (Boards' Sites tab). */}
               <SaveToBoard target={{ kind: "site", store }} variant="outline" className="h-8 rounded-lg px-2.5 text-[13px] touch:h-11" />
               {hasFlow && (
@@ -257,6 +261,8 @@ export function SiteProfileView({ host }: { host: string }) {
         onClose={() => closeMode("page")}
         siteHost={store.host}
         pageHost={open?.host}
+        // Staff only (it draws nothing for anyone else): flag this one page of the store it belongs to, for the review queue.
+        actions={open && <SiteFlagControl key={`${open.host} ${open.page.url}`} host={open.host} brand={open.host === store.host ? store.brand : open.host} variant="button" page={{ url: open.page.url, type: open.page.type }} className="mr-1" />}
         similar={similarPages.length > 0 ? <SimilarPages pages={similarPages} onOpen={openPage} /> : undefined}
       />
       <SectionViewer

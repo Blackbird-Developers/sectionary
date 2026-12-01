@@ -157,7 +157,10 @@ type PageViewerProps = {
   onViewport: (viewport: Viewport) => void;
   /** Open block `at` of the shown viewport, block by block. `scrollTop` is how far down the page was scrolled when it was clicked. */
   onBlock: (at: number, scrollTop?: number) => void;
-  onMode: (mode: PageMode) => void;
+  /** Switch between the full page and block by block. Left out, the page is shown without the switch (a review, which only looks at it). */
+  onMode?: (mode: PageMode) => void;
+  /** Controls of the place that opened the page, drawn in the bar before the source link: the flag for this page, in a site review. */
+  actions?: React.ReactNode;
   /** The block to bring into view on opening: the one the Blocks view was on. */
   focus: number;
   /** Coming back to the page as it was left: the scroll position to return to, instead of bringing `focus` into view. */
@@ -255,6 +258,7 @@ function Window({
   onClose,
   siteHost,
   pageHost,
+  actions,
   onSimilar,
 }: Omit<PageViewerProps, "page" | "similar"> & { page: ProfilePage; onSimilar?: () => void }) {
   const host = new URL(page.url).host;
@@ -274,7 +278,7 @@ function Window({
 
   const switches = (
     <>
-      <PageModeSwitch value="page" onChange={onMode} />
+      {onMode && <PageModeSwitch value="page" onChange={onMode} />}
       {both && <ViewportSwitch value={viewport} onChange={onViewport} size="sm" />}
     </>
   );
@@ -310,6 +314,7 @@ function Window({
         })()}
         <div className="ml-auto flex items-center gap-1">
           <div className="mr-2 hidden items-center gap-2 sm:flex">{switches}</div>
+          {actions}
           {access.can("source-link") ? (
             <a
               href={page.url}
@@ -365,7 +370,8 @@ function Window({
           </span>
           {list.length > 0 && (
             <span className="flex shrink-0 items-center gap-3">
-              <span className="hidden text-muted-foreground sm:inline">Click the page to open a block</span>
+              {/* Only where a block opens: a review shows the page to be looked at. */}
+              {onMode && <span className="hidden text-muted-foreground sm:inline">Click the page to open a block</span>}
               <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
                 {list.length} block{list.length === 1 ? "" : "s"}
               </span>

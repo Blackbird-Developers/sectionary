@@ -41,7 +41,8 @@ This page covers what is built.
 
 ## Tools
 
-All read-only (`readOnlyHint: true`), all with an output schema, structured
+All read-only (`readOnlyHint: true`) except one of the staff review tools
+(below), all with an output schema, structured
 content plus a short text rendering. v1 serves the library as captured; v2
 serves the design metadata (brief section 4), which is `null` with a note
 until a store is captured with `--styles`.
@@ -58,6 +59,38 @@ until a store is captured with `--styles`.
 | `blimp_get_store_flow` | v2. Home, collection, product and cart, each with its sections top to bottom (at most 20 per page) |
 | `blimp_get_benchmark` | v2. What is typical (L4) per industry, page type and viewport: quartiles or shares, always with `n`; refuses under 10 stores and says why |
 | `blimp_find_similar_blocks` | v2. Blocks like one from other stores, one per store: by embedding when there is one, else by section type |
+
+## Review tools (staff keys only)
+
+A key whose owner has `users.is_staff` also gets five review tools
+(`web/src/server/mcp/review-tools.ts`, block-review brief section 5). They are
+registered for that key and for no other: a customer's key does not list them
+and cannot call them. Staff is read from the database on every request, so
+taking it away takes the tools away at once.
+
+| Tool | What it does |
+|---|---|
+| `blimp_list_reviews` | Reviews of blocks by status (by default what is waiting), action, issue, store, kind of reviewer. At most 20, cursor paging |
+| `blimp_get_review` | One review with what is needed to decide it: the block and its screenshot URL, the blocks cut above and below it on its page, earlier reviews of the block, and what the agent may do |
+| `blimp_resolve_review` | **Writes.** Decides a waiting review (`hide`, `keep`, `retake`, `retag`, `needs_person`) and records what was done in `note`, which the reviewer reads under My reviews |
+| `blimp_review_summary` | Counts by issue, store, platform and theme, and the largest groups of one issue on one theme: one crawler fault, not that many block fixes |
+| `blimp_review_examples` | Reviews a person decided, newest first, each with its block and the parts of the block the person marked. Worked examples to judge new blocks by; filter by action, issue, block type, or the kind of part marked |
+
+What an agent may and may not do (owner question 3, agreed 1 Dec 2026):
+
+- It may hide **only `blank` and `sliver`** blocks without a person. Anything
+  else it marks `needs_person` with its reason; the server refuses the hide.
+- It cannot undo a review, say "anyway" to a check, or hide a whole section or
+  site. Those are a person's, in the app.
+- Every write goes through the same function the app's queue uses
+  (`decideReview` in `web/src/server/reviews.ts`), so the hide checks and the
+  page-retake rule cannot differ. Each is signed `agent "<key name>" (<owner>)`.
+- Every decision is reversible by a person in the review queue.
+
+`regions` on a review are the parts of the block a reviewer marked in the
+queue: `element` (what it is: button, badge, label…), `issue` (what is wrong
+with it, or null), `note`, the box in fractions of the block, and the same box
+in the block's own pixels for cropping its screenshot.
 
 ## Response rules
 
