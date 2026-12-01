@@ -1,11 +1,25 @@
-// Shared by the sign-in popup, the /account page, the Google route and the
-// questions after the first sign-in. Safe on the server and in the browser.
+// Shared by the sign-in popup, the /account page, the Google/GitHub route and
+// the questions after the first sign-in. Safe on the server and in the browser.
 
 /**
- * "Continue with Google" shows once Google is turned on in Supabase
- * (docs/AUTH-AND-BILLING.md). Build time, like every NEXT_PUBLIC_ variable.
+ * "Continue with Google" / "Continue with GitHub" each show once that provider
+ * is turned on in Supabase (docs/AUTH-AND-BILLING.md). Build time, like every
+ * NEXT_PUBLIC_ variable, so each is read by its full name.
  */
-export const googleSignIn = process.env.NEXT_PUBLIC_AUTH_GOOGLE === "on";
+export const PROVIDERS = {
+  google: { label: "Google", on: process.env.NEXT_PUBLIC_AUTH_GOOGLE === "on" },
+  github: { label: "GitHub", on: process.env.NEXT_PUBLIC_AUTH_GITHUB === "on" },
+} as const;
+
+export type Provider = keyof typeof PROVIDERS;
+
+/** The providers that are turned on, in the order their buttons show. */
+export const enabledProviders = (Object.keys(PROVIDERS) as Provider[]).filter((p) => PROVIDERS[p].on);
+
+/** `value` if it names a provider that is turned on, else null. */
+export function enabledProvider(value: string | undefined): Provider | null {
+  return value && Object.hasOwn(PROVIDERS, value) && PROVIDERS[value as Provider].on ? (value as Provider) : null;
+}
 
 /** The digits in a sign-in code. Matches Supabase's Email OTP length (docs/AUTH-AND-BILLING.md). */
 export const CODE_LENGTH = 6;
@@ -27,7 +41,7 @@ export function onOpenSignIn(listener: (request: SignInRequest) => void): () => 
   return () => window.removeEventListener(OPEN_EVENT, handle);
 }
 
-/** A page of the sign-in itself (/auth/callback, /auth/confirm, /auth/two-step, /auth/google). */
+/** A page of the sign-in itself (/auth/callback, /auth/confirm, /auth/two-step, /auth/google, /auth/github). */
 export const isAuthPage = (path: string) => /^\/auth(?:[/?#]|$)/.test(path);
 
 /**
