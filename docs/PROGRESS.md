@@ -7,6 +7,65 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-02 · Leke (with Claude)
+
+**Block review: incoming approval (brief section 8, migration 0026). Not merged:
+on `leke`, its own release.** Nothing the importer brings in is shown until a
+staff member approves it.
+
+- **Run migration 0026 before this code is deployed.** It marks every capture
+  that exists as approved and every page's live capture as its latest one, so
+  release day shows exactly what was shown before. The importer refuses to run
+  against a database without it.
+- **The rule lives in the database, once.** `captures.review_status` (pending,
+  approved, rejected, retake) and `pages.live_capture_id`, the newest approved
+  capture of each page, kept by a trigger (`refresh_live_capture`). Every reader
+  joins on that column: the wall's view, `/api/blocks`, `/api/sites` and its
+  page route, flows, the time machine, search, boards, the MCP data, the tagger,
+  embeddings, design profiles and benchmarks. `blockJoins` in
+  `web/src/server/blocks.ts` reaches approved captures only; staff review code
+  uses `anyBlockJoins`. A status changes only through `set_capture_status()`;
+  the app's role cannot write `captures` or `pages`.
+- **The importer** writes every new capture as pending, with its harvest run
+  (`--run <label>`), and no longer touches an existing store or page row: the
+  manifest's platform, theme, apps and titles wait on the capture
+  (`captures.incoming`) and are written when it goes live. An older capture of
+  the same page still waiting gives way to the newer one. The capture rules
+  still run at import (they are what fills "problems found"); the carry of
+  reviews across a recapture moved from import to approval
+  (`web/src/server/recapture.ts`, shared with the platform).
+- **`/review/incoming`** (staff only; `/api/reviews/incoming`): by harvest run,
+  three piles (problems found, AI unsure, looks clean), by store. A page opens
+  large with its block cuts drawn over the screenshot at both widths, and for a
+  recapture the live version beside it with what changed. A approve, R retake,
+  X reject (both ask why), arrows, Esc. A block cut opens the usual flag panel,
+  for "approve with changes". Clean pages are approved by store or by run.
+  Rejected and retaken pages are listed for a fortnight and can be put back.
+- **Taking a live page down** (reject or retake of an approved capture): with an
+  older approved capture that one shows again; without one the server warns the
+  page disappears, asks a second confirmation when it is a step of the store's
+  flow, and refuses a store's last page until confirmed. What was warned and
+  overridden is on the capture (`review_checks`).
+- **`npm run approve`** (platform): `--status` (how much waits, how old, and a
+  check that no page's live capture has drifted from the rule), and `--all`,
+  `--run`, `--host` with `--by <name>` (dry run without `--apply`). It rebuilds
+  the wall's set, design profiles and benchmarks. Used for a first import and
+  by every test that imports fixtures.
+- Tests: `review:acceptance` sections 23 and 24 (nothing visible after an import
+  on the wall, in search, on a store page, in a flow or through the MCP's data,
+  signed out and as a customer; every incoming route 404 for non-staff; a
+  recapture and a rejection change nothing; takedown checks), 256 checks;
+  platform `wall.test.ts` for the view, the trigger and the role's rights.
+- **Not done.** No AI pass runs on waiting captures: "AI unsure" fills only if
+  an agent writes reviews. Design profiles and benchmarks are not rebuilt by an
+  approval made in the app (the screen says how far behind they are;
+  `npm run approve`, or `profile-sites` and `benchmarks`, rebuild them). No MCP
+  tools for approving. Waiting screenshots still sit in the public image store
+  at unlisted addresses (owner question 8). An approval reaches the wall at its
+  next rebuild, up to ten minutes. Owner questions 6, 7 and 9 were taken at the
+  brief's default: a person approves everything, the pile's age is shown with
+  no alert, and everything is gated.
+
 ## 2026-12-01 · Leke (with Claude)
 
 **Block review: the small gaps, and the capture rules in flag-only mode (brief

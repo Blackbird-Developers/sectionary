@@ -1,5 +1,5 @@
 import type postgres from "postgres";
-import { LATEST as LATEST_CAPTURE, UUID } from "@/server/blocks";
+import { LIVE as LIVE_CAPTURE, UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
 import { latestPages, toStore } from "@/server/sites";
 import { refreshWallSoon } from "@/server/wall";
@@ -79,7 +79,7 @@ function pickedBlocks(value: unknown): string[] | null {
 async function hideSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: string | null, comment: string | null, only: string[] | null, page: string | null): Promise<{ made: string[]; note: string }> {
   const targets = await tx`SELECT b.id, b.viewport, b.block_index, b.top, b.height, coalesce(b.block_type, b.type_hint) AS type, p.url
     FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
-    WHERE p.site_id=${site.id} AND ${LATEST_CAPTURE(sql)} AND NOT b.wall_hidden ${only ? sql`AND b.id=ANY(${pgArray(only)}::uuid[])` : sql``} ${page ? sql`AND p.url=${page}` : sql``}
+    WHERE p.site_id=${site.id} AND ${LIVE_CAPTURE(sql)} AND NOT b.wall_hidden ${only ? sql`AND b.id=ANY(${pgArray(only)}::uuid[])` : sql``} ${page ? sql`AND p.url=${page}` : sql``}
     ORDER BY p.url, b.viewport, b.block_index`;
   if (!targets.length) {
     throw new ReviewError(only ? "None of the chosen blocks are on the wall: there is nothing to hide." : page ? "None of this page's blocks are on the wall: there is nothing to hide." : "None of its blocks are on the wall: there is nothing to hide.", 409, "NOTHING_TO_HIDE");
@@ -135,7 +135,7 @@ async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: str
   const pages = await tx`SELECT p.url, f.id, f.viewport, f.block_index, f.top, f.height, f.type
     FROM pages p LEFT JOIN LATERAL (
       SELECT b.id, b.viewport, b.block_index, b.top, b.height, coalesce(b.block_type, b.type_hint) AS type
-      FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.page_id=p.id AND ${LATEST_CAPTURE(sql)}
+      FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.page_id=p.id AND ${LIVE_CAPTURE(sql)}
       ORDER BY (b.viewport='desktop') DESC, b.block_index LIMIT 1) f ON true
     WHERE p.site_id=${site.id} ${page ? sql`AND p.url=${page}` : sql``}
       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=${site.host} AND r.capture_key->>'url'=p.url)
@@ -337,7 +337,7 @@ export async function siteState(value: string, page?: string | null): Promise<Si
 }
 
 /**
- * The site's blocks that can show on the wall (its latest captures, not hidden), page by page, for
+ * The site's blocks that can show on the wall (its live captures, not hidden), page by page, for
  * choosing which to hide. Read by site, page and capture, never a pass over blocks. Null when there
  * is no such site.
  */
@@ -349,7 +349,7 @@ export async function siteBlockList(value: string): Promise<SiteBlock[] | null> 
   if (!site) return null;
   const rows = await sql`SELECT b.id, b.viewport, b.width, b.height, b.background, b.thumbnail_key, b.image_key, coalesce(b.block_type, b.type_hint) AS type, p.url, p.type AS page_type
     FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
-    WHERE p.site_id=${site.id} AND ${LATEST_CAPTURE(sql)} AND NOT b.wall_hidden
+    WHERE p.site_id=${site.id} AND ${LIVE_CAPTURE(sql)} AND NOT b.wall_hidden
     ORDER BY p.type, p.url, b.viewport, b.block_index LIMIT 1000`;
   return rows.map((r) => ({
     id: r.id as string, type: r.type as string, viewport: r.viewport as string, pageUrl: r.url as string, pageType: r.page_type as string,
@@ -377,8 +377,8 @@ export const SITE_QUEUE_SOURCES: readonly SiteQueueSource[] = ["open", "unreview
 /** Each site's verdict in force: its latest review that gave one. */
 const LATEST = (sql: Sql) => sql`(SELECT DISTINCT ON (r.site_id) r.id, r.site_id, r.verdict, r.resolved_at FROM site_reviews r
   WHERE r.status='applied' AND r.verdict IS NOT NULL AND r.site_id IS NOT NULL AND r.page_url IS NULL ORDER BY r.site_id, r.resolved_at DESC NULLS LAST, r.created_at DESC) v`;
-/** A captured site nobody has reviewed: no verdict in force and no flag waiting. */
-const UNREVIEWED = (sql: Sql) => sql`EXISTS (SELECT 1 FROM pages p JOIN captures c ON c.page_id=p.id WHERE p.site_id=s.id)
+/** A site with a page users see (an approved capture) that nobody has reviewed: no verdict in force and no flag waiting. */
+const UNREVIEWED = (sql: Sql) => sql`EXISTS (SELECT 1 FROM pages p WHERE p.site_id=s.id AND p.live_capture_id IS NOT NULL)
   AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id AND r.page_url IS NULL AND r.status<>'rejected')`;
 
 /** How many sites each pile holds. */

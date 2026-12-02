@@ -26,7 +26,7 @@
 // The importer runs the rules on every new capture (import.ts; skipped with --no-rules). This
 // script is for the blocks that were captured before the rules existed, and for measuring them:
 //
-//   npm run rule-flags                       what the rules would find among the blocks of the latest captures
+//   npm run rule-flags                       what the rules would find among the blocks of the live captures and the ones waiting for approval
 //                                            that are not hidden and not reviewed. Dry run: nothing is written
 //   npm run rule-flags -- --apply            write the flags
 //   npm run rule-flags -- --apply --hide     hide what blank and sliver find, flag the rest
@@ -122,7 +122,6 @@ const REVIEWED = sql`EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id = b.
 const BLOCK = sql`blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id`;
 const KEY = sql`jsonb_build_object('host', s.host, 'url', p.url, 'viewport', b.viewport, 'index', b.block_index, 'top', b.top, 'height', b.height,
   'type', coalesce(b.block_type, b.type_hint))`;
-const LATEST = (page: SQL) => sql`(SELECT c2.id FROM captures c2 WHERE c2.page_id = ${page} ORDER BY c2.captured_at DESC LIMIT 1)`;
 
 /** Why a rule that may hide only flagged: said on the flag, so the reviewer knows the rule was sure of the block. */
 const LAST_OF_STORE = "Not hidden by the rule: it would leave the store with no blocks on the wall.";
@@ -141,10 +140,11 @@ export async function flagSuspects(tx: Tx, suspects: Suspect[], o: { hide?: bool
     if (o.hide) {
       const able = part.filter((s) => RULES_MAY_HIDE.includes(s.issue));
       // Only where the store keeps another block that can show on the wall once these are hidden (the app's empties-store check, which an agent cannot override).
+      // What can show: the store's live captures, and the capture these blocks are in (it may still be waiting for approval, and this is what it would bring).
       const kept = able.length ? await rows<{ id: string }>(tx, sql`
         SELECT b.id FROM unnest(${uuidArray(able.map((s) => s.id))}::uuid[]) AS a(id) JOIN ${BLOCK} ON b.id = a.id
         WHERE EXISTS (SELECT 1 FROM blocks o JOIN captures oc ON oc.id = o.capture_id JOIN pages op ON op.id = oc.page_id
-          WHERE op.site_id = p.site_id AND oc.id = ${LATEST(sql`op.id`)} AND NOT o.wall_hidden AND o.id <> ALL(${uuidArray(able.map((s) => s.id))}::uuid[]))`) : [];
+          WHERE op.site_id = p.site_id AND (oc.id = op.live_capture_id OR oc.id = c.id) AND NOT o.wall_hidden AND o.id <> ALL(${uuidArray(able.map((s) => s.id))}::uuid[]))`) : [];
       const ok = new Set(kept.map((r) => r.id));
       toHide = able.filter((s) => ok.has(s.id));
     }
@@ -195,31 +195,8 @@ export async function flagSuspects(tx: Tx, suspects: Suspect[], o: { hide?: bool
   return done;
 }
 
-/**
- * What the rules did to a capture is withdrawn when its page is captured again: it was about that
- * capture, and the rules look at the new one. Their flags still waiting are closed; their own hides
- * are taken back (a hide a person decided on a rule's flag is that person's, and is carried like any
- * other). Before carryReviews, so nothing of the rules' is moved to a block they never saw.
- * Returns how many reviews were withdrawn.
- */
-export async function withdrawRuleFlags(tx: Tx, captureId: string, capturedOn: string): Promise<number> {
-  const note = `Withdrawn: this page was captured again on ${capturedOn}, and the rules looked at the new capture.`;
-  const flags = (await rows(tx, sql`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}, updated_at = now()
-    FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'open'`)).count;
-  const hides = await rows<{ block_id: string }>(tx, sql`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note},
-      applied_blocks = '{}', updated_at = now()
-    FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'applied' AND r.resolved_by = ${RULES_REVIEWER}
-    RETURNING r.block_id`);
-  if (hides.length) {
-    // Unless another hide in force still covers the block (a person hid its whole section, or its site).
-    await tx.execute(sql`UPDATE blocks b SET wall_hidden = false, wall_hidden_reason = NULL, wall_hidden_at = NULL, updated_at = now()
-      WHERE b.id = ANY(${uuidArray(hides.map((h) => h.block_id))}::uuid[]) AND b.wall_hidden
-        AND NOT EXISTS (SELECT 1 FROM block_reviews x WHERE x.action = 'hide' AND x.status = 'applied' AND x.applied_blocks @> ARRAY[b.id])`);
-  }
-  return flags + hides.length;
-}
+// Withdrawing what the rules did to a capture, when a newer capture of its page goes live, is part of approving that
+// capture: withdrawRuleFlags in web/src/server/recapture.ts.
 
 /**
  * Run the rules on a capture the importer has just written. `shot` reads a block's screenshot from
@@ -474,10 +451,10 @@ async function main() {
     const tall = Math.min(...Object.values(SCREEN_HEIGHT)) * RULE_LIMITS.tallScreens;
     // With screenshots every block is read: a failed capture can be any size and have any text. Without them, only the blocks a shape rule could apply to.
     const candidates = await rows<BlockRow>(db, sql`SELECT ${COLUMNS} FROM ${BLOCK}
-      WHERE c.id = ${LATEST(sql`p.id`)} AND NOT b.wall_hidden AND NOT ${REVIEWED} ${host ? sql`AND s.host = ${host}` : sql``}
+      WHERE (c.id = p.live_capture_id OR c.review_status = 'pending') AND NOT b.wall_hidden AND NOT ${REVIEWED} ${host ? sql`AND s.host = ${host}` : sql``}
         ${withImages ? sql`` : sql`AND (b.height > ${tall} OR b.height < ${RULE_LIMITS.sliverHeight})`}
       ORDER BY s.host, p.url, b.viewport, b.block_index`);
-    console.log(`${n(candidates.length)} blocks of the latest captures to look at (not hidden, not reviewed${host ? `, ${host}` : ""})${withImages ? " · reading their screenshots…" : " · blank rule skipped (--no-images)"}`);
+    console.log(`${n(candidates.length)} blocks of the live and waiting captures to look at (not hidden, not reviewed${host ? `, ${host}` : ""})${withImages ? " · reading their screenshots…" : " · blank rule skipped (--no-images)"}`);
     const suspects = (await suspectsAmong(candidates.map((b) => ({ ...b, image: shotOf(b) })))).filter((s) => !only || only.includes(s.issue)).slice(0, limit);
     const byIssue = (issue: RuleIssue) => suspects.filter((s) => s.issue === issue);
     const where = new Map(candidates.map((b) => [b.id, b]));

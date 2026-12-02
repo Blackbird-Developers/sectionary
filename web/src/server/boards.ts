@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { STORE_SHOWN } from "@/server/sites";
 import type { Board, BoardItem, BoardPatch, SharedBoard } from "@/contracts/api";
 import { database, pgArray } from "@/server/db";
 import { blockColumns, blockJoins, toBlock, UUID } from "@/server/blocks";
@@ -176,7 +177,7 @@ export async function addItem(id: string, actor: Actor, input: { blockId?: unkno
   if (input.host !== undefined) {
     const host = hostOf(input.host);
     if (!HOST.test(host)) throw new BoardError("Unknown site", 400, "INVALID");
-    const [site] = await sql`SELECT 1 FROM sites WHERE host=${host}`;
+    const [site] = await sql`SELECT 1 FROM sites WHERE host=${host} AND ${STORE_SHOWN(sql)}`;
     if (!site) throw new BoardError("Unknown site", 404, "NOT_FOUND");
     await sql`INSERT INTO board_items (board_id, site_host, note, position, added_by)
       VALUES (${id}, ${host}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})
@@ -186,7 +187,8 @@ export async function addItem(id: string, actor: Actor, input: { blockId?: unkno
   }
   const blockId = typeof input.blockId === "string" ? input.blockId : "";
   if (!UUID.test(blockId)) throw new BoardError("Unknown block", 400, "INVALID");
-  const [exists] = await sql`SELECT 1 FROM blocks WHERE id=${blockId}`;
+  // Only a block users can see: one of a capture still waiting for approval (or rejected) is unknown here.
+  const [exists] = await sql`SELECT 1 FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE b.id=${blockId} AND c.review_status='approved'`;
   if (!exists) throw new BoardError("Unknown block", 404, "NOT_FOUND");
   await sql`INSERT INTO board_items (board_id, block_id, note, position, added_by)
     VALUES (${id}, ${blockId}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})

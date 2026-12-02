@@ -118,7 +118,11 @@ export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
             </button>
           ))}
         </div>
-        <Link href="/review/lessons" className="ml-auto mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        {/* New captures wait in Incoming until they are approved (migration 0026): its own screen, since the unit there is the page, not the block. */}
+        <Link href="/review/incoming" className="ml-auto mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          Incoming: new captures to approve
+        </Link>
+        <Link href="/review/lessons" className="mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           What the learner has learned
         </Link>
       </div>

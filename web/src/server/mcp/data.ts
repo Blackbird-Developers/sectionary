@@ -1,7 +1,7 @@
 import { database, pgArray } from "@/server/db";
-import { blockJoins, blockWhere, LATEST, UUID, withColours, type BlockFilters } from "@/server/blocks";
+import { blockJoins, blockWhere, LIVE, UUID, withColours, type BlockFilters } from "@/server/blocks";
 import { searchBlocks, type ExtraWhere } from "@/server/search";
-import { latestPages, toStore } from "@/server/sites";
+import { latestPages, STORE_SHOWN, toStore } from "@/server/sites";
 import { assetUrl } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { clip, MAX_TEXT } from "@/server/mcp/shape";
@@ -171,7 +171,7 @@ export async function findStores(s: StoreSearch): Promise<{ items: McpStore[]; t
     WHERE (${platform}::text IS NULL OR platform=${platform}) AND (${industry}::text IS NULL OR industry=${industry})
       AND (${country}::text IS NULL OR country=${country}) AND (${app}::text IS NULL OR ${app}=ANY(apps))
       AND (${q}::text IS NULL OR to_tsvector('simple',coalesce(host,'')||' '||coalesce(brand,'')||' '||coalesce(title,'')) @@ websearch_to_tsquery('simple',${q}))
-      AND EXISTS (SELECT 1 FROM pages p WHERE p.site_id=sites.id)
+      AND EXISTS (SELECT 1 FROM pages p WHERE p.site_id=sites.id AND p.live_capture_id IS NOT NULL)
     ORDER BY rank ASC NULLS LAST, host LIMIT ${s.limit} OFFSET ${s.offset}`;
   const total = Number(rows[0]?.total ?? 0);
   return { items: rows.map(toMcpStore), total, hasMore: s.offset + rows.length < total };
@@ -189,12 +189,12 @@ export type McpStoreDetail = McpStore & {
 
 export async function getStore(host: string, origin: string): Promise<McpStoreDetail | null> {
   const sql = database();
-  const [site] = await sql`SELECT * FROM sites WHERE host=${host.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")} LIMIT 1`;
+  const [site] = await sql`SELECT * FROM sites WHERE host=${host.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "")} AND ${STORE_SHOWN(sql)} LIMIT 1`;
   if (!site) return null;
   const [pages, captures] = await Promise.all([
     latestPages(sql, [site.id]),
     sql`SELECT c.captured_at, count(DISTINCT c.page_id)::int AS pages FROM captures c JOIN pages p ON p.id=c.page_id
-      WHERE p.site_id=${site.id} GROUP BY c.captured_at ORDER BY c.captured_at DESC LIMIT 20`,
+      WHERE p.site_id=${site.id} AND c.review_status='approved' GROUP BY c.captured_at ORDER BY c.captured_at DESC LIMIT 20`,
   ]);
   const shot = (u: string | null) => (u ? assetUrl(u) : null);
   return {
@@ -214,9 +214,9 @@ export async function libraryFacts(): Promise<{
 }> {
   const sql = database();
   const [pageTypes, platforms, [counts]] = await Promise.all([
-    sql`SELECT type AS value, count(*)::int AS n FROM pages GROUP BY type ORDER BY n DESC`,
-    sql`SELECT platform AS value, count(*)::int AS n FROM sites WHERE platform IS NOT NULL GROUP BY platform ORDER BY n DESC`,
-    sql`SELECT count(*)::int AS blocks, count(block_type)::int AS tagged FROM blocks`,
+    sql`SELECT type AS value, count(*)::int AS n FROM pages WHERE live_capture_id IS NOT NULL GROUP BY type ORDER BY n DESC`,
+    sql`SELECT platform AS value, count(*)::int AS n FROM sites WHERE platform IS NOT NULL AND ${STORE_SHOWN(sql)} GROUP BY platform ORDER BY n DESC`,
+    sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved'`,
   ]);
   return {
     pageTypes: pageTypes.map((r) => ({ value: String(r.value), pages: Number(r.n) })),
@@ -246,7 +246,7 @@ export async function libraryTaxonomy(): Promise<Taxonomy> {
 export type Similar = { source: McpBlock; basis: "embedding" | "section"; items: McpBlock[] };
 
 /**
- * Blocks like this one from other stores, one per store, at the latest capture
+ * Blocks like this one from other stores, one per store, at the live capture
  * and the same viewport. With an embedding, the nearest by meaning; without
  * one, the same kind of section (block type, else the theme's section name)
  * scored like the block viewer's "See similar" (lib/block-detail.ts): same
@@ -265,7 +265,7 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
     const rows = await sql`SELECT id FROM (
         SELECT DISTINCT ON (s.host) b.id, b.embedding <=> (SELECT embedding FROM blocks WHERE id=${id}) AS d
         FROM ${blockJoins(sql)}
-        WHERE ${LATEST(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host} AND b.embedding IS NOT NULL
+        WHERE ${LIVE(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host} AND b.embedding IS NOT NULL
         ORDER BY s.host, d) t
       ORDER BY d LIMIT ${limit}`;
     return { source, basis: "embedding", items: await byIds(sql, rows.map((r) => String(r.id)), origin, false) };
@@ -274,7 +274,7 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
   const section = String(me.block_type ?? me.type_hint).replace(/-part$/, "");
   const rows = await sql`SELECT b.id, s.host, s.platform, p.type AS page_type, b.background, b.width, b.height
     FROM ${blockJoins(sql)}
-    WHERE ${LATEST(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host}
+    WHERE ${LIVE(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host}
       AND regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '')=${section}
     ORDER BY b.id LIMIT 500`;
   const bucket = bucketFor(String(me.background));

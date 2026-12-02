@@ -1,0 +1,502 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { ArrowLeft, ArrowRight, Check, RotateCcw, Undo2, X } from "lucide-react";
+import type { Block } from "@/contracts/block";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { FlagControl } from "@/components/flag-control";
+import { cn } from "@/lib/utils";
+import { assetUrl } from "@/lib/data-source";
+import { issueLabel } from "@/lib/review-rules";
+import {
+  incomingApi, IncomingApiError, INCOMING_PILES, PILE_LABEL, STATUS_WORD,
+  type CaptureStatus, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView,
+} from "@/lib/incoming";
+
+/**
+ * /review/incoming · the staff screen where new captures wait (block-review brief section 8).
+ * Nothing the harvester brings in is shown to users until a page is approved here.
+ *
+ * Sorted before a person looks: by harvest run, then into three piles (problems found, AI unsure,
+ * looks clean), then by store. A page opens large: its full-page screenshot with every block cut
+ * drawn over it, at desktop and mobile width, and for a recapture the version users see now beside
+ * it. In that view the keyboard decides: A approve, R retake, X reject, arrows to move, Esc to close.
+ * Retake and reject ask why. A block cut can be picked to hide it from the wall or fix its type
+ * before approving ("approve with changes"): that is the same review a flag on the wall opens.
+ */
+
+type View = "pending" | Exclude<CaptureStatus, "pending">;
+const VIEW_LABEL: Record<View, string> = { pending: "Waiting", rejected: "Rejected", retake: "Sent for a retake", approved: "Approved" };
+const PILE_ABOUT: Record<IncomingPile, string> = {
+  problems: "Pages where something was found: a capture rule or a person flagged one of their blocks (blank, a whole page cut as one block, an empty strip), or the page has no blocks at all. Look at these first.",
+  unsure: "Pages with a block an AI review was not sure of.",
+  clean: "Pages nothing was found on. An AI pass does not run on new captures yet, so this means the capture rules found nothing: spot-check a few, then approve the rest by store or by run.",
+};
+const STORES = 12;
+const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+const daysSince = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
+const pathOf = (url: string) => { try { const u = new URL(url); return u.pathname + u.search || "/"; } catch { return url; } };
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
+
+export function IncomingQueue() {
+  const [summary, setSummary] = useState<IncomingSummary | null>(null);
+  const [view, setView] = useState<View>("pending");
+  const [run, setRun] = useState<string | null>(null);
+  const [pile, setPile] = useState<IncomingPile>("problems");
+  const [stores, setStores] = useState<IncomingStore[]>([]);
+  const [total, setTotal] = useState(0);
+  // Which view, pile and run the loaded stores answer; until it matches what is asked for, the list is loading.
+  const [loaded, setLoaded] = useState<{ key: string; error: string | null } | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  /** What was decided in this sitting, by capture: the card says so until the list is asked again. */
+  const [results, setResults] = useState<Record<string, IncomingOutcome>>({});
+  const [bulk, setBulk] = useState<{ busy: boolean; said: string | null }>({ busy: false, said: null });
+  const [attempt, setAttempt] = useState(0);
+
+  const refreshSummary = useCallback(() => incomingApi.summary().then(setSummary, () => {}), []);
+  useEffect(() => { void refreshSummary(); }, [refreshSummary]);
+
+  const params = useCallback((offset: number) => {
+    const q = new URLSearchParams({ limit: String(STORES), offset: String(offset) });
+    if (view === "pending") { q.set("pile", pile); if (run != null) q.set("run", run); } else q.set("status", view);
+    return q;
+  }, [view, pile, run]);
+
+  const queryKey = `${view}|${pile}|${run ?? ""}|${attempt}`;
+  useEffect(() => {
+    let alive = true;
+    incomingApi.list(params(0)).then(
+      (r) => { if (alive) { setStores(r.items); setTotal(r.total); setResults({}); setLoaded({ key: queryKey, error: null }); } },
+      (e: Error) => { if (alive) setLoaded({ key: queryKey, error: e.message }); },
+    );
+    return () => { alive = false; };
+  }, [params, queryKey]);
+  const loading = loaded?.key !== queryKey;
+  const error = loading ? null : loaded.error;
+
+  const more = () => incomingApi.list(params(stores.length)).then((r) => setStores((have) => [...have, ...r.items.filter((i) => !have.some((h) => h.host === i.host))]),
+    (e: Error) => setLoaded({ key: queryKey, error: e.message }));
+
+  const pages = useMemo(() => stores.flatMap((s) => s.pages), [stores]);
+  const at = openId ? pages.findIndex((p) => p.id === openId) : -1;
+  const move = (step: number) => { const next = pages[at + step]; if (next) setOpenId(next.id); };
+  const onDecided = (outcome: IncomingOutcome) => {
+    setResults((r) => ({ ...r, [outcome.id]: outcome }));
+    void refreshSummary();
+  };
+
+  /** Approve every clean page of a store or of the run shown, a batch per request until none is left. */
+  const approveClean = async (scope: { host?: string; run?: string }, n: number) => {
+    const what = scope.host ?? (scope.run ? `run “${scope.run}”` : "this run");
+    if (!window.confirm(`Approve ${count(n, "clean page")} of ${what}? Users will see them.`)) return;
+    setBulk({ busy: true, said: null });
+    let approved = 0, live = 0;
+    try {
+      for (;;) {
+        const r = await incomingApi.approveClean(scope);
+        approved += r.approved; live += r.live;
+        setBulk({ busy: true, said: `Approved ${approved.toLocaleString("en-GB")} so far…` });
+        if (r.left === 0 || r.approved === 0) break;
+      }
+      setBulk({ busy: false, said: `Approved ${count(approved, "clean page")} of ${what}: ${live.toLocaleString("en-GB")} now shown. The wall follows within about ten minutes.` });
+    } catch (e) {
+      setBulk({ busy: false, said: `Stopped after ${approved}: ${(e as Error).message}` });
+    }
+    void refreshSummary();
+    setAttempt((x) => x + 1);
+  };
+
+  const runs = summary?.runs ?? [];
+  const shown = run == null ? summary : runs.find((r) => r.run === run) ?? null;
+  const cleanHere = shown ? shown.clean : 0;
+
+  return (
+    <div className="flex flex-col gap-3 py-2">
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-2 border-b">
+        <h1 className="pb-2 font-heading text-[20px] font-extrabold tracking-[-0.03em]">Incoming</h1>
+        <div role="tablist" aria-label="Incoming" className="flex gap-5">
+          {(["pending", "rejected", "retake", "approved"] as const).map((v) => (
+            <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)}
+              className={cn("-mb-px h-9 border-b-2 text-[14px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                view === v ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground")}>
+              {VIEW_LABEL[v]}
+              {v === "pending" && summary && <span className="ml-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">{summary.waiting.toLocaleString("en-GB")}</span>}
+            </button>
+          ))}
+        </div>
+        <Link href="/review" className="ml-auto mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          Back to the review queue
+        </Link>
+      </div>
+
+      {summary && <Waiting summary={summary} />}
+
+      {view === "pending" ? (
+        <>
+          {runs.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-[12px] text-muted-foreground">Harvest run</span>
+              <Pill on={run == null} onClick={() => setRun(null)} label="All runs" n={summary?.waiting} />
+              {runs.map((r) => <Pill key={r.run} on={run === r.run} onClick={() => setRun(r.run)} label={r.run || "No run"} n={r.pages} />)}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {INCOMING_PILES.map((p) => <Pill key={p} on={pile === p} onClick={() => setPile(p)} label={PILE_LABEL[p]} n={shown ? shown[p] : undefined} />)}
+          </div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">
+              {PILE_ABOUT[pile]}{runs.length === 1 && <> Harvest run: <span className="text-foreground">{runs[0].run || "no run"}</span>.</>}
+            </p>
+            {pile === "clean" && cleanHere > 0 && (
+              <Button size="sm" disabled={bulk.busy} onClick={() => void approveClean(run != null ? { run } : runs.length === 1 ? { run: runs[0].run } : {}, cleanHere)}
+                title={run == null && runs.length > 1 ? "Pick a harvest run first" : undefined} className={cn(run == null && runs.length > 1 && "pointer-events-none opacity-50")}>
+                <Check /> Approve {cleanHere === 1 ? "the 1 clean page" : `all ${cleanHere.toLocaleString("en-GB")} clean pages`} of {run != null || runs.length === 1 ? "this run" : "a run"}
+              </Button>
+            )}
+          </div>
+        </>
+      ) : (
+        <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">
+          {view === "approved" ? "Pages approved in the last fortnight, newest first. Taking one down (Reject or Retake) puts the page's older approved capture back, or takes the page off the site when it has none."
+            : `Pages ${view === "rejected" ? "rejected" : "sent for a retake"} in the last fortnight, newest first. None of them is shown to users. One decided by mistake can be put back in the pile.`}
+        </p>
+      )}
+      {bulk.said && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-[13px]">{bulk.said}</p>}
+
+      {error ? (
+        <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-6 text-[13px]">
+          <p className="text-destructive">This pile could not be loaded: {error}</p>
+          <Button size="sm" variant="outline" onClick={() => setAttempt((x) => x + 1)}>Try again</Button>
+        </div>
+      ) : loading ? (
+        <p className="rounded-xl border bg-card p-10 text-center text-[14px] text-muted-foreground">Loading…</p>
+      ) : stores.length === 0 ? (
+        <p className="rounded-xl border bg-card p-10 text-center text-[14px] text-muted-foreground">
+          {view === "pending" ? (summary?.waiting ? `Nothing in “${PILE_LABEL[pile]}”${run != null ? " for this run" : ""}.` : "Nothing waits for approval.") : "Nothing here in the last fortnight."}
+        </p>
+      ) : (
+        <div className="flex flex-col gap-5">
+          {stores.map((s) => {
+            const clean = s.pages.filter((p) => p.pile === "clean" && p.status === "pending" && !results[p.id]).length;
+            return (
+              <section key={s.host} aria-label={s.host} className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[14px] font-semibold">{s.brand}</h2>
+                  <span className="font-mono text-[12px] text-muted-foreground">{s.host}</span>
+                  {s.newStore && <Chip tone="new">New store</Chip>}
+                  <span className="text-[12px] text-muted-foreground">{count(s.pages.length, "page")}</span>
+                  {view === "pending" && clean > 0 && (
+                    <Button size="sm" variant="outline" className="ml-auto" disabled={bulk.busy} onClick={() => void approveClean({ host: s.host }, clean)}>
+                      <Check /> Approve its {count(clean, "clean page")}
+                    </Button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
+                  {s.pages.map((p) => <PageCard key={p.id} page={p} result={results[p.id]} onOpen={() => setOpenId(p.id)} />)}
+                </div>
+              </section>
+            );
+          })}
+          {stores.length < total && <Button variant="outline" className="self-center" onClick={() => void more()}>Show more stores ({(total - stores.length).toLocaleString("en-GB")} left)</Button>}
+        </div>
+      )}
+
+      <Dialog open={at >= 0} onClose={() => setOpenId(null)} label="Incoming page" className="h-[94dvh] w-[min(96vw,1500px)] max-w-none overflow-hidden p-0">
+        {at >= 0 && (
+          <Decide key={pages[at].id} page={pages[at]} result={results[pages[at].id]} position={`${at + 1} of ${pages.length}`} ends={{ first: at === 0, last: at === pages.length - 1 }}
+            onMove={move} onDecided={(o) => { onDecided(o); }} />
+        )}
+      </Dialog>
+    </div>
+  );
+}
+
+/** How much waits and for how long: a pile nobody works is how fresh content stops reaching the site. */
+function Waiting({ summary }: { summary: IncomingSummary }) {
+  if (!summary.waiting && !summary.designBehind) return <p className="text-[13px] text-muted-foreground">Nothing waits for approval.</p>;
+  const days = summary.oldest ? daysSince(summary.oldest) : 0;
+  return (
+    <div className="flex flex-col gap-1 text-[13px]">
+      {summary.waiting > 0 && (
+        <p className={cn(summary.overdue > 0 ? "text-destructive" : "text-muted-foreground")}>
+          {count(summary.waiting, "page")} of {count(summary.runs.reduce((n, r) => n + r.stores, 0), "store")} wait for approval. The oldest has waited {count(days, "day")}
+          {summary.overdue > 0 ? `; ${count(summary.overdue, "page")} for more than ${summary.overdueDays} days.` : "."} Users see none of them until they are approved.
+        </p>
+      )}
+      {summary.designBehind > 0 && (
+        <p className="text-muted-foreground">
+          Design profiles and benchmarks are behind by {count(summary.designBehind, "approved page")}: run <code className="font-mono text-[12px]">npm run profile-sites</code> and{" "}
+          <code className="font-mono text-[12px]">npm run benchmarks</code> in platform/ (or <code className="font-mono text-[12px]">npm run approve</code>, which does both).
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Pill({ on, onClick, label, n }: { on: boolean; onClick: () => void; label: string; n?: number }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={onClick}
+      className={cn("inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+        on ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground")}>
+      {label}
+      {n != null && <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{n.toLocaleString("en-GB")}</span>}
+    </button>
+  );
+}
+
+function Chip({ tone, children }: { tone: "new" | "bad" | "quiet"; children: React.ReactNode }) {
+  return (
+    <span className={cn("inline-flex h-5 items-center rounded-full px-2 text-[11px] font-medium",
+      tone === "bad" ? "bg-destructive/10 text-destructive" : tone === "new" ? "bg-primary/10 text-foreground" : "bg-muted text-muted-foreground")}>
+      {children}
+    </span>
+  );
+}
+
+/** What a page is against what users see now, in a line. */
+function against(p: IncomingPage): string {
+  if (p.isLive) return "Live now";
+  if (!p.live) return "New page";
+  const d = p.diff;
+  return `Replaces the capture of ${date(p.live.capturedAt)}${d ? ` · ${d.added} added, ${d.removed} removed, ${d.changed} changed` : ""}`;
+}
+
+/** One waiting page as a card: the top of its screenshot, where it is from and what was found. */
+function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: IncomingOutcome; onOpen: () => void }) {
+  const shot = page.desktop ?? page.mobile;
+  const issues = [...new Set(page.findings.map((f) => issueLabel(f.issue) || "Flagged"))];
+  return (
+    <button type="button" onClick={onOpen}
+      className={cn("group flex flex-col overflow-hidden rounded-xl border bg-card text-left outline-none transition-colors duration-150 hover:border-foreground/30 focus-visible:ring-2 focus-visible:ring-ring", result && "opacity-70")}>
+      <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted">
+        {shot
+          // eslint-disable-next-line @next/next/no-img-element -- our own thumbnail of the page, from the image store
+          ? <img src={assetUrl(shot)} alt="" loading="lazy" className="h-full w-full object-cover object-top" />
+          : <span className="grid h-full place-items-center text-[12px] text-muted-foreground">No screenshot uploaded</span>}
+        {result && <span className="absolute inset-x-0 bottom-0 bg-foreground/85 px-2 py-1 text-[12px] font-medium text-background">{STATUS_WORD[result.status]}</span>}
+      </div>
+      <div className="flex flex-col gap-1 p-2.5 text-[12px]">
+        <p className="flex items-center gap-1.5">
+          <span className="font-medium capitalize text-foreground">{page.type}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{pathOf(page.url)}</span>
+        </p>
+        <p className="text-muted-foreground">{against(page)} · {count(page.blocks, "block")}</p>
+        {issues.length > 0 && <p className="flex flex-wrap gap-1">{issues.map((i) => <Chip key={i} tone="bad">{i}</Chip>)}</p>}
+        {page.status !== "pending" && !result && <p className="text-muted-foreground">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewNote ? `: ${page.reviewNote}` : ""}</p>}
+      </div>
+    </button>
+  );
+}
+
+/** A page's full-page screenshot with every block cut drawn over it; without an uploaded screenshot, the cuts alone, to scale. */
+function Cuts({ view, width, picked, onPick }: { view: IncomingView; width: number; picked: string | null; onPick?: (cut: IncomingCut) => void }) {
+  const full = view.fullHeight;
+  if (!full) return <p className="rounded-lg border bg-muted p-6 text-center text-[13px] text-muted-foreground">Nothing was captured at this width.</p>;
+  return (
+    <div className="relative w-full overflow-hidden rounded-lg border bg-muted" style={view.shots ? undefined : { aspectRatio: `${width} / ${full}` }}>
+      {view.shots?.map((s) => (
+        // eslint-disable-next-line @next/next/no-img-element -- the capture's own full-page screenshot, in its slices
+        <img key={s.src} src={assetUrl(s.src)} alt="" width={s.w} height={s.h} loading="lazy" className="block h-auto w-full" />
+      ))}
+      {view.cuts.map((c) => {
+        const bad = c.flagged || c.issue;
+        return (
+          <button key={c.id} type="button" disabled={!onPick} onClick={() => onPick?.(c)} title={`${c.index + 1}. ${c.type}${c.issue ? ` · ${issueLabel(c.issue)}` : ""}${c.hidden ? " · hidden from the wall" : ""}`}
+            className={cn("absolute inset-x-0 border-t-2 text-left outline-none transition-colors duration-150",
+              bad ? "border-destructive bg-destructive/15" : "border-primary/70 hover:bg-primary/10", c.hidden && "bg-foreground/25",
+              picked === c.id && "ring-2 ring-inset ring-primary bg-primary/15")}
+            style={{ top: `${(c.top / full) * 100}%`, height: `${(c.height / full) * 100}%` }}>
+            <span className={cn("absolute top-0 left-0 max-w-full truncate rounded-br px-1.5 py-0.5 font-mono text-[10px] leading-4 text-background", bad ? "bg-destructive" : "bg-foreground/75")}>
+              {c.index + 1} · {c.type}{c.issue ? ` · ${issueLabel(c.issue)}` : ""}{c.hidden ? " · hidden" : ""}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+type Ask = { decision: "reject" | "retake"; note: string; confirm: string[]; warned: string[] };
+
+/** One page large, with its decision. Everything is on the keyboard: A, R, X, the arrows, Esc. */
+function Decide({ page, result, position, ends, onMove, onDecided }: {
+  page: IncomingPage; result?: IncomingOutcome; position: string; ends: { first: boolean; last: boolean }; onMove: (step: number) => void; onDecided: (o: IncomingOutcome) => void;
+}) {
+  const [detail, setDetail] = useState<IncomingDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [vp, setVp] = useState<"desktop" | "mobile">("desktop");
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [picked, setPicked] = useState<{ cut: IncomingCut; block: Block | null } | null>(null);
+  const noteRef = useRef<HTMLInputElement>(null);
+  const status = result?.status ?? page.status;
+
+  const load = useCallback(() => incomingApi.detail(page.id).then(setDetail, (e: Error) => setError(e.message)), [page.id]);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (ask) noteRef.current?.focus(); }, [ask?.decision]); // eslint-disable-line react-hooks/exhaustive-deps -- focus when the question opens, not on every letter
+
+  const send = useCallback(async (body: Parameters<typeof incomingApi.decide>[1]) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await incomingApi.decide(page.id, body);
+      setAsk(null);
+      onDecided(out);
+      void load();
+    } catch (e) {
+      // The capture is the one users see and has nothing to fall back to: say what taking it down does, and ask again.
+      if (e instanceof IncomingApiError && e.code === "CONFIRM_REQUIRED" && (body.decision === "reject" || body.decision === "retake")) {
+        setAsk({ decision: body.decision, note: body.note, confirm: e.checks.filter((c) => c.confirm).map((c) => c.code), warned: e.checks.map((c) => c.message) });
+      } else setError((e as Error).message);
+    } finally { setBusy(false); }
+  }, [page.id, onDecided, load]);
+
+  const approve = useCallback(() => { if (status !== "approved" && !busy) void send({ decision: "approve" }); }, [status, busy, send]);
+  const start = useCallback((decision: "reject" | "retake") => { if (status !== (decision === "reject" ? "rejected" : "retake") && !busy) setAsk({ decision, note: "", confirm: [], warned: [] }); }, [status, busy]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const el = event.target as HTMLElement | null;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
+        if (event.key === "Escape" && ask) { event.preventDefault(); event.stopPropagation(); setAsk(null); }
+        return;
+      }
+      const key = event.key.toLowerCase();
+      const run = (fn: () => void) => { event.preventDefault(); fn(); };
+      if (key === "a") run(approve);
+      else if (key === "r") run(() => start("retake"));
+      else if (key === "x") run(() => start("reject"));
+      else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
+      else if (key === "arrowleft" || key === "arrowup") run(() => onMove(-1));
+      else if (key === "w") run(() => setVp("desktop"));
+      else if (key === "m") run(() => setVp("mobile"));
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [approve, start, onMove, ask]);
+
+  const pick = (cut: IncomingCut) => {
+    setPicked({ cut, block: null });
+    // The block as the app knows it, for the same review a flag on the wall opens (staff may read a waiting capture's blocks).
+    fetch(`/api/blocks/${cut.id}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((block: Block | null) => setPicked((p) => (p?.cut.id === cut.id ? { cut, block } : p)), () => {});
+  };
+
+  const live = detail?.liveViews?.[vp] ?? null;
+  return (
+    <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_360px] lg:grid-rows-1">
+      <div className="min-h-0 overflow-y-auto p-4">
+        {!detail ? <p className="p-10 text-center text-[14px] text-muted-foreground">{error ?? "Loading the page…"}</p> : (
+          <div className={cn("grid gap-4", live && "md:grid-cols-2")}>
+            {live && (
+              <figure className="flex min-w-0 flex-col gap-2">
+                <figcaption className="text-[12px] font-medium text-muted-foreground">Live now · captured {date(page.live!.capturedAt)} · {count(live.cuts.length, "block")}</figcaption>
+                <Cuts view={live} width={vp === "mobile" ? 390 : 1440} picked={null} />
+              </figure>
+            )}
+            <figure className={cn("flex min-w-0 flex-col gap-2", !live && "mx-auto w-full", !live && (vp === "mobile" ? "max-w-sm" : "max-w-4xl"))}>
+              <figcaption className="text-[12px] font-medium text-muted-foreground">
+                {page.isLive || result?.live ? "This capture (live)" : status === "pending" ? "Incoming" : STATUS_WORD[status]} · captured {date(page.capturedAt)} · {count(detail[vp].cuts.length, "block")}
+              </figcaption>
+              <Cuts view={detail[vp]} width={vp === "mobile" ? 390 : 1440} picked={picked?.cut.id ?? null} onPick={pick} />
+            </figure>
+          </div>
+        )}
+      </div>
+
+      <aside aria-label="Decision" className="flex min-h-0 flex-col border-t bg-card text-[13px] lg:border-t-0 lg:border-l">
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b px-4 pr-14">
+          <Button size="icon-sm" variant="outline" aria-label="Previous page" disabled={ends.first} onClick={() => onMove(-1)}><ArrowLeft /></Button>
+          <Button size="icon-sm" variant="outline" aria-label="Next page" disabled={ends.last} onClick={() => onMove(1)}><ArrowRight /></Button>
+          <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
+          <div className="ml-auto flex overflow-hidden rounded-full border text-[12px]">
+            {(["desktop", "mobile"] as const).map((v) => (
+              <button key={v} type="button" aria-pressed={vp === v} onClick={() => setVp(v)} className={cn("h-7 px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring", vp === v ? "bg-primary/10 font-medium text-foreground" : "text-muted-foreground")}>
+                {v === "desktop" ? "Web" : "Mobile"}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+          <div className="flex flex-col gap-1">
+            <p className="flex flex-wrap items-center gap-1.5 text-[14px] font-semibold">{detail?.brand ?? page.host}{detail?.newStore && <Chip tone="new">New store</Chip>}</p>
+            <p className="text-muted-foreground"><span className="capitalize text-foreground">{page.type}</span> page · <a href={page.url} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">{pathOf(page.url)}</a></p>
+            <p className="text-muted-foreground">{against(page)}.</p>
+            <p className="text-muted-foreground">Imported {date(page.importedAt)}{page.run ? ` in run “${page.run}”` : ""}; waiting {count(daysSince(page.importedAt), "day")}.</p>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <p className="font-medium">{page.findings.length ? `${PILE_LABEL[page.pile]}: ${page.findings.length}` : "Nothing was found on this page."}</p>
+            {page.findings.slice(0, 8).map((f, i) => (
+              <p key={f.reviewId ?? i} className="rounded-lg bg-muted px-2.5 py-1.5 text-pretty">
+                <span className="font-medium">{issueLabel(f.issue) || (f.unsure ? "AI unsure" : "Flagged")}</span>{f.comment ? ` · ${f.comment}` : ""} <span className="text-muted-foreground">({f.by})</span>
+              </p>
+            ))}
+            {page.findings.length > 8 && <p className="text-muted-foreground">And {page.findings.length - 8} more: they are in the review queue.</p>}
+          </div>
+
+          {picked && (
+            <div className="flex flex-col gap-2 rounded-lg border p-2.5">
+              <p className="flex items-center gap-2"><span className="font-medium">Block {picked.cut.index + 1} · {picked.cut.type}</span>
+                <button type="button" aria-label="Close" className="ml-auto text-muted-foreground hover:text-foreground" onClick={() => setPicked(null)}><X className="size-4" /></button></p>
+              <p className="text-pretty text-muted-foreground">Flag it to hide it from the wall or fix its type before you approve. It stays on its page either way: if the page itself is wrong, send it for a retake.</p>
+              {picked.block ? <FlagControl block={picked.block} variant="bar" /> : <p className="text-muted-foreground">Loading the block…</p>}
+            </div>
+          )}
+
+          {result && (
+            <p role="status" className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2">
+              <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"><Check className="size-3" strokeWidth={3} aria-hidden /></span>
+              <span className="min-w-0 flex-1 text-pretty">{result.note}{result.status === "approved" && result.live ? " The wall follows within about ten minutes." : ""}</span>
+            </p>
+          )}
+          {!result && page.status !== "pending" && (
+            <p className="rounded-lg bg-muted px-2.5 py-2 text-pretty">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewedAt ? ` on ${date(page.reviewedAt)}` : ""}{page.reviewNote ? `: “${page.reviewNote}”` : "."}</p>
+          )}
+          {error && detail && <p role="alert" className="text-destructive">{error}</p>}
+        </div>
+
+        <div className="flex shrink-0 flex-col gap-2 border-t p-4">
+          {ask ? (
+            <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); if (ask.note.trim() && !busy) void send({ decision: ask.decision, note: ask.note.trim(), confirm: ask.confirm }); }}>
+              {ask.warned.map((w) => <p key={w} role="alert" className="rounded-lg bg-destructive/10 px-2.5 py-1.5 text-pretty text-destructive">{w}</p>)}
+              <label className="flex flex-col gap-1">
+                <span className="font-medium">{ask.decision === "retake" ? "What should the crawler do differently?" : "Why is this page rejected?"} <span className="font-normal text-muted-foreground">(required)</span></span>
+                <input ref={noteRef} value={ask.note} onChange={(e) => setAsk({ ...ask, note: e.target.value })} maxLength={2000}
+                  className="h-9 rounded-md border bg-background px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring" placeholder={ask.decision === "retake" ? "The hero had not loaded" : "A bot wall, not the store"} />
+              </label>
+              <div className="flex gap-2">
+                <Button type="submit" size="sm" disabled={busy || !ask.note.trim()}>
+                  {ask.warned.length ? "Take it down anyway" : ask.decision === "retake" ? "Send for a retake" : "Reject"}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" onClick={() => setAsk(null)}>Cancel</Button>
+              </div>
+            </form>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={busy || status === "approved"} onClick={approve}><Check /> Approve <Key>A</Key></Button>
+                <Button variant="outline" disabled={busy || status === "retake"} onClick={() => start("retake")}><RotateCcw /> Retake <Key>R</Key></Button>
+                <Button variant="outline" disabled={busy || status === "rejected"} onClick={() => start("reject")}><X /> Reject <Key>X</Key></Button>
+                {(status === "rejected" || status === "retake") && (
+                  <Button variant="ghost" disabled={busy} onClick={() => void send({ decision: "reopen" })}><Undo2 /> Put back</Button>
+                )}
+              </div>
+              <p className="text-[12px] text-pretty text-muted-foreground">
+                {status === "approved" ? (detail?.takedown.length ? "This is the only approved capture of the page: Reject or Retake takes the page off the site, and asks you to confirm." : "Reject or Retake takes this capture down; the page shows its older approved capture again, if it has one.")
+                  : "Approve shows the page to users, whole. Click a block cut to hide it from the wall or fix its type first. Arrows move; Esc closes."}
+              </p>
+            </>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function Key({ children }: { children: React.ReactNode }) {
+  return <kbd className="ml-1 rounded border border-current/30 px-1 font-mono text-[10px] leading-4 opacity-70">{children}</kbd>;
+}

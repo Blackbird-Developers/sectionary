@@ -1,5 +1,5 @@
 import type postgres from "postgres";
-import { blockColumns, blockJoins, LATEST, toBlock, UUID } from "@/server/blocks";
+import { anyBlockJoins, blockColumns, LIVE, toBlock, UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
 import { refreshWallSoon } from "@/server/wall";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
@@ -74,13 +74,13 @@ type Facts = {
   blockType: string | null; tags: string[]; tagSource: string;
 };
 
-/** What the rules need to know about a block, read inside the transaction that will change it. */
+/** What the rules need to know about a block, read inside the transaction that will change it. Any capture's block: staff also review the ones still waiting in Incoming. */
 async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null> {
   const [r] = await tx`SELECT b.id, b.viewport, b.block_index, b.top, b.height, b.wall_hidden, coalesce(b.block_type, b.type_hint) AS type, ${SECTION(sql)} AS section,
       p.url, p.type AS page_type, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
       (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS cut_height,
       (CASE WHEN b.viewport='mobile' THEN c.mobile ELSE c.desktop END)->>'fullHeight' AS full_height
-    FROM ${blockJoins(sql)} WHERE b.id=${blockId}`;
+    FROM ${anyBlockJoins(sql)} WHERE b.id=${blockId}`;
   if (!r) return null;
   const full = Number(r.full_height);
   const pageHeight = Math.max(Number.isFinite(full) ? full : 0, Number(r.cut_height) || 0);
@@ -99,11 +99,11 @@ async function applyHide(sql: Sql, tx: Tx, f: Facts, issue: string | null, comme
   let targets = [f.id];
   if (scope === "section") {
     const rows = await tx`SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
-      WHERE p.site_id=${f.siteId} AND ${LATEST(sql)} AND b.viewport=${f.viewport} AND ${SECTION(sql)}=${f.section} AND NOT b.wall_hidden`;
+      WHERE p.site_id=${f.siteId} AND ${LIVE(sql)} AND b.viewport=${f.viewport} AND ${SECTION(sql)}=${f.section} AND NOT b.wall_hidden`;
     targets = [...new Set([f.id, ...rows.map((r) => r.id as string)])];
   }
   const [{ keeps }] = await tx`SELECT EXISTS (SELECT 1 FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
-      WHERE p.site_id=${f.siteId} AND ${LATEST(sql)} AND NOT b.wall_hidden AND b.id <> ALL(${pgArray(targets)}::uuid[])) AS keeps`;
+      WHERE p.site_id=${f.siteId} AND ${LIVE(sql)} AND NOT b.wall_hidden AND b.id <> ALL(${pgArray(targets)}::uuid[])) AS keeps`;
   const checks = hideChecks({ host: f.host, issue, blockHeight: f.height, pageHeight: f.pageHeight, storeKeepsOthers: keeps === true, pageType: f.pageType });
   const unconfirmed = checks.filter((c) => c.confirm && !confirmed.includes(c.code));
   if (unconfirmed.length) throw new ReviewError(unconfirmed.map((c) => c.message).join(" "), 409, "CONFIRM_REQUIRED", checks);
@@ -145,7 +145,7 @@ async function bringBack(tx: Tx, ids: string[], by: Reviewer): Promise<string[]>
 }
 
 /** A page retake for the crawler, unless one is already waiting for that page. */
-async function openRetake(tx: Tx, by: Reviewer, of: { blockId: string | null; key: CaptureKey; issue: string | null; comment: string | null; parentId: string | null; regions?: ReviewRegion[] }) {
+export async function openRetake(tx: Tx, by: Reviewer, of: { blockId: string | null; key: CaptureKey; issue: string | null; comment: string | null; parentId: string | null; regions?: ReviewRegion[] }) {
   const [waiting] = await tx`SELECT id FROM block_reviews WHERE action='retake' AND status='open'
     AND capture_key->>'host'=${of.key.host} AND capture_key->>'url'=${of.key.url} LIMIT 1`;
   if (waiting) return null;
@@ -530,7 +530,7 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND x.block_index<=b.block_index) AS page_at,
         above.id AS a_id, above.thumbnail_key AS a_thumb, above.image_key AS a_src, above.width AS a_w, above.height AS a_h, above.background AS a_bg, above.type AS a_type,
         below.id AS z_id, below.thumbnail_key AS z_thumb, below.image_key AS z_src, below.width AS z_w, below.height AS z_h, below.background AS z_bg, below.type AS z_type
-      FROM ${blockJoins(sql)} ${near("above")} ${near("below")} WHERE b.id=ANY(${pgArray(ids)}::uuid[])`,
+      FROM ${anyBlockJoins(sql)} ${near("above")} ${near("below")} WHERE b.id=ANY(${pgArray(ids)}::uuid[])`,
     sql`SELECT * FROM block_reviews WHERE block_id=ANY(${pgArray(ids)}::uuid[]) OR applied_blocks && ${pgArray(ids)}::uuid[] ORDER BY created_at DESC LIMIT 400`,
   ]);
   const byId = new Map(rows.map((r) => [r.id as string, r]));

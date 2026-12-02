@@ -17,7 +17,20 @@ export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type,
 
 /** blocks.clip (migration 0015) as the importer stores it; Block.clip is its contract shape. */
 type StoredClip = { kind: string; url: string; width: number; height: number; durationMs: number; rect?: { x: number; y: number; width: number; height: number } };
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+/**
+ * A capture users may see (migration 0026): one a staff member approved. Captures wait as 'pending'
+ * after an import, and a rejected one or one sent for a retake is never shown.
+ */
+export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
+/**
+ * The joins every public reader starts from. They reach approved captures only, so a block of a
+ * capture still waiting in /review/incoming cannot come back from the wall, search, a board, a share
+ * link, the time machine or the MCP, whatever the rest of the query says. Staff screens that work on
+ * waiting captures use anyBlockJoins.
+ */
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+/** blockJoins without the approval gate: every capture, waiting and rejected ones too. For staff review code only, behind staffFor(). */
+export const anyBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
 /** blockJoins behind the wall's shown set (`w`, migration 0018): filter and order on `w` with wallWhere, select blockColumns. */
 export const wallJoins = (sql: Sql) => sql`wall_shown w JOIN blocks b ON b.id=w.id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
 
@@ -128,7 +141,12 @@ function condition(sql: Sql, f: BlockFilters, key: FilterKey, from: From = "join
   return sql`coalesce(${valueOf(sql, key, from)}=ANY(${pgArray(f[key]!)}::text[]), false)`;
 }
 
-export const LATEST = (sql: Sql) => sql`c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)`;
+/**
+ * The capture of a page users see: its newest approved one (migration 0026). The rule itself lives
+ * in the database (refresh_live_capture keeps pages.live_capture_id); a reader only ever compares
+ * with that column, over aliases `c` and `p`. A page with nothing approved has no live capture.
+ */
+export const LIVE = (sql: Sql) => sql`c.id=p.live_capture_id`;
 
 /**
  * One block per section of a store: a store's product grid is captured as a
@@ -142,15 +160,15 @@ export const LATEST = (sql: Sql) => sql`c.id=(SELECT c2.id FROM captures c2 WHER
  * pair still opens together. Same rule as sectionKey in lib/blocks.ts.
  *
  * The database works this set out once, not on every request: it is the
- * materialized view wall_shown (migration 0018), rebuilt after imports and
- * tagging (platform/src/wall.ts, server/wall.ts). Worked out per request it
+ * materialized view wall_shown (migration 0018; from live captures since 0026), rebuilt after imports,
+ * approvals and tagging (platform/src/wall.ts, server/wall.ts). Worked out per request it
  * took the production database 7 to 26 s on 23 Nov 2026.
  */
 const SHOWN = (sql: Sql) => sql`b.id IN (SELECT id FROM wall_shown)`;
 
 /**
  * The WHERE clause for a BlocksQuery over blockJoins: one block per section of
- * a store, from the latest capture of each page (SHOWN), then every filter given.
+ * a store, from the live capture of each page (SHOWN), then every filter given.
  */
 export function blockWhere(sql: Sql, f: BlockFilters) {
   return FILTER_KEYS.map((key) => condition(sql, f, key))
@@ -267,9 +285,10 @@ export const hasDatabase = () => Boolean(process.env.DATABASE_URL);
  * One block for GET /api/blocks/[id]: the Block plus tagger output, style and
  * outline (BlockDetail). Without a database the sample has none of those, so
  * they are null. Measurements only: the element's tag, id and classes are
- * never selected.
+ * never selected. A block of a capture that is not approved (waiting in
+ * /review/incoming, rejected) is not found, unless `any` is set: only for staff.
  */
-export async function findBlockDetail(id: string, origin: string): Promise<BlockDetail | null> {
+export async function findBlockDetail(id: string, origin: string, o: { any?: boolean } = {}): Promise<BlockDetail | null> {
   const empty = { capturedAt: null, blockType: null, pageRole: null, styleTags: [], patterns: [], description: null, taggerVersion: null, style: null, outline: null };
   if (!hasDatabase()) {
     const block = await findBlock(id, origin);
@@ -280,7 +299,7 @@ export async function findBlockDetail(id: string, origin: string): Promise<Block
   const [row] = await sql`SELECT ${blockColumns(sql)}, c.captured_at, b.ai_response->>'page_role' AS page_role,
     b.tags AS style_tags, b.ai_response->'patterns' AS patterns, b.ai_description, b.ai_response->>'prompt_version' AS tagger_version,
     b.style, b.outline
-    FROM ${blockJoins(sql)} WHERE b.id=${id}`;
+    FROM ${o.any ? anyBlockJoins(sql) : blockJoins(sql)} WHERE b.id=${id}`;
   if (!row) return null;
   const tagged = row.block_type != null;
   return {

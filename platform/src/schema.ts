@@ -24,14 +24,23 @@ export const sites = pgTable("sites", {
 export const pages = pgTable("pages", {
   id: uuid("id").primaryKey().defaultRandom(), siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }),
   url: text("url").notNull(), type: text("type").notNull(), slug: text("slug").notNull(), title: text("title"),
-  description: text("description"), canonical: text("canonical"), ogImage: text("og_image"), lang: text("lang"), h1: text("h1"), ...timestamps,
+  description: text("description"), canonical: text("canonical"), ogImage: text("og_image"), lang: text("lang"), h1: text("h1"),
+  // The capture users see: the page's newest approved one, or null (migration 0026). Kept by a database trigger
+  // (refresh_live_capture); nothing in the code writes it. No .references(): captures points back at pages.
+  liveCaptureId: uuid("live_capture_id"), ...timestamps,
 }, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type)]);
 
 export const captures = pgTable("captures", {
   id: uuid("id").primaryKey().defaultRandom(), pageId: uuid("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
   capturedAt: timestamp("captured_at", { withTimezone: true }).notNull(), desktop: jsonb("desktop"), mobile: jsonb("mobile"),
   // Manifest pageStyles (SEC-31, migration 0014): { desktop?: PageStyles, mobile?: PageStyles }, null without --styles.
-  pageStyles: jsonb("page_styles"), ...timestamps,
+  pageStyles: jsonb("page_styles"),
+  // Incoming approval (migration 0026): a capture waits as 'pending' until staff approve it; only 'approved' ones are ever shown.
+  // Changed through set_capture_status() alone. importRun is the harvest run's label; incoming holds the manifest's
+  // store and page facts until the capture goes live (apply_capture_facts).
+  reviewStatus: text("review_status").notNull().default("pending"), reviewedBy: text("reviewed_by"), reviewedById: uuid("reviewed_by_id"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }), reviewNote: text("review_note"), reviewChecks: jsonb("review_checks").notNull().default([]),
+  importRun: text("import_run"), incoming: jsonb("incoming"), ...timestamps,
 }, (t) => [uniqueIndex("captures_page_time_uidx").on(t.pageId, t.capturedAt), index("captures_page_idx").on(t.pageId), index("captures_time_idx").on(t.capturedAt)]);
 
 export const blocks = pgTable("blocks", {
