@@ -1,5 +1,6 @@
 import { UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
+import { rebuildDesignSoon } from "@/server/design-rebuild";
 import { approveCapture, carriedLine } from "@/server/recapture";
 import { OVERDUE_DAYS, openRetake, ReviewError, type Reviewer } from "@/server/reviews";
 import { shotOf, shotsOf, type StoredViewport } from "@/server/sites";
@@ -48,10 +49,11 @@ export async function incomingSummary(): Promise<IncomingSummary> {
         count(*) FILTER (WHERE pile='problems')::int AS problems, count(*) FILTER (WHERE pile='unsure')::int AS unsure, count(*) FILTER (WHERE pile='clean')::int AS clean,
         min(created_at) AS since, count(*) FILTER (WHERE created_at < now() - make_interval(days => ${OVERDUE_DAYS}))::int AS overdue
       FROM w GROUP BY run ORDER BY min(created_at)`,
-    // Design profiles and benchmarks read approved captures and are rebuilt by a script: say when approvals have run ahead of them.
-    sql`SELECT count(*)::int AS behind FROM captures c JOIN pages p ON p.live_capture_id=c.id
-      WHERE c.reviewed_by IS DISTINCT FROM 'migration 26' AND c.reviewed_at > coalesce((SELECT max(computed_at) FROM benchmarks), '-infinity'::timestamptz)`,
+    // Stores whose design profile and benchmarks have not caught up with an approval yet (design_stale, migration 0027).
+    sql`SELECT count(*)::int AS behind FROM design_stale`,
   ]);
+  // They rebuild by themselves after an approval; a server restarted since then picks the list up again here.
+  if (behind > 0) rebuildDesignSoon();
   const runs: IncomingRun[] = rows.map((r) => ({ run: r.run as string, pages: r.pages, stores: r.stores, problems: r.problems, unsure: r.unsure, clean: r.clean, since: iso(r.since)!, overdue: r.overdue }));
   const sum = (key: "pages" | "problems" | "unsure" | "clean" | "overdue") => runs.reduce((n, r) => n + r[key], 0);
   return { waiting: sum("pages"), problems: sum("problems"), unsure: sum("unsure"), clean: sum("clean"), oldest: runs[0]?.since ?? null, overdue: sum("overdue"),
@@ -270,6 +272,8 @@ export async function decideCapture(by: Person, id: string, input: Record<string
   });
   // What users see may have changed: the database marked the wall's set stale; ask for the rebuild the way wall requests do.
   refreshWallSoon(sql);
+  // And it listed the store for its design profile and the benchmarks: rebuilt a little after the last approval (design-rebuild.ts).
+  rebuildDesignSoon();
   return out;
 }
 
@@ -299,7 +303,7 @@ export async function approveClean(by: Person, input: Record<string, unknown>): 
     approved++;
     if (done.live) live++;
   }
-  if (approved) refreshWallSoon(sql);
+  if (approved) { refreshWallSoon(sql); rebuildDesignSoon(); }
   const left = clean.length > BULK ? await sql`SELECT count(*)::int AS n FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
     WHERE c.review_status='pending' AND NOT (${FOUND(sql)} OR ${EMPTY(sql)} OR ${UNSURE(sql)})
       ${run != null ? sql`AND coalesce(c.import_run, '')=${run}` : sql``} ${host ? sql`AND s.host=${host}` : sql``}`.then((r) => r[0].n as number) : 0;

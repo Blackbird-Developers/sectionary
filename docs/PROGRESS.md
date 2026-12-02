@@ -9,6 +9,34 @@ This file starts on 2026-10-01 so every lane can append to it.
 
 ## 2026-12-02 · Leke (with Claude)
 
+**Design profiles and benchmarks rebuild by themselves after an approval
+(migration 0027). On `leke`, not merged.** Follows incoming approval below,
+which left them to a script.
+
+- **Run migration 0027 before this code is deployed.** It adds `design_stale`
+  (the stores whose live captures changed since their design data was built)
+  and lets the app's role write what the rebuild writes: a store's
+  `design_profile` columns, `benchmarks`, and clearing that list.
+- The database fills the list itself, in `refresh_live_capture`, the one place
+  a page's live capture moves: an approval in the app, `npm run approve`, a
+  takedown and a deleted capture all land there.
+- The app rebuilds from it in the background, two minutes after the last
+  approval and at most ten after the first (`web/src/server/design-rebuild.ts`):
+  the profile of each listed store, then the benchmarks. One rebuild at a time
+  across servers; a server restarted before its timer fired picks the list up
+  at the next look at `/review/incoming`, which says "catching up on N stores"
+  meanwhile.
+- The builders moved to `web/src/server/` (`design-profile.ts`,
+  `profile-sites.ts`, `benchmarks-build.ts`) so the app can run them;
+  `npm run profile-sites` and `npm run benchmarks` are thin wrappers and still
+  work. `npm run approve` rebuilds through the same function.
+- Tests: `platform/src/design-rebuild.test.ts` runs an approval, its carry and
+  the rebuild under `SET ROLE sectionary_app`, the role the app connects as
+  (every other test connects as the owner, which hides a missing grant);
+  `review:acceptance` now 258 checks.
+- Not tested: two servers rebuilding at once (the local database is one
+  session, so the lock cannot be contended there).
+
 **Block review: incoming approval (brief section 8, migration 0026). Not merged:
 on `leke`, its own release.** Nothing the importer brings in is shown until a
 staff member approves it.
@@ -57,9 +85,8 @@ staff member approves it.
   recapture and a rejection change nothing; takedown checks), 256 checks;
   platform `wall.test.ts` for the view, the trigger and the role's rights.
 - **Not done.** No AI pass runs on waiting captures: "AI unsure" fills only if
-  an agent writes reviews. Design profiles and benchmarks are not rebuilt by an
-  approval made in the app (the screen says how far behind they are;
-  `npm run approve`, or `profile-sites` and `benchmarks`, rebuild them). No MCP
+  an agent writes reviews. Design profiles and benchmarks were not rebuilt by an
+  approval made in the app (done since: see the entry above, migration 0027). No MCP
   tools for approving. Waiting screenshots still sit in the public image store
   at unlisted addresses (owner question 8). An approval reaches the wall at its
   next rebuild, up to ten minutes. Owner questions 6, 7 and 9 were taken at the
