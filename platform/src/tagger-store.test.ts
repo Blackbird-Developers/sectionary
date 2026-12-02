@@ -25,7 +25,7 @@ before(async () => {
   sql = postgres(local.url, { max: 2, prepare: false, onnotice: () => {} });
   const [site] = await sql`INSERT INTO sites (host, origin, industry) VALUES ('nativepet.com', 'https://nativepet.com', 'pets') RETURNING id`;
   const [page] = await sql`INSERT INTO pages (site_id, url, type, slug) VALUES (${site.id}, 'https://nativepet.com/products/x', 'product', 'products-x') RETURNING id`;
-  const [capture] = await sql`INSERT INTO captures (page_id, captured_at) VALUES (${page.id}, now()) RETURNING id`;
+  const [capture] = await sql`INSERT INTO captures (page_id, captured_at, review_status) VALUES (${page.id}, now(), 'approved') RETURNING id`;
   for (let i = 0; i < 3; i++) {
     const [b] = await sql`
       INSERT INTO blocks (capture_id, ref, block_index, viewport, type_hint, top, height, width, text, text_length, buttons, images, videos, background, image_key)
@@ -44,11 +44,17 @@ test("every migration applies on a fresh Postgres 17, in order", () => {
     "0014_design_metadata.sql", "0015_block_clips.sql", "0016_saved_library_and_sites.sql",
     "0017_wall_covering_indexes.sql", "0018_wall_shown.sql", "0019_blocks_wall_hidden.sql",
     "0020_onboarding.sql", "0021_onboarding_existing_accounts.sql", "0022_block_reviews.sql", "0023_manual_tags.sql",
-    "0024_learner_runs.sql", "0025_site_reviews_and_regions.sql",
+    "0024_learner_runs.sql", "0025_site_reviews_and_regions.sql", "0026_incoming_approval.sql",
   ]);
 });
 
-test("blockInputs reads the latest capture's blocks with their site context", async () => {
+test("blockInputs reads the live capture's blocks with their site context, and never a capture waiting for approval", async () => {
+  // A recapture that nobody approved: the tagger costs money, and this capture may be rejected.
+  const [page] = await sql`SELECT page_id AS id FROM captures LIMIT 1`;
+  const [waiting] = await sql`INSERT INTO captures (page_id, captured_at) VALUES (${page.id}, now() + interval '1 hour') RETURNING id, review_status`;
+  assert.equal(waiting.review_status, "pending", "a capture written without a status waits");
+  await sql`INSERT INTO blocks (capture_id, ref, block_index, viewport, type_hint, top, height, width, text, text_length, buttons, images, videos, background, image_key)
+    VALUES (${waiting.id}, 'w0', 0, 'desktop', 'main-product', 0, 500, 1440, 'Waiting', 7, 0, 0, 0, '#fff', '/x/w.webp')`;
   const rows = await blockInputs(sql, { limit: 10 });
   assert.equal(rows.length, 3);
   assert.equal(rows[0].host, "nativepet.com");

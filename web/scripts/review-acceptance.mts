@@ -109,6 +109,180 @@ try {
   const staff = await signIn("00000000-0000-4000-8000-000000000002", "reviewer@blimp.test");
   await local.db.query("UPDATE users SET is_staff=true WHERE email='reviewer@blimp.test'");
 
+  // ------------------------------------------------------------ 23. incoming approval (brief section 8, migration 26)
+  // Before anything else: the fixtures were only imported, so nothing of them may be visible anywhere.
+  const blocksRoute = await import("@/app/api/blocks/route");
+  const sitesRoute23 = await import("@/app/api/sites/route");
+  const siteRoute23 = await import("@/app/api/sites/[host]/route");
+  const sitePageRoute = await import("@/app/api/sites/[host]/page/route");
+  const incomingRoute = await import("@/app/api/reviews/incoming/route");
+  const incomingOneRoute = await import("@/app/api/reviews/incoming/[id]/route");
+  const mcpData = await import("@/server/mcp/data");
+  const design = await import("@/server/design");
+  // Public answers are kept by URL (server/response-cache.ts) and the Flows order for five minutes: every look below asks afresh.
+  let asked23 = 0;
+  const afresh = (path: string) => `${path}${path.includes("?") ? "&" : "?"}t=${++asked23}`;
+  const forgetFlows = () => { (globalThis as { sectionaryFlowOrder?: unknown }).sectionaryFlowOrder = undefined; };
+  const rebuildWall = () => local.db.query("SELECT refresh_wall_shown()");
+  const storesRoute = await import("@/app/api/stores/route");
+  type Seen = { wall: number; search: number; stores: number; sitePages: number; pageBlocks: number; flows: number; flowSteps: number; mcpBlocks: number; mcpStores: number; mcpPages: number };
+  const probe = (await one<{ host: string; url: string; id: string; word: string }>(
+    `SELECT s.host, p.url, b.id, (regexp_match(b.text, '[A-Za-z]{6,}'))[1] AS word FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+     WHERE p.type='home' AND b.viewport='desktop' AND b.text ~ '[A-Za-z]{6,}' AND c.review_status='pending' ORDER BY s.host, b.block_index LIMIT 1`))!;
+  /** What a visitor (signed out, or a signed-in customer) can see of the library, on each of the five surfaces the brief names. */
+  const seen = async (cookie?: string): Promise<Seen> => {
+    forgetFlows();
+    await rebuildWall();
+    const wall = await (await blocksRoute.GET(req(afresh("/api/blocks?limit=5"), { cookie }))).json();
+    const search = await (await blocksRoute.GET(req(afresh(`/api/blocks?limit=5&q=${encodeURIComponent(probe.word)}`), { cookie }))).json();
+    const sites = await (await sitesRoute23.GET(req(afresh("/api/sites?limit=200"), { cookie }))).json();
+    const siteRes = await siteRoute23.GET(req(afresh(`/api/sites/${probe.host}`), { cookie }), ctx({ host: probe.host }));
+    const site = siteRes.status === 200 ? await siteRes.json() : { pages: [], captures: [] };
+    const stores = await (await storesRoute.GET(req(afresh("/api/stores?limit=200"), { cookie }))).json();
+    const page = await (await sitePageRoute.GET(req(afresh(`/api/sites/${probe.host}/page?url=${encodeURIComponent(probe.url)}`), { cookie }), ctx({ host: probe.host }))).json();
+    const flows = await (await sitesRoute23.GET(req(afresh("/api/sites?order=flow&all=1&limit=200"), { cookie }))).json();
+    const flow = await design.storeFlow(probe.host, "desktop");
+    const mcpBlocks = await mcpData.findBlocks({ filters: {}, tags: {}, limit: 5, offset: 0, full: false, origin: base });
+    const mcpStores = await mcpData.findStores({ limit: 50, offset: 0 });
+    const mcpStore = await mcpData.getStore(probe.host, base);
+    return {
+      wall: wall.total as number, search: search.total as number,
+      // A store whose every capture waits is not listed at all, not even as an empty card.
+      stores: (stores.items as unknown[]).length + (sites.items as unknown[]).length + (siteRes.status === 200 ? 1 : 0),
+      sitePages: (sites.items as { pages: unknown[] }[]).reduce((n, i) => n + i.pages.length, 0) + (site.pages as unknown[]).length + (site.captures as unknown[]).length,
+      pageBlocks: (page.desktop as unknown[]).length + (page.mobile as unknown[]).length + (page.shots.desktop ? 1 : 0) + (page.shots.mobile ? 1 : 0),
+      flows: (flows.items as unknown[]).length, flowSteps: flow?.steps.length ?? 0,
+      mcpBlocks: mcpBlocks.total, mcpStores: mcpStores.total, mcpPages: (mcpStore?.pages.length ?? 0) + (mcpStore?.captures.length ?? 0),
+    };
+  };
+  const NOTHING: Seen = { wall: 0, search: 0, stores: 0, sitePages: 0, pageBlocks: 0, flows: 0, flowSteps: 0, mcpBlocks: 0, mcpStores: 0, mcpPages: 0 };
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  const gate = (await one<{ pending: number; superseded: number; captures: number; pages: number; live: number; profiles: number; benchmarks: number; run: string | null; runs: number }>(
+    `SELECT count(*) FILTER (WHERE review_status='pending')::int AS pending, count(*) FILTER (WHERE review_status='rejected' AND reviewed_by='import')::int AS superseded,
+       count(*)::int AS captures, count(DISTINCT page_id)::int AS pages, (SELECT count(*)::int FROM pages WHERE live_capture_id IS NOT NULL) AS live,
+       (SELECT count(*)::int FROM sites WHERE design_profile IS NOT NULL) AS profiles, (SELECT count(*)::int FROM benchmarks) AS benchmarks,
+       min(import_run) AS run, count(DISTINCT import_run)::int AS runs FROM captures`))!;
+  check("after an import every new capture waits: one per page, none approved, all of one harvest run", gate.pending === gate.pages && gate.pending + gate.superseded === gate.captures && gate.live === 0
+    && gate.runs === 1 && /manifests$/.test(gate.run ?? "") && /wait for approval: nothing of them is shown/.test(firstImport), JSON.stringify(gate));
+  check("and no design profile or benchmark was built from them", gate.profiles === 0 && gate.benchmarks === 0, JSON.stringify(gate));
+  const signedOutBefore = await seen();
+  check("signed out, nothing new is visible: not on the wall, in search, on a store page, in a flow, or through the MCP's data", same(signedOutBefore, NOTHING), JSON.stringify(signedOutBefore));
+  const customerBefore = await seen(customer);
+  check("nor to a signed-in customer", same(customerBefore, NOTHING), JSON.stringify(customerBefore));
+  let res23 = await blockRoute.GET(req(`/api/blocks/${probe.id}`), ctx({ id: probe.id }));
+  const res23c = await blockRoute.GET(req(`/api/blocks/${probe.id}`, { cookie: customer }), ctx({ id: probe.id }));
+  check("a waiting block does not open by its id either", res23.status === 404 && res23c.status === 404, `${res23.status} ${res23c.status}`);
+  res23 = await blockRoute.GET(req(`/api/blocks/${probe.id}`, { cookie: staff }), ctx({ id: probe.id }));
+  check("staff open it, to review it, and that answer is never cached", res23.status === 200 && res23.headers.get("cache-control") === "no-store" && (await res23.json()).id === probe.id, String(res23.status));
+
+  const waitingId = (await one<{ id: string }>("SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 AND c.review_status='pending'", [probe.host, probe.url]))!.id;
+  const statuses = async () => (await one<{ sum: string }>("SELECT md5(string_agg(id::text || review_status || coalesce(reviewed_by, ''), ',' ORDER BY id)) AS sum FROM captures"))!.sum;
+  const statusesBefore = await statuses();
+  const refused: number[] = [];
+  for (const cookie of [undefined, customer]) {
+    refused.push((await incomingRoute.GET(req("/api/reviews/incoming", { cookie }))).status, (await incomingRoute.GET(req("/api/reviews/incoming?summary=1", { cookie }))).status,
+      (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision: "approve-clean", run: gate.run } }))).status,
+      (await incomingOneRoute.GET(req(`/api/reviews/incoming/${waitingId}`, { cookie }), ctx({ id: waitingId }))).status,
+      (await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${waitingId}`, { method: "PATCH", cookie, json: { decision: "approve" } }), ctx({ id: waitingId }))).status);
+  }
+  check("signed out, and signed in without is_staff, every incoming route answers 404 and approves nothing", refused.length === 10 && refused.every((code) => code === 404) && (await statuses()) === statusesBefore, refused.join(" "));
+  res23 = await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${waitingId}`, { method: "PATCH", cookie: staff, json: { decision: "approve" }, headers: { "sec-fetch-site": "cross-site" } }), ctx({ id: waitingId }));
+  check("an approval sent from another site is refused", res23.status === 404 && (await statuses()) === statusesBefore, String(res23.status));
+
+  const incoming = async (query = "") => (await incomingRoute.GET(req(`/api/reviews/incoming${query}`, { cookie: staff }))).json();
+  const decideCapture = async (id: string, json: unknown) => {
+    const r = await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }));
+    const body = await r.json();
+    return { ...body, http: r.status };
+  };
+  let summary23 = await incoming("?summary=1");
+  check("staff see how much waits, sorted into piles, run by run", summary23.waiting === gate.pending && summary23.runs.length === 1 && summary23.runs[0].run === gate.run
+    && summary23.problems + summary23.unsure + summary23.clean === gate.pending && summary23.problems > 0 && summary23.clean > 0 && summary23.overdue === 0 && typeof summary23.oldest === "string", JSON.stringify(summary23));
+  const flaggedCaptures = (await one<{ n: number }>("SELECT count(DISTINCT b.capture_id)::int AS n FROM block_reviews r JOIN blocks b ON b.id=r.block_id WHERE r.status='open'"))!.n;
+  check("a capture the rules flagged a block of is in 'problems found'; the rest look clean", summary23.problems === flaggedCaptures && summary23.unsure === 0, `${summary23.problems} ${flaggedCaptures}`);
+  let listed23 = await incoming(`?run=${encodeURIComponent(gate.run!)}&limit=50`);
+  type Listed = { host: string; newStore: boolean; pages: { id: string; pile: string; status: string; live: unknown; findings: unknown[]; blocks: number; run: string }[] };
+  const listedPages = (listed23.items as Listed[]).flatMap((i) => i.pages);
+  check("the pile is listed23 by store, each page a new one with its findings", listed23.pages === gate.pending && listedPages.length === gate.pending && (listed23.items as Listed[]).every((i) => i.newStore)
+    && listedPages.every((pg) => pg.status === "pending" && pg.live === null && pg.blocks > 0 && pg.run === gate.run && (pg.pile === "problems") === (pg.findings.length > 0)), `${listed23.pages} ${listedPages.length}`);
+  const detail = await (await incomingOneRoute.GET(req(`/api/reviews/incoming/${waitingId}`, { cookie: staff }), ctx({ id: waitingId }))).json();
+  check("one page in full: every block as a cut down the page, at both widths", detail.page.id === waitingId && detail.desktop.cuts.length > 0 && detail.desktop.fullHeight > 0
+    && detail.desktop.cuts.every((cut: { top: number; height: number }, i: number, all: { top: number }[]) => cut.height > 0 && (i === 0 || cut.top >= all[i - 1].top)) && detail.liveViews === null && detail.takedown.length === 0,
+    JSON.stringify({ d: detail.desktop?.cuts?.length, m: detail.mobile?.cuts?.length }));
+
+  // Reject and retake need a reason; neither shows anything; both can be taken back.
+  let decided = await decideCapture(waitingId, { decision: "reject" });
+  check("a rejection needs a reason", decided.http === 400 && (await statuses()) === statusesBefore, JSON.stringify(decided));
+  decided = await decideCapture(waitingId, { decision: "reject", note: "A bot wall, not the store" });
+  const captureRow = async (id: string) => (await one<{ review_status: string; reviewed_by: string; review_note: string | null; reviewed_at: string | null }>("SELECT review_status, reviewed_by, review_note, reviewed_at FROM captures WHERE id=$1", [id]))!;
+  let row23 = await captureRow(waitingId);
+  check("a rejected capture is on the record with who and why, and is still shown to nobody", decided.status === "rejected" && decided.was === "pending" && /Nothing changed for users/.test(decided.note)
+    && row23.review_status === "rejected" && row23.reviewed_by === "reviewer@blimp.test" && row23.review_note === "A bot wall, not the store" && Boolean(row23.reviewed_at) && same(await seen(), NOTHING), JSON.stringify(decided));
+  listed23 = await incoming("?status=rejected");
+  check("it left the pile and is listed under what was decided", (await incoming("?summary=1")).waiting === gate.pending - 1
+    && (listed23.items as Listed[]).flatMap((i) => i.pages).filter((pg) => pg.id === waitingId).length === 1 && listed23.pages === 1 + gate.superseded, String(listed23.pages));
+  decided = await decideCapture(waitingId, { decision: "reopen" });
+  check("put back, it waits again", decided.status === "pending" && (await captureRow(waitingId)).review_status === "pending" && (await incoming("?summary=1")).waiting === gate.pending, JSON.stringify(decided));
+  decided = await decideCapture(waitingId, { decision: "retake" });
+  check("a retake needs a reason", decided.http === 400, JSON.stringify(decided));
+  decided = await decideCapture(waitingId, { decision: "retake", note: "Captured mid-load: wait for the hero" });
+  const retake23 = await one<{ id: string; status: string; scope: string; comment: string; reviewer_label: string; reviewer_kind: string }>(
+    "SELECT id, status, scope, comment, reviewer_label, reviewer_kind FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2", [probe.host, probe.url]);
+  check("a retake puts the page on the crawler's list with the reviewer's note, and shows nothing", decided.status === "retake" && /on the crawler's list with your note/.test(decided.note)
+    && retake23?.status === "open" && retake23.scope === "page" && retake23.comment === "Captured mid-load: wait for the hero" && retake23.reviewer_label === "reviewer@blimp.test" && retake23.reviewer_kind === "person"
+    && (await captureRow(waitingId)).review_status === "retake" && same(await seen(), NOTHING), JSON.stringify(retake23));
+  decided = await decideCapture(waitingId, { decision: "reopen" });
+  check("taken back, the capture waits again and its retake is withdrawn", decided.status === "pending" && /retake was withdrawn/.test(decided.note)
+    && (await one<{ status: string }>("SELECT status FROM block_reviews WHERE id=$1", [retake23!.id]))!.status === "rejected", JSON.stringify(decided));
+  await local.db.query("DELETE FROM block_reviews WHERE id=$1", [retake23!.id]); // the sections below count the reviews from here
+
+  // Approve one page: that page, and only that page, is live; its store's facts are published with it.
+  const factsBefore = (await one<{ platform: string | null; title: string | null }>("SELECT platform, title FROM sites WHERE host=$1", [probe.host]))!;
+  decided = await decideCapture(waitingId, { decision: "approve", note: "Checked both widths" });
+  row23 = await captureRow(waitingId);
+  const afterOne = await seen();
+  const onePage23 = (await one<{ live: number; mine: boolean; blocks: number; drift: number }>(
+    `SELECT (SELECT count(*)::int FROM pages WHERE live_capture_id IS NOT NULL) AS live, (SELECT p.live_capture_id=c.id FROM pages p JOIN captures c ON c.page_id=p.id WHERE c.id=$1) AS mine,
+       (SELECT count(*)::int FROM blocks WHERE capture_id=$1) AS blocks, live_capture_drift() AS drift`, [waitingId]))!;
+  check("approving a page makes it live, with who approved it", decided.status === "approved" && decided.live === true && /this is what users see of the page now/.test(decided.note)
+    && row23.review_status === "approved" && row23.reviewed_by === "reviewer@blimp.test" && row23.review_note === "Checked both widths" && onePage23.live === 1 && onePage23.mine && onePage23.drift === 0, JSON.stringify({ decided, onePage23 }));
+  check("that page is on the wall, in search, on its store's page, in its flow and in the MCP's data; no other page is", afterOne.wall > 0 && afterOne.wall <= onePage23.blocks && afterOne.search > 0
+    && afterOne.stores === 3 && afterOne.sitePages === 3 && afterOne.pageBlocks >= onePage23.blocks && afterOne.flows === 1 && afterOne.flowSteps === 1 && afterOne.mcpBlocks === afterOne.wall && afterOne.mcpStores === 1 && afterOne.mcpPages === 2,
+    JSON.stringify({ afterOne, onePage23 }));
+  const factsAfter = (await one<{ platform: string | null; title: string | null }>("SELECT platform, title FROM sites WHERE host=$1", [probe.host]))!;
+  const manifestFacts = (await one<{ platform: string | null; title: string | null }>("SELECT incoming->'site'->>'platform' AS platform, incoming->'site'->>'title' AS title FROM captures WHERE id=$1", [waitingId]))!;
+  check("what the manifest said about the store is published with the approval", same(factsAfter, manifestFacts), `${JSON.stringify(factsBefore)} -> ${JSON.stringify(factsAfter)}`);
+  res23 = await blockRoute.GET(req(`/api/blocks/${probe.id}`), ctx({ id: probe.id }));
+  check("and its blocks open for everyone now", res23.status === 200);
+
+  // The clean pile in one go, a store or a run at a time; a page with a finding is left for a person.
+  listed23 = await incoming("?pile=clean&limit=50");
+  const cleanStore = (listed23.items as Listed[]).find((i) => i.host !== probe.host);
+  let bulk = await (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie: staff, json: { decision: "approve-clean", host: cleanStore?.host } }))).json();
+  check("the clean pages of one store are approved in one go", Boolean(cleanStore) && bulk.approved === cleanStore!.pages.length && bulk.left === 0, JSON.stringify(bulk));
+  bulk = await (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie: staff, json: { decision: "approve-clean", run: gate.run } }))).json();
+  summary23 = await incoming("?summary=1");
+  check("then the clean pages of the whole run; the pages with findings still wait for a person", bulk.approved > 0 && bulk.left === 0 && summary23.clean === 0 && summary23.waiting === summary23.problems
+    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM captures WHERE review_status='approved' AND review_note LIKE 'Approved with the clean pages of %'"))!.n === bulk.approved + cleanStore!.pages.length, JSON.stringify({ bulk, summary23 }));
+  check("a bulk approval names no page with a finding", (await one<{ n: number }>(
+    "SELECT count(*)::int AS n FROM captures c WHERE c.review_status='approved' AND EXISTS (SELECT 1 FROM blocks b JOIN block_reviews r ON r.block_id=b.id WHERE b.capture_id=c.id AND r.status='open') AND c.id<>$1", [waitingId]))!.n === 0);
+  // A person approves the rest page by page (the flags on their blocks stay in the review queue).
+  for (const pg of ((await incoming("?limit=50")).items as Listed[]).flatMap((i) => i.pages)) await decideCapture(pg.id, { decision: "approve" });
+  const allLive = (await one<{ live: number; pending: number; drift: number }>(
+    "SELECT (SELECT count(*)::int FROM pages WHERE live_capture_id IS NOT NULL) AS live, (SELECT count(*)::int FROM captures WHERE review_status='pending') AS pending, live_capture_drift() AS drift"))!;
+  const afterAll = await seen(customer);
+  check("with everything approved every page is live, and the library is there for a customer", allLive.live === gate.pages && allLive.pending === 0 && allLive.drift === 0
+    && afterAll.wall > afterOne.wall && afterAll.flows > 1 && afterAll.mcpStores > 1, JSON.stringify({ allLive, afterAll }));
+  // The older captures that gave way at import: approved late, they are history (their blocks open, the time machine lists
+  // them) and never what a page shows. The sections below pick blocks from them too, as they did before the gate.
+  const older = await rows<{ id: string }>("SELECT id FROM captures WHERE review_status='rejected' AND reviewed_by='import'");
+  const late = [];
+  for (const o of older) late.push(await decideCapture(o.id, { decision: "approve" }));
+  check("an older capture approved late is history: the page keeps showing its newer one", late.length === gate.superseded && late.every((d) => d.status === "approved" && d.live === false && /newer approved capture/.test(d.note))
+    && (await one<{ n: number }>("SELECT live_capture_drift() AS n"))!.n === 0 && (await one<{ n: number }>("SELECT count(*)::int AS n FROM captures WHERE review_status<>'approved'"))!.n === 0, JSON.stringify(late));
+  await rebuildWall();
+  forgetFlows();
+
   // A store with several pages, and blocks to work on: its first desktop blocks in page order.
   const store = (await one<{ host: string; id: string }>(
     "SELECT s.host, s.id FROM sites s JOIN pages p ON p.site_id=s.id GROUP BY s.id ORDER BY count(*) DESC, s.host LIMIT 1"))!;
@@ -437,6 +611,35 @@ try {
     const others = await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'url'<>$1", [c.url]);
     check("and only that page's: the other retakes still wait", others!.n > 0, String(others?.n));
 
+    // ---------------------------------------------------------- 23b. a recapture of a live page waits (brief section 8)
+    const pageKey = [store.host, c.url];
+    const review0 = async (id: string) => (await one<{ block_id: string }>("SELECT block_id FROM block_reviews WHERE id=$1", [id]))!;
+    const newCapture = (await one<{ id: string }>("SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 AND c.review_status='pending'", pageKey))!.id;
+    const liveCapture = async () => (await one<{ id: string }>("SELECT p.live_capture_id AS id FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2", pageKey))!.id;
+    const liveWas = await liveCapture();
+    const blocksOf = async (capture: string) => (await rows<{ id: string }>("SELECT id FROM blocks WHERE capture_id=$1 AND viewport='desktop' ORDER BY block_index, id", [capture])).map((x) => x.id).join(",");
+    const pageShows = async () => ((await (await sitePageRoute.GET(req(afresh(`/api/sites/${store.host}/page?url=${encodeURIComponent(c.url)}`)), ctx({ host: store.host }))).json()).desktop as { id: string }[]).map((x) => x.id).join(",");
+    const decisions = async () => (await one<{ sum: string }>(
+      `SELECT md5(coalesce((SELECT string_agg(id::text || coalesce(block_id::text, '') || status || applied_blocks::text, ',' ORDER BY id) FROM block_reviews WHERE reviewer_label<>'capture rules' AND action<>'retake'), '')
+         || (SELECT string_agg(id::text || wall_hidden::text || coalesce(block_type, '') || tag_source, ',' ORDER BY id) FROM blocks WHERE capture_id=$1)) AS sum`, [liveWas]))!.sum;
+    const decisionsWas = await decisions();
+    await rebuildWall();
+    const ofNew = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE capture_id=$1", [newCapture]))!.n;
+    check("importing a recapture of a live page changes nothing a user sees: the page shows the capture that was live", liveWas !== newCapture && (await pageShows()) === (await blocksOf(liveWas)) && (await ofNew()) === 0
+      && (await blockRoute.GET(req(`/api/blocks/${(await blocksOf(newCapture)).split(",")[0]}`), ctx({ id: (await blocksOf(newCapture)).split(",")[0] }))).status === 404);
+    check("and nothing a reviewer decided about the live page has moved", (await review0(hid1.review.id)).block_id === k1.id && (await hidden(k1.id)));
+    const side = await (await incomingOneRoute.GET(req(`/api/reviews/incoming/${newCapture}`, { cookie: staff }), ctx({ id: newCapture }))).json();
+    check("in Incoming the recapture has the live version beside it, and what changed", side.page.live?.id === liveWas && side.liveViews?.desktop.cuts.length > 0 && side.desktop.cuts.length > 0
+      && side.page.diff && side.page.diff.changed + side.page.diff.added + side.page.diff.removed > 0 && side.newStore === false, JSON.stringify(side.page?.diff));
+    const turn = await decideCapture(newCapture, { decision: "reject", note: "Not better than what is live" });
+    check("rejecting the recapture changes nothing at all", turn.status === "rejected" && /Nothing changed for users/.test(turn.note) && (await liveCapture()) === liveWas && (await pageShows()) === (await blocksOf(liveWas))
+      && (await decisions()) === decisionsWas, JSON.stringify(turn));
+    await decideCapture(newCapture, { decision: "reopen" });
+    const approval = await decideCapture(newCapture, { decision: "approve" });
+    await rebuildWall();
+    check("approved, the recapture is what the page shows", approval.status === "approved" && approval.live === true && /It replaces the capture that was shown/.test(approval.note)
+      && (await liveCapture()) === newCapture && (await pageShows()) === (await blocksOf(newCapture)) && (await ofNew()) > 0, JSON.stringify(approval));
+
     // ---------------------------------------------------------- 16. reviews survive the recapture
     const fresh = await rows<PageBlock>(
       `SELECT b.id, b.viewport, b.block_index FROM blocks b WHERE b.capture_id=(SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
@@ -452,7 +655,7 @@ try {
     let moved = await review(hid1.review.id);
     check("a hidden block is still hidden in the new capture, for the same reason", (await hidden(n1)) && (await reason(n1)) === "review: low-value: Nothing to learn from" && !(await onWall(n1)), String(await reason(n1)));
     check("and its review now covers the new block", moved.status === "applied" && moved.block_id === n1 && JSON.stringify(moved.applied_blocks) === JSON.stringify([n1]), JSON.stringify(moved));
-    check("the importer says what it carried", imported.includes(`${hiddenOnPage - 1} hides and 1 hand-set type carried to the new captures, 1 review waiting on blocks that changed`), imported.split("\n").find((line) => line.startsWith("Done:")));
+    check("the approval says what it carried", approval.note.includes(`${hiddenOnPage - 1} hides and 1 hand-set type carried to the new captures, 1 review waiting on blocks that changed`), approval.note);
     check("a block hidden as blank and captured blank again stays hidden", await hidden(nowOf((await one<PageBlock>("SELECT id, viewport, block_index FROM blocks WHERE id=$1", [c.id]))!)));
 
     now = await tagging(n2);
@@ -993,6 +1196,11 @@ try {
         await writeFile(resolve(to, "manifest.json"), JSON.stringify(again));
         const hiddenBefore = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE wall_hidden"))!.n;
         const imported = (await run("npm", ["run", "-s", "import", "--", resolve(dir, "rules")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+        // The new capture waits; the rules flagged it at import. Approving it is what withdraws the old capture's flags and carries the reviews.
+        const waiting22 = (await one<{ id: string }>("SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 AND c.review_status='pending'", [tall.host, tall.url]))!.id;
+        const waits = (await one<{ status: string }>("SELECT status FROM block_reviews WHERE id=$1", [tall.flag]))!.status;
+        const approved22 = await decideCapture(waiting22, { decision: "approve" });
+        check("until the recapture is approved the old capture's rule flag still waits; approving it makes it the live one", waits === "open" && approved22.live === true, `${waits} ${JSON.stringify(approved22)}`);
         const fresh = await rows<Row>(`SELECT b.id, b.viewport, b.block_index FROM blocks b WHERE b.capture_id=(SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
           WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1)`, [tall.host, tall.url]);
         const nowOf = (old: Row) => fresh.find((f) => f.viewport === old.viewport && f.block_index === old.block_index)!.id;
@@ -1013,14 +1221,19 @@ try {
         check("a block that came back taller than three screens is flagged on the new capture", others.length === 0 && reflag?.reviewer_label === "capture rules" && reflag.status === "open"
           && reflag.action === "hide" && reflag.issue === "whole-page" && /^5,000px tall/.test(reflag.comment ?? ""), JSON.stringify(reflag));
         const openRuleFlags = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM block_reviews r WHERE r.reviewer_label='capture rules' AND r.status='open' AND r.block_id=ANY($1::uuid[])`, [`{${fresh.map((f) => f.id).join(",")}}`]))!.n;
-        check("the importer says so, and again the rules hid nothing", new RegExp(`flagged for review by the capture rules: ${tallNow} whole-page`).test(imported) && openRuleFlags === tallNow
+        // At import nothing had been carried yet, so every tall block was flagged; the flags on the two that then took a decision from the capture before were withdrawn.
+        const tallAtImport = again.blocks.filter((m) => m.height > (m.viewport === "mobile" ? 2436 : 2700)).length;
+        const settled = (await on(nowOf(fb))).concat(await on(nowOf(fc))).filter((r) => r.reviewer_label === "capture rules");
+        check("a rule's flag on a block that a carried decision came to is withdrawn", settled.length === tallAtImport - tallNow && settled.every((r) => r.status === "rejected" && r.resolved_by === "import"
+          && /decided before its page was captured again/.test(r.resolution_note ?? "")), JSON.stringify(settled.map((r) => [r.status, r.resolution_note])));
+        check("the importer says so, and again the rules hid nothing", new RegExp(`flagged for review by the capture rules: ${tallAtImport} whole-page`).test(imported) && openRuleFlags === tallNow
           && (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE wall_hidden"))!.n === hiddenBefore + 1 && (await hidden(nowOf(fa))) && !(await hidden(nowOf(fd))),
           imported.split("\n").find((line) => line.startsWith("Done:")));
 
         // Marked parts, across the recapture.
         const answered = (await rows<Review>("SELECT * FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2 ORDER BY created_at DESC LIMIT 1", [tall.host, tall.url]))[0];
         check("the retake is answered, and says a part was marked to check in the new capture", answered?.status === "applied"
-          && /^Captured again on \d{4}-\d\d-\d\d\. One part was marked: check it in the new capture\.$/.test(answered.resolution_note ?? ""), JSON.stringify(answered?.resolution_note));
+          && /^Captured again on \d{4}-\d\d-\d\d\. The new capture waits in Incoming for approval\. One part was marked: check it in the new capture\.$/.test(answered.resolution_note ?? ""), JSON.stringify(answered?.resolution_note));
         const carried = await review(hidA.review.id);
         check("on a block that came back the same, its marked part is as it was", carried.block_id === nowOf(fa) && carried.regions.length === 1 && carried.regions[0].earlier === undefined);
         const moved = await review(flagB.review.id);
@@ -1104,6 +1317,49 @@ try {
         check("and a person hides it", out.hidden === true && (await hidden(strip2.id)) && out.review?.status === "applied", JSON.stringify(out).slice(0, 200));
       }
     }
+  }
+
+  // ------------------------------------------------------------ 24. taking a live page down (brief sections 8 and 9)
+  // A store with two pages users see, each with one approved capture: nothing to fall back to.
+  const down = (await one<{ host: string; site_id: string }>(
+    `SELECT s.host, s.id AS site_id FROM sites s JOIN pages p ON p.site_id=s.id AND p.live_capture_id IS NOT NULL
+     WHERE NOT EXISTS (SELECT 1 FROM captures x JOIN pages xp ON xp.id=x.page_id WHERE xp.site_id=s.id AND x.id<>xp.live_capture_id)
+       AND NOT EXISTS (SELECT 1 FROM pages hp WHERE hp.site_id=s.id AND hp.type NOT IN ('home', 'collection', 'product', 'cart'))
+     GROUP BY s.id HAVING count(*)=2 ORDER BY s.host LIMIT 1`));
+  if (!down) check("a fixture store with exactly two live pages and no older captures", false);
+  else {
+    const [first, last] = await rows<{ id: string; url: string; type: string }>("SELECT p.live_capture_id AS id, p.url, p.type FROM pages p WHERE p.site_id=$1 ORDER BY p.url", [down.site_id]);
+    const liveOf = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE site_id=$1 AND live_capture_id IS NOT NULL", [down.site_id]))!.n;
+    const blocksWere = (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks"))!.n;
+    let take = await decideCapture(first.id, { decision: "reject", note: "A bot wall got through" });
+    check("taking down a page that is a step of the store's flow, with nothing to fall back to, needs a second confirmation", take.http === 409 && take.code === "CONFIRM_REQUIRED"
+      && take.checks.map((k: { code: string }) => k.code).join() === "page-gone,flow-step" && new RegExp(`the ${first.type} page, a step in ${down.host}'s flow`).test(take.error) && (await liveOf()) === 2, JSON.stringify(take));
+    take = await decideCapture(first.id, { decision: "reject", note: "A bot wall got through", confirm: ["flow-step"] });
+    const recorded = (await one<{ review_status: string; reviewed_by: string; review_note: string; review_checks: { code: string; overridden?: boolean }[] }>(
+      "SELECT review_status, reviewed_by, review_note, review_checks FROM captures WHERE id=$1", [first.id]))!;
+    check("confirmed, the page comes down; what was warned and overridden is on the record with who and why", take.status === "rejected" && /Taken down: the page is not shown until a new capture is approved/.test(take.note)
+      && (await liveOf()) === 1 && recorded.review_status === "rejected" && recorded.reviewed_by === "reviewer@blimp.test" && recorded.review_note === "A bot wall got through"
+      && recorded.review_checks.some((k) => k.code === "flow-step" && k.overridden === true) && recorded.review_checks.some((k) => k.code === "page-gone" && !k.overridden), JSON.stringify({ take, recorded }));
+    take = await decideCapture(last.id, { decision: "retake", note: "Capture it again", confirm: ["flow-step"] });
+    check("taking down a store's last page is refused until the reviewer confirms the store should come off the site", take.http === 409 && take.checks.some((k: { code: string; confirm: boolean }) => k.code === "store-gone" && k.confirm)
+      && /the store comes off the site/.test(take.error) && (await liveOf()) === 1, JSON.stringify(take));
+    take = await decideCapture(last.id, { decision: "retake", note: "Capture it again", confirm: ["flow-step", "store-gone"] });
+    forgetFlows();
+    await rebuildWall();
+    const gone = await (await sitesRoute23.GET(req(afresh(`/api/sites?order=flow&all=1&limit=200`)))).json();
+    check("confirmed, the store is off the wall and out of the flows, and its page is on the crawler's list", take.status === "retake" && (await liveOf()) === 0
+      && (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n === 0 && !(gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host)
+      // One retake waits for the page: this one, or the one that was already waiting (then the answer says so).
+      && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2", [down.host, last.url]))!.n === 1
+      && /on the crawler's list with your note|a retake of this page was already waiting/.test(take.note),
+      JSON.stringify({ status: take.status, note: take.note, live: await liveOf(), wall: (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n,
+        inFlows: (gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host),
+        retakes: await rows("SELECT status, comment, reviewer_label FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1", [down.host]) }));
+    check("a takedown deletes nothing: every block is still there", (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks"))!.n === blocksWere);
+    await decideCapture(first.id, { decision: "reopen" });
+    await decideCapture(last.id, { decision: "reopen" });
+    const back = [await decideCapture(first.id, { decision: "approve" }), await decideCapture(last.id, { decision: "approve" })];
+    check("put back and approved again, both pages are live", back.every((d) => d.live === true) && (await liveOf()) === 2 && (await one<{ n: number }>("SELECT live_capture_drift() AS n"))!.n === 0, JSON.stringify(back));
   }
 } catch (error) {
   console.error(error);

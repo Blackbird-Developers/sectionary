@@ -53,7 +53,7 @@ export const SITE_PICK = "site-review";
 export type CaptureKey = { host: string; url: string; viewport: string; index: number; top: number; height: number; type: string };
 
 /** One warning raised before a hide. `confirm`: the reviewer must say "anyway". `opensRetake`: a page retake is opened too. */
-export type ReviewCheck = { code: "page-fault" | "covers-page" | "empties-store" | "flow-step"; message: string; confirm: boolean; opensRetake: boolean; overridden?: boolean };
+export type ReviewCheck = { code: "page-fault" | "covers-page" | "empties-store" | "flow-step" | "page-gone" | "store-gone"; message: string; confirm: boolean; opensRetake: boolean; overridden?: boolean };
 
 /**
  * The page types that are a step in a store's flow, in the order a shopper walks them. The same
@@ -102,6 +102,39 @@ export function hideChecks(f: HideFacts): ReviewCheck[] {
     checks.push({ code: "flow-step", confirm: false, opensRetake: false,
       message: `It is on the ${f.pageType} page, a step in ${f.host}'s flow, and stays there: a hide only takes it off the wall.${retake ? "" : " If the page looks wrong in the flow, ask for a page retake."}` });
   }
+  return checks;
+}
+
+export type TakedownFacts = {
+  host: string;
+  /** The type of the page (home, product…). */
+  pageType: string | null;
+  /** The capture is the one users see of its page. A capture that is only waiting, or older than the live one, takes nothing down. */
+  live: boolean;
+  /** The page has an older approved capture, which becomes the live one again. */
+  fallback: boolean;
+  /** The store has another page users can see. */
+  otherPages: boolean;
+};
+
+/**
+ * What to tell the reviewer before a capture users see is taken down (rejected, or sent for a
+ * retake). A single block can never be taken off its page; the page as a whole can, and then:
+ *   - with an older approved capture, that one shows again and nothing is lost: no warning;
+ *   - without one the page disappears from its store's profile: said, and the reason the reviewer
+ *     gives is required anyway;
+ *   - if it is a step of the store's flow (home, collection, product, cart), the flow loses that
+ *     step: a second confirmation;
+ *   - if it is the store's last page, the store comes off the site: refused unless confirmed.
+ */
+export function takedownChecks(f: TakedownFacts): ReviewCheck[] {
+  if (!f.live || f.fallback) return [];
+  const checks: ReviewCheck[] = [{ code: "page-gone", confirm: false, opensRetake: false,
+    message: `This is the only approved capture of the page, so the page disappears from ${f.host}'s profile until a new capture is approved.` }];
+  if (isFlowPage(f.pageType)) checks.push({ code: "flow-step", confirm: true, opensRetake: false,
+    message: `It is the ${f.pageType} page, a step in ${f.host}'s flow: the flow loses that step.` });
+  if (!f.otherPages) checks.push({ code: "store-gone", confirm: true, opensRetake: false,
+    message: `It is the last page of ${f.host} users can see: the store comes off the site.` });
   return checks;
 }
 

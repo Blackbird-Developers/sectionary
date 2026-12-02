@@ -1,4 +1,5 @@
 import type { SiteDesign } from "@/contracts/api";
+import { STORE_SHOWN } from "@/server/sites";
 import type { Viewport } from "@/contracts/block";
 import type { Benchmark, StoreDesignProfile } from "@/contracts/design";
 import type { PageStyles } from "@/contracts/manifest";
@@ -19,7 +20,7 @@ export const normalHost = (host: string) => host.trim().toLowerCase().replace(/^
 
 async function siteOf(sql: Sql, host: string) {
   const h = normalHost(host);
-  const [site] = await sql`SELECT id, host, brand, industry, design_profile, design_profile_at FROM sites WHERE host=${h} OR host=${`www.${h}`} ORDER BY host=${h} DESC LIMIT 1`;
+  const [site] = await sql`SELECT id, host, brand, industry, design_profile, design_profile_at FROM sites WHERE (host=${h} OR host=${`www.${h}`}) AND ${STORE_SHOWN(sql)} ORDER BY host=${h} DESC LIMIT 1`;
   return site ?? null;
 }
 
@@ -81,9 +82,9 @@ export type PageProfile = {
 };
 
 /**
- * The page profile (L2) of a store's page type: the latest capture with page
- * styles of the page of that type captured most recently; failing that, the
- * latest capture at all, with null profiles and a note.
+ * The page profile (L2) of a store's page type: the latest approved capture with
+ * page styles of the page of that type captured most recently; failing that, the
+ * latest approved capture at all, with null profiles and a note.
  */
 export async function pageProfile(host: string, pageType: string, viewport?: Viewport): Promise<PageProfile | null> {
   const sql = database();
@@ -91,7 +92,7 @@ export async function pageProfile(host: string, pageType: string, viewport?: Vie
   if (!site) return null;
   const rows = await sql`
     SELECT p.url, c.captured_at, c.page_styles FROM pages p JOIN captures c ON c.page_id = p.id
-    WHERE p.site_id = ${site.id} AND p.type = ${pageType}
+    WHERE p.site_id = ${site.id} AND p.type = ${pageType} AND c.review_status = 'approved'
     ORDER BY (c.page_styles IS NOT NULL) DESC, c.captured_at DESC, p.url`;
   if (!rows.length) return null;
   const [best] = rows;
@@ -118,14 +119,14 @@ export type FlowStep = {
   more_blocks: number;
 };
 
-/** Home, collection, product, cart: each page's latest capture, its blocks in order. Pages the store lacks are left out. */
+/** Home, collection, product, cart: each page's live capture (the newest approved one), its blocks in order. Pages the store lacks are left out. */
 export async function storeFlow(host: string, viewport: Viewport): Promise<{ host: string; steps: FlowStep[]; missing: string[] } | null> {
   const sql = database();
   const site = await siteOf(sql, host);
   if (!site) return null;
   const pages = await sql`
     SELECT DISTINCT ON (p.type) p.type, p.url, c.id AS capture_id, c.captured_at
-    FROM pages p JOIN LATERAL (SELECT * FROM captures WHERE page_id = p.id ORDER BY captured_at DESC LIMIT 1) c ON true
+    FROM pages p JOIN captures c ON c.id = p.live_capture_id
     WHERE p.site_id = ${site.id} AND p.type = ANY(${pgArray(FLOW_PAGE_TYPES)}::text[])
     ORDER BY p.type, c.captured_at DESC, p.url`;
   const steps: FlowStep[] = [];
@@ -156,7 +157,7 @@ export async function benchmarks(q: BenchmarkQuery): Promise<{ rows: Benchmark[]
     sql`SELECT * FROM benchmarks WHERE industry = ${q.industry} AND page_type = ${q.pageType} AND viewport = ${q.viewport}
       AND (${metrics}::text[] IS NULL OR metric = ANY(${metrics}::text[])) ORDER BY metric LIKE 'block:%', metric`,
     // Stores with a captured page of this type (any type for "all") and blocks at this viewport.
-    sql`SELECT count(DISTINCT s.id)::int AS stores FROM sites s JOIN pages p ON p.site_id = s.id JOIN captures c ON c.page_id = p.id
+    sql`SELECT count(DISTINCT s.id)::int AS stores FROM sites s JOIN pages p ON p.site_id = s.id JOIN captures c ON c.id = p.live_capture_id
       WHERE (${q.industry} = 'all' OR s.industry = ${q.industry}) AND (${q.pageType} = 'all' OR p.type = ${q.pageType})
         AND EXISTS (SELECT 1 FROM blocks b WHERE b.capture_id = c.id AND b.viewport = ${q.viewport})`,
   ]);

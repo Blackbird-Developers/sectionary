@@ -81,6 +81,8 @@ try {
     const { stdout } = await run("npm", ["run", "-s", "import", "--", dir], { cwd: platform, env, shell: true, maxBuffer: 1 << 26 });
     console.log(stdout.trim().split("\n").filter((l) => l.startsWith("Done")).join("\n"));
   }
+  // Nothing imported is shown, or found by search, until it is approved (migration 0026): approve the lot, as a first import is.
+  await run("npm", ["run", "-s", "approve", "--", "--all", "--by", "acceptance", "--apply"], { cwd: platform, env, shell: true, maxBuffer: 1 << 26 });
   const [{ count: blocks }] = (await local.db.query<{ count: number }>("SELECT count(*)::int AS count FROM blocks")).rows;
   const [{ count: sites }] = (await local.db.query<{ count: number }>("SELECT count(*)::int AS count FROM sites")).rows;
 

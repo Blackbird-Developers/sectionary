@@ -53,6 +53,9 @@ before(async () => {
   sql = postgres(local.url, { max: 2, prepare: false, onnotice: () => {} });
   await run("npx", ["tsx", "src/import.ts", resolve(import.meta.dirname, "../../fixtures/manifests")],
     { cwd: resolve(import.meta.dirname, ".."), env: { ...process.env, DATABASE_URL: local.url }, shell: true, maxBuffer: 1 << 26 });
+  // Nothing imported is shown until it is approved (migration 0026): approve the lot, as a first import is.
+  await run("npx", ["tsx", "src/approve.ts", "--all", "--by", "test", "--apply"],
+    { cwd: resolve(import.meta.dirname, ".."), env: { ...process.env, DATABASE_URL: local.url }, shell: true, maxBuffer: 1 << 26 });
 });
 after(async () => { await sql?.end(); await local?.stop(); });
 

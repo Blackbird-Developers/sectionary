@@ -24,7 +24,35 @@ export function toStore(r: Record<string, unknown>, n = 1): Store {
  * machine ("desktop.jpg") and the full image may be split into slices, so
  * neither is usable here. Null without an upload: the preview stacks the blocks.
  */
-const shotOf = (viewport: { image?: { thumbnail?: string | null } | null } | null | undefined) => viewport?.image?.thumbnail ?? null;
+export const shotOf = (viewport: { image?: { thumbnail?: string | null } | null } | null | undefined) => viewport?.image?.thumbnail ?? null;
+
+/**
+ * A store users may see, over a `sites` row under `alias`: one with a page that is live, or one never
+ * captured at all (the ranked list holds stores the crawler has not reached, shown with no pages as
+ * before). What it leaves out is a store whose every capture still waits in /review/incoming, or
+ * was rejected or taken down (migration 0026): a new store is not announced by an empty card before
+ * anyone approved a page of it, and a store taken off the site is off its lists too.
+ */
+export const STORE_SHOWN = (sql: Sql, alias = "sites") => sql`(EXISTS (SELECT 1 FROM pages vp WHERE vp.site_id=${sql(alias)}.id AND vp.live_capture_id IS NOT NULL)
+  OR NOT EXISTS (SELECT 1 FROM pages vp JOIN captures vc ON vc.page_id=vp.id WHERE vp.site_id=${sql(alias)}.id))`;
+
+/** A capture's viewport as the importer stores it, once the image pipeline has run (viewportWithImage in platform/src/import.ts). */
+export type StoredViewport = {
+  image?: { src?: string | null; width?: number; height?: number; thumbnail?: string | null; slices?: { index: number; src: string; width: number; height: number }[] | null } | null;
+} | null;
+
+/**
+ * The files of a viewport's full-page screenshot, top to bottom, with their
+ * pixel sizes: one WebP, or its slices when the page is taller than WebP
+ * allows. Null when the pipeline has not uploaded one.
+ */
+export function shotsOf(viewport: StoredViewport): { src: string; w: number; h: number }[] | null {
+  const image = viewport?.image;
+  if (!image) return null;
+  const slices = (image.slices ?? []).filter((s) => s?.src && s.width > 0 && s.height > 0);
+  if (slices.length > 0) return [...slices].sort((a, b) => a.index - b.index).map((s) => ({ src: s.src, w: s.width, h: s.height }));
+  return image.src && image.width && image.height ? [{ src: image.src, w: image.width, h: image.height }] : null;
+}
 
 declare global {
   // On globalThis: one order for every copy of this module Next.js loads.
@@ -36,9 +64,9 @@ const FLOW_ORDER_MS = 5 * 60_000;
 
 /**
  * Every captured store in Flows order, with the index's counts (lib/flows.ts).
- * One query over every page's latest capture, far lighter than the pages
+ * One query over every page's live capture (its newest approved one), far lighter than the pages
  * themselves: it reads which page types have a shot to show (shotOf, above)
- * and nothing else. A store with no capture has no flow and is left out.
+ * and nothing else. A store with no approved capture has no flow and is left out.
  */
 export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
   const kept = globalThis.sectionaryFlowOrder;
@@ -47,7 +75,7 @@ export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
     const rows = await sql`SELECT s.id, s.host, s.brand, s.rank, string_agg(DISTINCT p.type, ',') FILTER (WHERE c.shown) AS shown
       FROM sites s JOIN pages p ON p.site_id=s.id
       JOIN LATERAL (SELECT coalesce(NULLIF(desktop->'image'->>'thumbnail',''), NULLIF(mobile->'image'->>'thumbnail','')) IS NOT NULL AS shown
-        FROM captures WHERE page_id=p.id ORDER BY captured_at DESC LIMIT 1) c ON true
+        FROM captures WHERE id=p.live_capture_id) c ON true
       GROUP BY s.id`;
     return flowOrder(rows.map((r) => ({
       id: r.id as string, host: r.host as string, brand: (r.brand as string | null) ?? (r.host as string), rank: r.rank as number | null,
@@ -62,12 +90,12 @@ export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
   return order;
 }
 
-/** Every page of these sites at its latest capture, with full-page shots and block counts, keyed by site id. */
+/** Every page of these sites at its live capture (the newest approved one), with full-page shots and block counts, keyed by site id. A page with nothing approved is left out. */
 export async function latestPages(sql: Sql, siteIds: string[]): Promise<Map<string, SiteProfile["pages"]>> {
   const rows = siteIds.length
     ? await sql`SELECT p.site_id,p.url,p.type,p.title,c.captured_at,c.desktop,c.mobile,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=c.id) AS blocks
-        FROM pages p JOIN LATERAL (SELECT * FROM captures WHERE page_id=p.id ORDER BY captured_at DESC LIMIT 1) c ON true
+        FROM pages p JOIN captures c ON c.id=p.live_capture_id
         WHERE p.site_id=ANY(${pgArray(siteIds)}::uuid[]) ORDER BY p.type,p.url`
     : [];
   const bySite = new Map<string, SiteProfile["pages"]>();

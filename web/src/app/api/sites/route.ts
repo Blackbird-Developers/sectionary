@@ -1,5 +1,5 @@
 import { apiError, database, pgArray, PUBLIC_CACHE } from "@/server/db";
-import { latestPages, siteFlowOrder, toStore } from "@/server/sites";
+import { latestPages, siteFlowOrder, STORE_SHOWN, toStore } from "@/server/sites";
 import { cachedJson, keyOf } from "@/server/response-cache";
 
 export const runtime = "nodejs";
@@ -43,7 +43,7 @@ export async function GET(request: Request) {
     return await cachedJson(keyOf(url), PUBLIC_CACHE, () => inTurn(async () => {
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
     const offset = Math.max(0, Number(url.searchParams.get("cursor")) || 0);
-    const rows = await sql`SELECT *, count(*) OVER()::int AS total FROM sites ORDER BY rank ASC NULLS LAST, host LIMIT ${limit} OFFSET ${offset}`;
+    const rows = await sql`SELECT *, count(*) OVER()::int AS total FROM sites WHERE ${STORE_SHOWN(sql)} ORDER BY rank ASC NULLS LAST, host LIMIT ${limit} OFFSET ${offset}`;
     const pages = await latestPages(sql, rows.map((r) => r.id as string));
     const items = rows.map((r, i) => ({ store: toStore(r, offset + i + 1), pages: pages.get(r.id) ?? [] }));
     const total = rows[0]?.total ?? 0;

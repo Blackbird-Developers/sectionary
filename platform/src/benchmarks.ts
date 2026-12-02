@@ -181,12 +181,12 @@ export function computeBenchmarks(pages: PageFacts[], minN = MIN_BENCHMARK_N): B
 
 // ---------------------------------------------------------------- the database
 
-/** Every latest capture of every page, both viewports, with what the metrics need. */
+/** The live capture of every page (its newest approved one, migration 0026), both viewports, with what the metrics need. */
 export async function pageFacts(sql: postgres.Sql): Promise<PageFacts[]> {
   const rows = await sql`
     WITH latest AS (
-      SELECT DISTINCT ON (c.page_id) c.id, c.page_id, c.desktop, c.mobile, c.page_styles
-      FROM captures c ORDER BY c.page_id, c.captured_at DESC
+      SELECT c.id, c.page_id, c.desktop, c.mobile, c.page_styles
+      FROM captures c JOIN pages lp ON lp.live_capture_id = c.id
     )
     SELECT s.host, s.industry, p.type AS page_type, vp.viewport,
       (CASE vp.viewport WHEN 'desktop' THEN l.desktop ELSE l.mobile END)->>'fullHeight' AS full_height,

@@ -10,9 +10,10 @@ import sharp from "sharp";
 import { RULE_LIMITS, RULES_REVIEWER } from "../../web/src/lib/review-rules.js";
 import { startLocalDb, type LocalDb } from "./local-db.js";
 import {
-  blocksFromFiles, differingOf, factsOf, flagCapture, flaggedLine, flagsAt, flagSuspects, NOTHING_DONE, outcomeLine, scoreReport, scoreRules, suspectsAmong, sweepRules, withdrawRuleFlags,
+  blocksFromFiles, differingOf, factsOf, flagCapture, flaggedLine, flagsAt, flagSuspects, NOTHING_DONE, outcomeLine, scoreReport, scoreRules, suspectsAmong, sweepRules,
   type RuleBlock,
 } from "./rule-flags.js";
+import { withdrawRuleFlags } from "../../web/src/server/recapture.ts";
 
 const flat = (width: number, height: number, colour = "#f4f1ea") => sharp({ create: { width, height, channels: 3, background: colour } });
 /** A flat block with a patch of another colour covering `share` of it: a photo in a banner, or a line of text on a page. */
@@ -178,7 +179,7 @@ test("the rules flag a block once, however often they run", async () => {
 test("when the page is captured again the waiting rule flags go, and the rules look at the new capture", async () => {
   // A person decided one of them first: that decision is theirs and stays.
   await client`UPDATE block_reviews SET status = 'rejected', resolved_by = 'ana@blimp.test', resolved_at = now(), resolution_note = 'Kept on the wall.' WHERE block_id = ${ids.sliver}`;
-  assert.equal(await withdrawRuleFlags(db, capture, "2026-12-01"), 2);
+  assert.equal(await client.begin((tx) => withdrawRuleFlags(tx, capture, "2026-12-01")), 2);
   const [tall] = await reviewsOn(ids.tall);
   assert.deepEqual([tall.status, tall.resolved_by], ["rejected", "import"]);
   assert.equal(tall.resolution_note, "Withdrawn: this page was captured again on 2026-12-01, and the rules looked at the new capture.");
@@ -200,7 +201,7 @@ test("when the page is captured again the waiting rule flags go, and the rules l
 
 test("asked to, blank and sliver hide what they find: off the wall, on the record, with a retake for a blank page; whole-page only flags", async () => {
   const [{ id: next }] = await client`INSERT INTO captures (page_id, captured_at) VALUES (${page}, now()) RETURNING id`;
-  await withdrawRuleFlags(db, capture, "2026-12-02");
+  await client.begin((tx) => withdrawRuleFlags(tx, capture, "2026-12-02"));
   await addBlock(next, "h-blank", 0, { text: "Shop New arrivals Sale Cart" });
   await addBlock(next, "h-blank-too", 1);
   await addBlock(next, "h-sliver", 2, { height: 30 });
@@ -247,13 +248,13 @@ test("a rule's own hide is taken back when the page is captured again; one a per
   // A person hid the tall block the rule had flagged: from then on it is a person's hide.
   await client`UPDATE block_reviews SET status = 'applied', resolved_by = 'ana@blimp.test', resolved_at = now(), applied_blocks = ARRAY[${ids["h-tall"]}::uuid] WHERE block_id = ${ids["h-tall"]}`;
   await client`UPDATE blocks SET wall_hidden = true WHERE id = ${ids["h-tall"]}`;
-  assert.equal(await withdrawRuleFlags(db, capture, "2026-12-03"), 3, "the two blank hides and the sliver hide");
+  assert.equal(await client.begin((tx) => withdrawRuleFlags(tx, capture, "2026-12-03")), 3, "the two blank hides and the sliver hide");
   for (const name of ["h-blank", "h-blank-too", "h-sliver"]) {
     assert.equal((await hiddenOf(ids[name])).wall_hidden, false, name);
     const [hide] = await reviewsOn(ids[name]);
     assert.deepEqual([hide.status, hide.resolved_by, hide.applied_blocks], ["rejected", "import", []], name);
     assert.match(hide.resolution_note, /^Withdrawn: this page was captured again on 2026-12-03/);
   }
-  assert.equal((await hiddenOf(ids["h-tall"])).wall_hidden, true, "a person's hide stays for the importer to carry");
+  assert.equal((await hiddenOf(ids["h-tall"])).wall_hidden, true, "a person's hide stays, to be carried when the new capture is approved");
   assert.equal((await reviewsOn(ids["h-tall"]))[0].status, "applied");
 });

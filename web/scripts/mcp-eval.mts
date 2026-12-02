@@ -85,6 +85,8 @@ const local = await startLocalDb();
 Object.assign(process.env, { DATABASE_URL: local.url, PLAN_GATES: "on", DATABASE_POOL_MAX: "1", S3_PUBLIC_BASE_URL: "https://cdn.test" });
 const env = { ...process.env };
 await run("npm", ["run", "-s", "import", "--", fixtures], { cwd: platform, env, shell: true, maxBuffer: 1 << 26 });
+// Nothing imported is shown until it is approved (migration 0026): approve the lot, as a first import is.
+await run("npm", ["run", "-s", "approve", "--", "--all", "--by", "eval", "--apply"], { cwd: platform, env, shell: true, maxBuffer: 1 << 26 });
 await run("npm", ["run", "-s", "profile-sites"], { cwd: platform, env, shell: true });
 await run("npm", ["run", "-s", "benchmarks"], { cwd: platform, env, shell: true });
 

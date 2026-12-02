@@ -37,7 +37,10 @@ const check = (name: string, ok: boolean, detail = "") => {
 
 try {
   await run("npm", ["run", "-s", "import", "--", resolve(here, "../../fixtures/manifests")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
-  const blockIds = (await local.db.query<{ id: string }>("SELECT id FROM blocks ORDER BY id LIMIT 2")).rows.map((r) => r.id);
+  // Nothing imported is shown until it is approved (migration 0026): approve the lot, as a first import is.
+  await run("npm", ["run", "-s", "approve", "--", "--all", "--by", "acceptance", "--apply"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
+  // Blocks users can see: an older capture that gave way at import was never approved, and its blocks cannot be saved.
+  const blockIds = (await local.db.query<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved' ORDER BY b.id LIMIT 2")).rows.map((r) => r.id);
   const host = (await local.db.query<{ host: string }>("SELECT host FROM sites ORDER BY host LIMIT 1")).rows[0]?.host;
   check("fixtures imported (two blocks and a site)", blockIds.length === 2 && Boolean(host));
 

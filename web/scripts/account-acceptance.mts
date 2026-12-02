@@ -100,7 +100,9 @@ const check = (name: string, ok: boolean, detail = "") => {
 
 try {
   await run("npm", ["run", "-s", "import", "--", resolve(here, "../../fixtures/manifests")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
-  const blockIds = (await local.db.query<{ id: string }>("SELECT id FROM blocks ORDER BY id LIMIT 3")).rows.map((r) => r.id);
+  // Nothing imported is shown until it is approved (migration 0026): approve the lot, as a first import is.
+  await run("npm", ["run", "-s", "approve", "--", "--all", "--by", "acceptance", "--apply"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
+  const blockIds = (await local.db.query<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved' ORDER BY b.id LIMIT 3")).rows.map((r) => r.id);
   check("fixtures imported", blockIds.length === 3);
 
   const accounts = await import("@/server/accounts");

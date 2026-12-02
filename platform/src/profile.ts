@@ -16,12 +16,12 @@ import type { Viewport } from "../../web/src/contracts/block.js";
 import type { PageStyles } from "../../web/src/contracts/manifest.js";
 import { buildDesignProfile, type ProfileInput } from "./design-profile.js";
 
-/** The inputs for one store: per page type, the latest capture that carries page styles. */
+/** The inputs for one store: per page type, the latest approved capture that carries page styles (one still waiting for approval is not read). */
 export async function profileInputs(sql: postgres.Sql, siteId: string): Promise<ProfileInput[]> {
   const rows = await sql`
     SELECT DISTINCT ON (p.type) p.type, p.url, c.id AS capture_id, c.captured_at, c.page_styles
     FROM captures c JOIN pages p ON p.id = c.page_id
-    WHERE p.site_id = ${siteId} AND c.page_styles IS NOT NULL
+    WHERE p.site_id = ${siteId} AND c.page_styles IS NOT NULL AND c.review_status = 'approved'
     ORDER BY p.type, c.captured_at DESC, p.url`;
   if (!rows.length) return [];
   // Product imagery: the most common image ratio of each block that shows a price or product cards, on product and collection pages.
@@ -46,7 +46,7 @@ export async function profileSites(sql: postgres.Sql, opts: { host?: string; log
   const sites = await sql`
     SELECT s.id, s.host FROM sites s
     WHERE (${host}::text IS NULL OR s.host = ${host})
-      AND EXISTS (SELECT 1 FROM pages p JOIN captures c ON c.page_id = p.id WHERE p.site_id = s.id AND c.page_styles IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM pages p JOIN captures c ON c.page_id = p.id WHERE p.site_id = s.id AND c.page_styles IS NOT NULL AND c.review_status = 'approved')
     ORDER BY s.host`;
   let written = 0;
   for (const site of sites) {

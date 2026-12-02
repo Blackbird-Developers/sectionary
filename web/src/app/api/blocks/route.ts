@@ -86,7 +86,7 @@ async function answer(url: URL, sql: ReturnType<typeof database>, filters: Block
     return { body: { items: [], blocks: [], generatedAt: new Date().toISOString(), nextCursor: null, total: counts.total, facets: counts.facets, nearMiss: counts.nearMiss } };
   }
 
-  // Latest capture of each page only.
+  // The live capture of each page only: its newest approved one (migration 0026).
   //
   // A query that names a store keeps page order within each capture, so that
   // store's blocks arrive ready for its page viewer and flow view.
