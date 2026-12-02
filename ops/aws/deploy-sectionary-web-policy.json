@@ -6,6 +6,12 @@
       "Effect": "Allow",
       "Action": ["ecs:UpdateService", "ecs:DescribeServices"],
       "Resource": "arn:aws:ecs:eu-west-1:944851228389:service/sectionary/sectionary-web"
+    },
+    {
+      "Sid": "ClearTheSiteCache",
+      "Effect": "Allow",
+      "Action": "cloudfront:CreateInvalidation",
+      "Resource": "arn:aws:cloudfront::944851228389:distribution/E2RNISY36FQFB8"
     }
   ]
 }

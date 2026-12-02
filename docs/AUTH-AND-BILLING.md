@@ -69,6 +69,28 @@ the default sender only reaches members of the Supabase organisation, a few
 emails an hour; and a mail scanner that opens links can use one up before the
 person clicks (our template's Continue button is what prevents that).
 
+**Continue with Google.** Through Supabase, Google's screen said "Sign in to
+`<project-ref>.supabase.co`", because it names the site it sends the person
+back to. So when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set on the
+server, Google sign-in runs on our own address
+(`web/src/server/google-sign-in.ts`):
+
+1. `/auth/google` sets a one-time state cookie (`sx_google_state`, 10 minutes,
+   path `/auth/google`) and sends the person to Google, which sends them back
+   to `/auth/google/callback`.
+2. The callback checks the state against the cookie (so nobody can plant a code
+   from their own sign-in in someone else's browser), swaps the code for
+   Google's ID token, and hands that token to Supabase
+   (`/auth/v1/token?grant_type=id_token`). Supabase checks it was made for the
+   Google provider's client and returns its session for the **same user** as
+   the old flow; the app reads the access token as in the email flow and
+   starts our own session, two-step included.
+3. Cancel on Google's screen, or any failure, lands on `/account` with a short
+   note (`?sign_in=cancelled` / `failed`) and the buttons to try again.
+
+Without the two settings, `/auth/google` goes through Supabase as before and
+comes back to `/auth/callback`. GitHub always goes through Supabase.
+
 The app talks to Supabase Auth over plain HTTPS, with no Supabase client library,
 like the rest of the code.
 
@@ -242,6 +264,12 @@ cd platform && npm run db:migrate     # applies 0009 to 0012
   `NEXT_PUBLIC_AUTH_GOOGLE=on` (table below) and rebuild: the button only shows
   with it. Google sign-in comes back to `/auth/callback` like the default email
   link, so the Redirect URLs above already cover it.
+  To run it on our own address instead (How sign-in works, above): add
+  `https://<site>/auth/google/callback` to the same client's Authorized
+  redirect URIs (keep the Supabase one, it is the fallback), then set
+  `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the server to **that same
+  client's** values. A different client fails: Supabase only accepts tokens
+  made for the client in its Google provider.
 - **Authentication → Sign In / Providers → GitHub** (for Continue with GitHub):
   on GitHub, Settings → Developer settings → OAuth Apps → New OAuth App (under
   the organisation), with Authorization callback URL
@@ -286,6 +314,7 @@ Server-only, none of them `NEXT_PUBLIC_`. Then redeploy.
 | `FREE_DAILY_VIEWS` | optional, default 3 |
 | `AUTH_ENCRYPTION_KEY` | a long random string (`openssl rand -base64 32`) for two-step secrets. Set once, never change it |
 | `NEXT_PUBLIC_AUTH_GOOGLE` | `on` once the Google provider is on in Supabase (above); unset hides Continue with Google. Build time, like every `NEXT_PUBLIC_` variable |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | optional: the Google provider's own client ID and secret, for Google sign-in on our address (above). Server only; unset goes through Supabase |
 | `NEXT_PUBLIC_AUTH_GITHUB` | `on` once the GitHub provider is on in Supabase (above); unset hides Continue with GitHub. Build time |
 | `NEXT_PUBLIC_SITE_URL` | the site's address, as in Supabase's Site URL. Sign-in links are built from it, not from the request |
 | `TRUSTED_PROXY_HOPS` | optional, default 1. See `web/.env.example` |

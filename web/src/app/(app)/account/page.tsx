@@ -26,6 +26,12 @@ const BILLING_NOTE: Record<string, string> = {
   error: "Paddle did not answer just now. Try Manage billing again in a minute.",
 };
 
+/** After Google sign-in on our own address comes back without signing in (auth/[provider]/callback). */
+const SIGN_IN_NOTE: Record<string, string> = {
+  cancelled: "Google sign-in was cancelled. Choose a way to sign in below.",
+  failed: "Google sign-in didn't finish. Try again, or use your email.",
+};
+
 /** SEC-27 sign-in and the account; SEC-28 plan and billing. */
 export default async function AccountPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const params = await searchParams;
@@ -39,6 +45,9 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
           <h1 className="font-heading text-[22px] font-extrabold tracking-[-0.03em]">Log in or sign up</h1>
           <p className="mt-1 text-[14px] text-muted-foreground text-pretty">No password. New here? The same steps make your account.</p>
         </div>
+        {typeof params.sign_in === "string" && SIGN_IN_NOTE[params.sign_in] ? (
+          <p role="alert" className="rounded-lg border p-3 text-[13px] text-muted-foreground">{SIGN_IN_NOTE[params.sign_in]}</p>
+        ) : null}
         {authConfigured() ? (
           <>
             <SignInForm next={next} />

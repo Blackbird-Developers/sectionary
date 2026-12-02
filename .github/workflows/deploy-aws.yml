@@ -72,8 +72,13 @@ jobs:
       - name: Build and push
         env:
           IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}
+          # Fixed across builds so form actions keep their IDs (web/Dockerfile).
+          ACTIONS_KEY: ${{ secrets.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY }}
         run: |
-          docker build -f web/Dockerfile \
+          if [ -z "$ACTIONS_KEY" ]; then echo "::warning::NEXT_SERVER_ACTIONS_ENCRYPTION_KEY secret is not set: open pages will break on this deploy (docs/AWS.md)."; fi
+          DOCKER_BUILDKIT=1 docker build -f web/Dockerfile \
+            --secret id=actions_key,env=ACTIONS_KEY \
+            --build-arg DEPLOYMENT_VERSION="${{ github.sha }}" \
             --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.NEXT_PUBLIC_SITE_URL }}" \
             --build-arg NEXT_PUBLIC_BLOCKS_SRC="${{ vars.NEXT_PUBLIC_BLOCKS_SRC }}" \
             --build-arg NEXT_PUBLIC_STORES_SRC="${{ vars.NEXT_PUBLIC_STORES_SRC }}" \
@@ -111,3 +116,14 @@ jobs:
           done
           echo "::error::Still rolling out after 30 minutes. Check the sectionary-web service in the ECS console."
           exit 1
+      # Next sends pages with s-maxage of a year and CloudFront keeps them up to a
+      # day, so without this people get the old build's pages after a deploy.
+      # Needs cloudfront:CreateInvalidation on the deploy role (docs/AWS.md);
+      # until it has that, this step warns and someone clears the cache by hand.
+      - name: Clear the CloudFront cache
+        if: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID != '' }}
+        continue-on-error: true
+        run: |
+          aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" --paths "/*" \
+            --query 'Invalidation.Id' --output text \
+            || { echo "::warning::Could not clear CloudFront; clear it by hand (docs/AWS.md)."; exit 1; }

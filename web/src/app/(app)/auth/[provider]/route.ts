@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { rememberNext, safeNext } from "@/server/auth";
 import { configuredOrigin } from "@/server/site-url";
 import { enabledProvider } from "@/lib/sign-in";
+import { googleAuthorizeUrl, googleSignInConfigured } from "@/server/google-sign-in";
 
 // "Continue with Google" / "Continue with GitHub" (/auth/google, /auth/github):
 // off to Supabase, which sends the person to the provider and back to
@@ -21,6 +22,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (!provider || !supabase) return NextResponse.redirect(new URL("/account", origin));
 
   await rememberNext(safeNext(request.nextUrl.searchParams.get("next"), "/"));
+  // Google straight from our own address when its client is set on the server,
+  // so Google's screen names getblimp.ai, not the Supabase project
+  // (server/google-sign-in.ts). Back at /auth/google/callback.
+  if (provider === "google" && googleSignInConfigured()) return NextResponse.redirect(await googleAuthorizeUrl(origin));
   const authorize = new URL(`${supabase}/auth/v1/authorize`);
   authorize.searchParams.set("provider", provider);
   authorize.searchParams.set("redirect_to", `${origin}/auth/callback`);

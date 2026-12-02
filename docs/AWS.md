@@ -49,7 +49,11 @@ Keys, values copied from Vercel by whoever has access (never through chat or a
 file in the repo): `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
 `AUTH_ENCRYPTION_KEY` (**the same value as Vercel**, or every authenticator
 stops working), `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `PADDLE_API_KEY`,
-`PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`.
+`PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`. Optional: `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET` (Google sign-in on our own address,
+AUTH-AND-BILLING.md; the same client as Supabase's Google provider). A new key
+also has to be added to the service's container settings (Plain settings,
+below) before tasks see it.
 
 The service reads each one as `arn:...:secret:sectionary/web-0CD2aY:<KEY>::`.
 Tasks read secrets only when they start: after changing a value, roll out
@@ -89,6 +93,13 @@ needs a new build: Actions → Deploy to AWS → Run workflow).
 | `NEXT_PUBLIC_BLOCKS_SRC` / `_STORES_SRC` / `_SITES_SRC` | `/api/blocks`, `/api/stores`, `/api/sites` |
 | `NEXT_PUBLIC_CONTACT_EMAIL` | optional, as on Vercel |
 | `NEXT_PUBLIC_ASSET_BASE` | leave unset: the database holds full CloudFront addresses |
+| `CLOUDFRONT_DISTRIBUTION_ID` | `E2RNISY36FQFB8` (getblimp.ai). The deploy clears its cache when set (Deploys and old pages, below) |
+
+And one **secret** (Settings → Secrets and variables → Actions → **Secrets**):
+
+| Secret | Value |
+|---|---|
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Set once and leave it: changing it breaks open pages once, like a deploy without it |
 
 ### Day to day
 
@@ -109,6 +120,32 @@ needs a new build: Actions → Deploy to AWS → Run workflow).
   `aws logs tail /ecs/sectionary-web --follow`.
 - **Roll back**: point the service at an older `:<commit>` image with
   `update-express-gateway-service`.
+
+### Deploys and old pages
+
+A rollout runs the old and new servers side by side for about ten minutes, and
+CloudFront can keep a page for up to a day (Next sends `s-maxage` of a year).
+So a browser can hold a page from the build before. Without care, its forms
+fail with "Server Action ... was not found" (the "This page couldn't load"
+screen in the middle of signing in, 2 Dec 2026). Three things stop that:
+
+- **A fixed Server Actions key.** Next salts every form action's ID with
+  `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`; without it each build makes a random
+  one and every ID changes. The workflow passes the repository secret into the
+  build as a Docker build secret (`web/Dockerfile`), so it stays out of the
+  image. If the secret is missing the deploy warns and works as before.
+  An action whose code changed still gets a new ID; the next point covers that.
+- **A deployment ID** (`deploymentId` in `web/next.config.ts`, the commit).
+  Next sees a browser on another build and loads the page in full instead of
+  asking for pages and scripts the server does not have. If an old action still
+  fails, `web/src/app/global-error.tsx` reloads the page once by itself.
+- **Clearing CloudFront** after the rollout (last step of the workflow, when
+  `CLOUDFRONT_DISTRIBUTION_ID` is set). The deploy role needs
+  `cloudfront:CreateInvalidation` on the distribution: the second statement of
+  [ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json),
+  added by someone with IAM access (`claude-mcp-user` cannot change roles).
+  Until then the step warns and the deploy still succeeds; clear it by hand:
+  `aws cloudfront create-invalidation --distribution-id E2RNISY36FQFB8 --paths "/*"`.
 
 ### Supabase
 

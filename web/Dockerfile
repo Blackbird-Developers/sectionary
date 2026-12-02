@@ -23,10 +23,20 @@ ARG NEXT_PUBLIC_ASSET_BASE
 ARG NEXT_PUBLIC_CONTACT_EMAIL
 ARG NEXT_PUBLIC_AUTH_GOOGLE
 ARG NEXT_PUBLIC_AUTH_GITHUB
+# The commit, for Next's deployment ID (next.config.ts).
+ARG DEPLOYMENT_VERSION
 # An argument left out arrives as an empty string, which is not the same as
 # unset (NEXT_PUBLIC_BLOCKS_SRC="" would point the wall at nothing); empty ones are dropped.
-RUN cd web \
+#
+# The Server Actions key comes in as a build secret (actions_key), not an
+# argument, so it stays out of the image history. Next salts every form
+# action's ID with it; without a fixed key each build makes a random one, every
+# action gets a new ID, and any page from the build before (an open tab, the
+# old server mid-rollout, a CloudFront copy) fails with "Server Action ... was
+# not found". With no secret (a local build) Next makes its own, as before.
+RUN --mount=type=secret,id=actions_key cd web \
   && for v in $(env | grep '^NEXT_PUBLIC_[A-Z_]*=$' | cut -d= -f1); do unset "$v"; done \
+  && if [ -s /run/secrets/actions_key ]; then export NEXT_SERVER_ACTIONS_ENCRYPTION_KEY="$(cat /run/secrets/actions_key)"; fi \
   && npm run build
 
 FROM node:24-slim
