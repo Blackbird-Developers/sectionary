@@ -18,7 +18,8 @@
 // Approving here is the app's own approval (approveCapture in web/src/server/recapture.ts): the
 // capture goes live if it is the newest approved one of its page, the reviews of the capture it
 // replaces follow to it, and its store and page facts are published. Then the wall's set, the store
-// design profiles and the benchmarks are rebuilt, since they read approved captures only.
+// design profiles and the benchmarks are rebuilt, since they read approved captures only (the app
+// does the same by itself a little after an approval made there: web/src/server/design-rebuild.ts).
 //
 // It only approves. Rejecting a capture, sending a page for a retake and taking a live page down
 // have checks a person answers, and are done in the app.
@@ -26,8 +27,7 @@
 import { resolve } from "node:path";
 import postgres from "postgres";
 import { approveCapture, carriedLine, NOTHING_CARRIED } from "../../web/src/server/recapture.ts";
-import { rebuildBenchmarks } from "./benchmarks.js";
-import { profileSites } from "./profile.js";
+import { rebuildDesign } from "../../web/src/server/design-rebuild.ts";
 import { refreshWall } from "./wall.js";
 
 const args = process.argv.slice(2);
@@ -98,9 +98,10 @@ async function main() {
     if (failed.length) process.exitCode = 1;
     // What users see changed: the wall's set, and the design data built from approved captures.
     await refreshWall(sql);
-    const profiled = await profileSites(sql, { log: () => {} });
-    const benchmarkRows = await rebuildBenchmarks(sql);
-    console.log(`Rebuilt design metadata: ${profiled} store profile(s), ${benchmarkRows} benchmark row(s). Next: \`npm run tag-blocks\` and \`npm run embed\` for the new blocks.`);
+    const design = (await rebuildDesign(sql, { all: true }))!;
+    console.log(design.busy
+      ? "Another rebuild of the design metadata is running (the app's, after an approval): it will cover these too."
+      : `Rebuilt design metadata: ${design.profiles} store profile(s), ${design.benchmarks} benchmark row(s). Next: \`npm run tag-blocks\` and \`npm run embed\` for the new blocks.`);
   } finally {
     await sql.end({ timeout: 5 });
   }

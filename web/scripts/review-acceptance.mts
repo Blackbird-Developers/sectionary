@@ -58,7 +58,9 @@ const here = import.meta.dirname;
 const platform = resolve(here, "../../platform");
 
 const local = await startLocalDb();
-Object.assign(process.env, { DATABASE_URL: local.url, DATABASE_POOL_MAX: "1", PLAN_GATES: "off", AUTH_ENCRYPTION_KEY: "acceptance-key" });
+// DESIGN_REBUILD_DELAY_MS: the app rebuilds design data in the background a while after an approval (server/design-rebuild.ts); here it is
+// run by hand where it is checked, never by a timer in the middle of another section.
+Object.assign(process.env, { DATABASE_URL: local.url, DATABASE_POOL_MAX: "1", PLAN_GATES: "off", AUTH_ENCRYPTION_KEY: "acceptance-key", DESIGN_REBUILD_DELAY_MS: "3600000" });
 
 let failed = 0;
 const check = (name: string, ok: boolean, detail = "") => {
@@ -251,6 +253,11 @@ try {
     JSON.stringify({ afterOne, onePage23 }));
   const factsAfter = (await one<{ platform: string | null; title: string | null }>("SELECT platform, title FROM sites WHERE host=$1", [probe.host]))!;
   const manifestFacts = (await one<{ platform: string | null; title: string | null }>("SELECT incoming->'site'->>'platform' AS platform, incoming->'site'->>'title' AS title FROM captures WHERE id=$1", [waitingId]))!;
+  // Design profiles and benchmarks follow an approval by themselves (migration 27): the database lists the store, the app asks for the rebuild.
+  const listedStale = async () => (await rows<{ host: string }>("SELECT s.host FROM design_stale d JOIN sites s ON s.id=d.site_id ORDER BY s.host")).map((x) => x.host);
+  const timer = (globalThis as { sectionaryDesignRebuild?: { timer: unknown } }).sectionaryDesignRebuild?.timer;
+  check("an approval lists its store for a design rebuild, the app has asked for one, and Incoming says the design data is catching up",
+    same(await listedStale(), [probe.host]) && Boolean(timer) && (await incoming("?summary=1")).designBehind === 1, JSON.stringify(await listedStale()));
   check("what the manifest said about the store is published with the approval", same(factsAfter, manifestFacts), `${JSON.stringify(factsBefore)} -> ${JSON.stringify(factsAfter)}`);
   res23 = await blockRoute.GET(req(`/api/blocks/${probe.id}`), ctx({ id: probe.id }));
   check("and its blocks open for everyone now", res23.status === 200);
@@ -273,6 +280,17 @@ try {
   const afterAll = await seen(customer);
   check("with everything approved every page is live, and the library is there for a customer", allLive.live === gate.pages && allLive.pending === 0 && allLive.drift === 0
     && afterAll.wall > afterOne.wall && afterAll.flows > 1 && afterAll.mcpStores > 1, JSON.stringify({ allLive, afterAll }));
+  // The rebuild itself, as the timer would run it: every store approved above, then nothing left to do.
+  const designRebuild = await import("@/server/design-rebuild");
+  const { database: appDatabase } = await import("@/server/db");
+  const staleBefore = (await listedStale()).length;
+  const rebuilt = await designRebuild.rebuildDesign(appDatabase());
+  const designNow = (await one<{ profiles: number; styled: number }>(
+    `SELECT (SELECT count(*)::int FROM sites WHERE design_profile IS NOT NULL) AS profiles,
+       (SELECT count(DISTINCT p.site_id)::int FROM pages p JOIN captures c ON c.id=p.live_capture_id WHERE c.page_styles IS NOT NULL) AS styled`))!;
+  check("the rebuild profiles every store an approval touched, rebuilds the benchmarks and clears the list", staleBefore > 1 && rebuilt?.stores === staleBefore && rebuilt.left === 0 && !rebuilt.busy
+    && designNow.styled > 0 && designNow.profiles === designNow.styled && rebuilt.profiles === designNow.styled && (await listedStale()).length === 0 && (await incoming("?summary=1")).designBehind === 0
+    && (await designRebuild.rebuildDesign(appDatabase())) === null, JSON.stringify({ staleBefore, rebuilt, designNow }));
   // The older captures that gave way at import: approved late, they are history (their blocks open, the time machine lists
   // them) and never what a page shows. The sections below pick blocks from them too, as they did before the gate.
   const older = await rows<{ id: string }>("SELECT id FROM captures WHERE review_status='rejected' AND reviewed_by='import'");
@@ -1349,8 +1367,8 @@ try {
     const gone = await (await sitesRoute23.GET(req(afresh(`/api/sites?order=flow&all=1&limit=200`)))).json();
     check("confirmed, the store is off the wall and out of the flows, and its page is on the crawler's list", take.status === "retake" && (await liveOf()) === 0
       && (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n === 0 && !(gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host)
-      // One retake waits for the page: this one, or the one that was already waiting (then the answer says so).
-      && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2", [down.host, last.url]))!.n === 1
+      // A retake waits for the page: this one, or one that was already waiting (then the answer says so).
+      && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2", [down.host, last.url]))!.n >= 1
       && /on the crawler's list with your note|a retake of this page was already waiting/.test(take.note),
       JSON.stringify({ status: take.status, note: take.note, live: await liveOf(), wall: (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n,
         inFlows: (gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host),

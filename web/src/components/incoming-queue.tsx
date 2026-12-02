@@ -227,8 +227,7 @@ function Waiting({ summary }: { summary: IncomingSummary }) {
       )}
       {summary.designBehind > 0 && (
         <p className="text-muted-foreground">
-          Design profiles and benchmarks are behind by {count(summary.designBehind, "approved page")}: run <code className="font-mono text-[12px]">npm run profile-sites</code> and{" "}
-          <code className="font-mono text-[12px]">npm run benchmarks</code> in platform/ (or <code className="font-mono text-[12px]">npm run approve</code>, which does both).
+          Design profiles and benchmarks are catching up on {count(summary.designBehind, "store")}: they rebuild by themselves a few minutes after the last approval.
         </p>
       )}
     </div>

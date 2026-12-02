@@ -39,7 +39,7 @@ export type IncomingSummary = {
   /** When the capture that has waited longest was imported, and how many have waited over `overdueDays`. */
   oldest: string | null; overdue: number; overdueDays: number;
   runs: IncomingRun[];
-  /** Pages approved since the design profiles and benchmarks were last rebuilt (npm run approve, or profile-sites and benchmarks). */
+  /** Stores whose design profile and benchmarks have not caught up with an approval yet. The app rebuilds them a couple of minutes after the last approval. */
   designBehind: number;
 };
 
