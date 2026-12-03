@@ -53,7 +53,10 @@ export type PageMeta = {
 
 /** Find the visual "blocks" (sections) of the page and tag them with data-secref. */
 export function collectBlocks(opts: { minHeight: number; maxBlocks: number }): CollectResult {
-  const vw = window.innerWidth;
+  // The page's layout width, not innerWidth: on a phone, anything sticking out to the right (a marquee) makes
+  // the browser zoom out and innerWidth grow to the overflow's width (vegamour.com, 3 Dec 2026: about 2,000px on
+  // a 390px phone), so every block failed "at least half the screen wide" and mobile came out with no blocks.
+  const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
   const docH = document.documentElement.scrollHeight;
 
   function isVisible(el: Element): boolean {
@@ -658,7 +661,8 @@ export function hidePinned(arg: { ref: string | null; rescan: boolean }): number
   }
 
   const block = arg.ref ? document.querySelector(`[data-secref="${arg.ref}"]`) : null;
-  const vw = window.innerWidth;
+  // Layout width, as in collectBlocks: a phone zoomed out by a page wider than the screen grows innerWidth.
+  const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
   const vh = window.innerHeight;
   for (const el of w.__secPinned) {
     if (!el.isConnected) continue;

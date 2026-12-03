@@ -12,6 +12,7 @@ import { bucketFor } from "../../web/src/lib/colour.js";
 import { blocks, captures, pages, sites, captureDiffs } from "./schema.js";
 import { refreshWall } from "./wall.js";
 import { addOutcome, flagCapture, NOTHING_DONE, outcomeLine } from "./rule-flags.js";
+import { captureRoot } from "../../src/capture-root.js";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -217,8 +218,10 @@ const withRules = !process.argv.includes("--no-rules");
 const ruleHides = process.argv.includes("--rule-hides") || process.env.RULE_HIDES === "on";
 const manifestPaths = await manifestsAt(input);
 if (!manifestPaths.length) throw new Error(`No manifest.json files found under ${input}`);
-const root = (await import("node:fs/promises").then((fs) => fs.stat(input))).isDirectory() ? input : dirname(input);
-const importRun = (runAt >= 0 ? process.argv[runAt + 1] : "")?.trim().slice(0, 120) || `${new Date().toISOString().slice(0, 16).replace("T", " ")} ${basename(root)}`;
+// Same root rule as the image pipeline (src/capture-root.ts), so both derive the same keys: they start with the
+// store's host even when this is pointed at one store's folder.
+const root = captureRoot(input, (await import("node:fs/promises").then((fs) => fs.stat(input))).isDirectory());
+const importRun = (runAt >= 0 ? process.argv[runAt + 1] : "")?.trim().slice(0, 120) || `${new Date().toISOString().slice(0, 16).replace("T", " ")} ${basename(input)}`;
 const client = postgres(url, { max: 1, prepare: false });
 const db = drizzle(client);
 let imported = 0;

@@ -452,12 +452,19 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // tabs, dialogs and their backdrops). A header pinned to the top stays.
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
     try {
+      // Always clipped to the viewport's width: a full-page shot is as wide as the
+      // document scrolls, so one marquee or slider sticking out to the right
+      // (vegamour.com, 3 Dec 2026: 6754px wide instead of 2880) shrank the page into
+      // the left of a mostly empty picture. The height is measured now, after the
+      // lazy content above has loaded, and still stops at the JPEG limit.
+      const docHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => collected.docHeight);
+      fullHeight = Math.min(Math.max(docHeight, VIEWPORTS[vp].height), maxCssHeight);
       await page.screenshot({
         path: fullPath,
         fullPage: true,
         type: 'jpeg',
         quality: opts.quality,
-        ...(collected.docHeight > maxCssHeight ? { clip: { x: 0, y: 0, width: VIEWPORTS[vp].width, height: maxCssHeight } } : {}),
+        clip: { x: 0, y: 0, width: VIEWPORTS[vp].width, height: fullHeight },
       });
       if (!(await written())) throw new Error('empty screenshot');
     } catch {
