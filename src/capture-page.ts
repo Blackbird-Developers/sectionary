@@ -457,7 +457,11 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         fullPage: true,
         type: 'jpeg',
         quality: opts.quality,
-        ...(collected.docHeight > maxCssHeight ? { clip: { x: 0, y: 0, width: VIEWPORTS[vp].width, height: maxCssHeight } } : {}),
+        // Always the window's width, and at most the JPEG limit's height (Playwright trims the clip to the page's own
+        // height, so a shorter page keeps its full height). Without the width, content a site keeps off to the side, such
+        // as a scrolling strip of words, widened the picture and squeezed the page into its left part (vegamour.com:
+        // 6,754 px wide instead of 2,880).
+        clip: { x: 0, y: 0, width: VIEWPORTS[vp].width, height: maxCssHeight },
       });
       if (!(await written())) throw new Error('empty screenshot');
     } catch {
