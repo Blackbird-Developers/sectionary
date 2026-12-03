@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { BAR_FILTERS, countSelected, type FilterKey, type FilterSpec, type Selected } from "@/lib/filters";
 import { useAccess } from "@/lib/account";
 import { BlimpFlying } from "@/components/blimp-loader";
+import { rankStores } from "@/lib/store-match";
 
 /** The filters Free and signed-out viewers keep (the API drops the rest; server/plans.ts). Same set as the old bar. */
 const FREE_FILTERS: ReadonlySet<FilterKey> = new Set<FilterKey>(["host", "block", "vp"]);
@@ -265,9 +266,13 @@ function Group({
   }, [spec, options]);
 
   const trimmed = needle.trim().toLowerCase();
-  const matching = trimmed
-    ? ordered.filter((o) => spec.format(o.value).toLowerCase().includes(trimmed) || o.value.toLowerCase().includes(trimmed))
-    : ordered;
+  // Stores: closest name first, then most blocks (lib/store-match.ts), so typing "blackbird" puts
+  // blackbird.marketing above the bigger blackbirdballard.com. Other lists keep their order.
+  const matching = !trimmed
+    ? ordered
+    : spec.key === "host"
+      ? rankStores(ordered, trimmed, (o) => o.value)
+      : ordered.filter((o) => spec.format(o.value).toLowerCase().includes(trimmed) || o.value.toLowerCase().includes(trimmed));
 
   // Folded: the first few plus anything ticked further down, so a ticked box never hides.
   const shown =
