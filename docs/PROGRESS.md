@@ -9,6 +9,29 @@ This file starts on 2026-10-01 so every lane can append to it.
 
 ## 2026-12-02 · Leke (with Claude)
 
+**Two fixes from reviewing vollebak.com in the site review. On `leke`, not
+merged.**
+
+- **The larger preview of a block went off the popup.** Resting on a card near
+  the right of the review popup opened its preview half outside it. The
+  popup's opening animation makes the popup the thing `fixed` is measured
+  from, so the preview was placed by the window and drawn from the popup's
+  corner, then cut at its edge. It is now put in the browser's top layer, and
+  opens to the left of the card when the right has no room inside the popup
+  (`web/src/components/site-block-picker.tsx`).
+- **vollebak.com's blocks were stored 70% darker, and this is in the capture,
+  not the app.** Its sign-up popup is a real `<dialog>` that opens 30 seconds
+  in. The capture made the dialog transparent but could not reach its
+  `::backdrop`, so every block shot after that was taken under it.
+  `hidePinned` (`src/page-script.ts`) now takes the backdrop away with the
+  dialog, and also catches a dialog or popover that opened after its last
+  scan. Tried on the live site in a browser: popup open, page at full
+  brightness, and both back after `restorePinned`. Not run through a real
+  capture (no Playwright on this machine).
+- **Waiting on:** the stored vollebak.com pictures stay dark until the site is
+  captured again with this code. Other stores whose popup is a `<dialog>` on a
+  timer will have the same dark blocks; nobody has looked for them.
+
 **Design profiles and benchmarks rebuild by themselves after an approval
 (migration 0027). On `leke`, not merged.** Follows incoming approval below,
 which left them to a script.

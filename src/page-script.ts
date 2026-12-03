@@ -596,9 +596,16 @@ export function detectWall(): { kind: string; text: string } | null {
  * Without one (the full-page picture): only `fixed` elements go, because at
  * the top of the page a sticky element sits in its natural place, and a header
  * pinned to the top stays because it is part of the design.
+ *
+ * A popup the page opened as a real dialog (`<dialog>.showModal()`, a popover)
+ * dims the page with its `::backdrop`, which is no element: no scan finds it
+ * and no inline style reaches it. So a rule is added to the page that makes
+ * the backdrop of anything hidden here transparent too. Without it the popup
+ * went and its dimming stayed: vollebak.com's sign-up dialog opens 30 seconds
+ * in, and every block shot after that came out 70% darker.
  */
 export function hidePinned(arg: { ref: string | null; rescan: boolean }): number {
-  const w = window as unknown as { __secHidden?: [HTMLElement, string, string][]; __secPinned?: Set<HTMLElement> };
+  const w = window as unknown as { __secHidden?: [HTMLElement, string, string][]; __secPinned?: Set<HTMLElement>; __secRoots?: Set<ShadowRoot>; __secBackdrop?: CSSStyleSheet };
   for (const [el, value, priority] of w.__secHidden || []) {
     if (value) el.style.setProperty('opacity', value, priority);
     else el.style.removeProperty('opacity');
@@ -609,17 +616,45 @@ export function hidePinned(arg: { ref: string | null; rescan: boolean }): number
   // is the slow part (175 ms on a 19,000-element page) and because one scan is
   // not enough: many headers only become pinned once the page has scrolled, so
   // the caller scans at the top and again further down.
+  const roots = (w.__secRoots = w.__secRoots || new Set<ShadowRoot>());
   if (arg.rescan || !w.__secPinned) {
     const found = w.__secPinned || new Set<HTMLElement>();
     const scan = (root: ParentNode) => {
       for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) {
-        if (el.shadowRoot) scan(el.shadowRoot);
+        if (el.shadowRoot) {
+          roots.add(el.shadowRoot);
+          scan(el.shadowRoot);
+        }
         const pos = getComputedStyle(el).position;
         if (pos === 'fixed' || pos === 'sticky') found.add(el);
       }
     };
     scan(document);
     w.__secPinned = found;
+  }
+
+  // What the browser itself holds in front of everything: an open modal dialog, an open popover.
+  const inFront = (el: Element) => {
+    try {
+      return el.matches(':modal, :popover-open');
+    } catch {
+      return false;
+    }
+  };
+  // One that opened after the last scan is pinned too, and was missed: a popup on a timer opens
+  // between two block shots. Asking for these is cheap, so it is done every time.
+  for (const root of [document, ...roots]) {
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('dialog[open], [popover]'))) if (inFront(el)) w.__secPinned.add(el);
+  }
+  // The backdrop of whatever is made transparent below goes with it. The rule follows the inline
+  // style this function sets, so it stops by itself wherever that style is taken off again
+  // (restorePinned, and the clip scripts that bring a popup back to record it).
+  try {
+    const sheet = (w.__secBackdrop = w.__secBackdrop || new CSSStyleSheet());
+    if (!sheet.cssRules.length) sheet.replaceSync('[style*="opacity: 0 !important"]::backdrop { opacity: 0 !important; background: transparent !important; backdrop-filter: none !important; }');
+    for (const root of [document, ...roots]) if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  } catch {
+    // A browser without such style sheets: the shots are taken as before.
   }
 
   const block = arg.ref ? document.querySelector(`[data-secref="${arg.ref}"]`) : null;
@@ -631,10 +666,10 @@ export function hidePinned(arg: { ref: string | null; rescan: boolean }): number
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
     // A pinned layer as large as the screen that sits behind the content (sticky, or fixed with no
     // stacking order of its own) is a backdrop: hiding it would blank the blocks that scroll over it.
-    // A dialog's backdrop sits in front, which takes a positive z-index.
+    // A dialog's backdrop sits in front, which takes a positive z-index, or the browser's own top layer.
     const box = el.getBoundingClientRect();
     const fullScreen = box.width >= vw * 0.9 && box.height >= vh * 0.8;
-    if (fullScreen && (cs.position === 'sticky' || !(parseInt(cs.zIndex, 10) > 0))) continue;
+    if (fullScreen && !inFront(el) && (cs.position === 'sticky' || !(parseInt(cs.zIndex, 10) > 0))) continue;
     if (block) {
       if (el === block || el.contains(block) || block.contains(el)) continue;
     } else {
