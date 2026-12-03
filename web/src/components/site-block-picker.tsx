@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -174,25 +174,55 @@ export function BlockTiles({ blocks, chosen, onChange, min = 120 }: { blocks: Si
 
 /**
  * The block a card stands for, larger, beside the card: to its right when there is room, else to
- * its left, and kept inside the window. A tall block is shown from its top, as far as fits.
+ * its left. Inside a popup it stays inside the popup, as long as the popup has the room beside the
+ * card; otherwise inside the window. A tall block is shown from its top, as far as fits.
+ *
+ * It is placed by where the card is in the window, so it is put in the browser's top layer, where
+ * `fixed` is always measured from the window. Left inside the popup it was measured from the
+ * popup's own corner (the popup's opening animation makes it the thing `fixed` is measured from)
+ * and cut off at the popup's edge: a card near the right had its preview half outside.
  */
 function BlockPeek({ peek }: { peek: Peek }) {
-  const { block: b, card } = peek;
+  const { block: b, card, host } = peek;
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    // A browser without the top layer keeps the preview where it is drawn.
+    if (!el || typeof el.showPopover !== "function") return;
+    el.popover = "manual";
+    el.showPopover();
+  }, []);
   const vw = window.innerWidth, vh = window.innerHeight, edge = 12, gap = 10, caption = 30;
   const width = Math.min(b.viewport === "mobile" ? 300 : 540, vw - edge * 2);
   const shown = Math.min(Math.round((width * b.h) / b.w), Math.round(vh * 0.72) - caption);
   const height = shown + caption;
-  const right = card.right + gap;
-  const left = right + width <= vw - edge ? right : Math.max(card.left - gap - width, edge);
-  const top = Math.min(Math.max(card.top + card.height / 2 - height / 2, edge), Math.max(vh - height - edge, edge));
+  // The room there is: the window, and the popup the cards are in (the part of it in the window).
+  const win = { left: edge, right: vw - edge, top: edge, bottom: vh - edge };
+  const box = host === document.body ? null : host.getBoundingClientRect();
+  const popup = box && { left: Math.max(box.left, 0) + edge, right: Math.min(box.right, vw) - edge, top: Math.max(box.top, 0) + edge, bottom: Math.min(box.bottom, vh) - edge };
+  const toRight = card.right + gap, toLeft = card.left - gap - width;
+  const fits = (left: number, room: { left: number; right: number }) => left >= room.left && left + width <= room.right;
+  const rooms = popup ? [popup, win] : [win];
+  // Beside the card, in the first room that has a side free. With no side free anywhere (a narrow window) it goes over the card, inside the window.
+  let left = Math.min(Math.max(toLeft, win.left), Math.max(win.right - width, win.left));
+  for (const room of rooms) {
+    if (fits(toRight, room)) left = toRight;
+    else if (fits(toLeft, room)) left = toLeft;
+    else continue;
+    break;
+  }
+  const tall = popup && popup.bottom - popup.top >= height ? popup : win;
+  const top = Math.min(Math.max(card.top + card.height / 2 - height / 2, tall.top), Math.max(tall.bottom - height, tall.top));
   const cut = shown < Math.round((width * b.h) / b.w);
   const shot = b.src ?? b.thumb;
   return (
     <div
       role="img"
       aria-label={`${labelFor(b.type)} block, larger`}
-      className="pointer-events-none fixed z-50 overflow-hidden rounded-xl border bg-popover shadow-2xl"
-      style={{ left, top, width, height }}
+      ref={ref}
+      // `m-0 p-0` and the open right and bottom: the browser's own centring of a top-layer element is not wanted.
+      className="pointer-events-none fixed z-50 m-0 overflow-hidden rounded-xl border bg-popover p-0 text-popover-foreground shadow-2xl"
+      style={{ left, top, right: "auto", bottom: "auto", width, height }}
     >
       <div className="relative overflow-hidden" style={{ height: shown, background: b.bg }}>
         {shot ? (
