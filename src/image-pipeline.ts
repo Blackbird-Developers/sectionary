@@ -4,6 +4,9 @@
 //   npm run image-process -- data/myzoobox.com            # audit to data/images
 //   npm run image-process -- data/myzoobox.com out/dir    # audit elsewhere
 //
+// Keys always start at the folder above the store's folder (myzoobox.com/home/...),
+// whether you point it at data, a run folder, one store or one page (captureRoot).
+//
 // The work is in src/images.ts (slicing, keys, images.json); this file reads the
 // S3_* settings and uploads. Every page gets an images.json next to its
 // manifest, which platform/src/import.ts reads. A run ends with
@@ -12,9 +15,10 @@
 // IMAGE_SLICE_HEIGHT (default 8192, at most 16383) sets the slice height.
 
 import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { S3Client, PutObjectCommand, type ObjectCannedACL } from "@aws-sdk/client-s3";
 import { DEFAULT_SLICE_HEIGHT, emptyAudit, processManifest, type Storage } from "./images.js";
+import { captureRoot } from "./capture-root.js";
 
 // Same S3_* names as platform/.env, so the importer's S3_PUBLIC_BASE_URL matches what was uploaded.
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
@@ -65,7 +69,7 @@ if (!manifestPaths.length) {
   process.exit(1);
 }
 // Same root rule as the importer, so both derive the same keys.
-const root = (await stat(input)).isDirectory() ? input : dirname(input);
+const root = captureRoot(input, (await stat(input)).isDirectory());
 const { storage, bucket, publicUrl } = s3Storage();
 const audit = emptyAudit(sliceHeight);
 console.log(`Processing ${manifestPaths.length} manifests into ${bucket} (${publicUrl}), slices of ${sliceHeight}px...`);
