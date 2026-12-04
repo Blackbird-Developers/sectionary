@@ -204,6 +204,12 @@ export interface Lessons {
   updatedAt: string;
   /** The `at` of the newest decision the model has read; the next run starts after it. */
   learnedThrough: string | null;
+  /**
+   * The id of that decision. Several decisions can share one `at` (a blank hide and the retake it
+   * opens are saved together), so the place to start again is (at, id), the order `unread` reads in.
+   * Missing from lessons saved before it existed: those start after `learnedThrough` alone.
+   */
+  learnedThroughId?: string | null;
   /** Decisions the model has read, over every run (one read again after an undo counts again). */
   learnedFrom: number;
   summary: string;
@@ -217,12 +223,21 @@ export interface Lessons {
 }
 
 export function emptyLessons(now: string): Lessons {
-  return { version: 1, updatedAt: now, learnedThrough: null, learnedFrom: 0, summary: "", runs: [], stats: summarize([]), causes: [], storeNotes: [], teamRules: [], taggerFixes: [], questions: [] };
+  return { version: 1, updatedAt: now, learnedThrough: null, learnedThroughId: null, learnedFrom: 0, summary: "", runs: [], stats: summarize([]), causes: [], storeNotes: [], teamRules: [], taggerFixes: [], questions: [] };
 }
 
-/** The decisions the model has not read yet, oldest first: changed after `learnedThrough`. */
-export function unread(all: Decision[], learnedThrough: string | null): Decision[] {
-  return all.filter((d) => !learnedThrough || d.at > learnedThrough).sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+/** The order decisions are read in: by when they changed, then by id. */
+const byChange = (a: Pick<Decision, "at" | "id">, b: Pick<Decision, "at" | "id">) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+
+/**
+ * The decisions the model has not read yet, oldest first: those after (learnedThrough,
+ * learnedThroughId) in reading order. Without an id (lessons from before it was kept), after
+ * learnedThrough alone.
+ */
+export function unread(all: Decision[], learnedThrough: string | null, learnedThroughId: string | null = null): Decision[] {
+  const after = (d: Decision) =>
+    !learnedThrough || (learnedThroughId ? byChange(d, { at: learnedThrough, id: learnedThroughId }) > 0 : d.at > learnedThrough);
+  return all.filter(after).sort(byChange);
 }
 
 /** Consecutive groups of at most `size`: one request each. */
@@ -374,11 +389,13 @@ export function mergeAnswer(prev: Lessons, a: Answer, batch: Decision[], now: st
     fixes.set(key, { from: t.from, to: t.to, suggestion: t.suggestion, examples: union(old?.examples ?? [], cite(t.examples), 5), seen: (old?.seen ?? 0) + added, lastSeen: added > 0 ? now : old?.lastSeen ?? now });
   }
 
-  const newest = batch.reduce<string | null>((m, d) => (!m || d.at > m ? d.at : m), prev.learnedThrough);
+  // The last decision of the batch in reading order: the next run starts after it.
+  const last = batch.reduce<Decision | null>((m, d) => (!m || byChange(d, m) > 0 ? d : m), null);
   return {
     ...prev,
     updatedAt: now,
-    learnedThrough: newest,
+    learnedThrough: last ? last.at : prev.learnedThrough,
+    learnedThroughId: last ? last.id : prev.learnedThroughId ?? null,
     learnedFrom: prev.learnedFrom + batch.length,
     summary: a.summary || prev.summary,
     causes: [...causes.values()].sort((x, y) => y.seen - x.seen || x.title.localeCompare(y.title)),
