@@ -40,6 +40,10 @@ export type Block = {
   moment?: string;
   /** A short silent looping recording of the block, when it moves by itself. The screenshot is its poster. */
   clip?: BlockClip;
+  /** A block the team marked a standout, whatever its store's tier. Absent otherwise. */
+  staffPick?: true;
+  /** The block's store is rated Exceptional (design tier 4) by the team. Absent otherwise: lower tiers are never sent. */
+  exceptionalStore?: true;
 };
 
 /**

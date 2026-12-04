@@ -24,6 +24,11 @@ export type Store = {
   mentions: number;
   sources: string[];
   validatedAt: string | null;
+  /**
+   * The team's design rating, only when it is praise: 4 Exceptional, 3 Strong. Absent for lower tiers
+   * and unrated stores, which only change the order (web/src/lib/design-rating.ts publicTier).
+   */
+  designTier?: 3 | 4;
 };
 
 export type StoreSet = { generatedAt: string; stores: Store[] };

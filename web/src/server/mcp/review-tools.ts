@@ -6,6 +6,9 @@ import { byIds, getBlock } from "@/server/mcp/data";
 import { decodeCursor, encodeCursor, MAX_ITEMS } from "@/server/mcp/shape";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import { decideReview, ReviewError, type Reviewer } from "@/server/reviews";
+import { suggestDesignTier } from "@/server/design-ratings";
+import { DesignError } from "@/server/design-store";
+import { DESIGN_TIERS, STRENGTH_VALUES } from "@/lib/design-rating";
 import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
 
 // The review tools (block-review brief, section 5): an agent reads the reviews people and other
@@ -30,7 +33,7 @@ export type StaffKey = { email: string; keyName: string };
 /** How a review made or closed through a staff key is signed. */
 export const agentLabel = (k: StaffKey) => `agent "${k.keyName}" (${k.email})`;
 
-export const REVIEW_TOOLS = ["blimp_list_reviews", "blimp_get_review", "blimp_resolve_review", "blimp_review_summary", "blimp_review_examples"] as const;
+export const REVIEW_TOOLS = ["blimp_list_reviews", "blimp_get_review", "blimp_resolve_review", "blimp_review_summary", "blimp_review_examples", "blimp_suggest_design_tier"] as const;
 
 const STATUSES = ["open", "needs_person", "applied", "rejected"] as const;
 const ACTIONS = ["hide", "keep", "retake", "retag"] as const;
@@ -395,6 +398,35 @@ export function registerReviewTools(
             ? `Same issue on one theme (likely one crawler fault each):\n${clusters.slice(0, 8).map((c) => `- ${named(c.issue)} on ${c.theme} (${c.platform ?? "unknown platform"}): ${c.reviews} reviews, ${c.stores} stores`).join("\n")}`
             : "No issue repeats on one theme across stores.",
           byStore.length ? `Most reviewed stores: ${byStore.slice(0, 5).map((s) => `${s.store} ${s.reviews}`).join(", ")}.` : ""].filter(Boolean).join("\n"));
+    },
+  );
+  server.registerTool(
+    "blimp_suggest_design_tier",
+    {
+      title: "Suggest a store's design tier",
+      description:
+        "Staff only. Propose a design tier for a store, for a person to confirm in the Rate design pile. A suggestion is never a rating: it changes no order and no " +
+        "customer sees it; a person who rates the store confirms or dismisses it. Tiers: " +
+        DESIGN_TIERS.map((t) => `${t.tier} ${t.label} (${t.meaning})`).join("; ") + ". When unsure between two tiers, suggest the lower. " +
+        "Only live stores judged of value (or not judged yet) can be suggested.",
+      inputSchema: z.object({
+        host: z.string().describe("The store's domain, e.g. 'myzoobox.com'"),
+        tier: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+        reasons: z.string().min(10).max(500).describe("What you saw, in a sentence or two. A person reads it before deciding"),
+        strengths: z.array(z.enum(STRENGTH_VALUES as [string, ...string[]])).max(STRENGTH_VALUES.length).optional(),
+      }),
+      outputSchema: z.object({ id: z.string(), host: z.string(), tier: z.number(), status: z.string() }),
+      annotations: WRITES,
+    },
+    async (a) => {
+      try {
+        const made = await suggestDesignTier({ kind: "agent", label: by.label }, { host: a.host, tier: a.tier, reasons: a.reasons, strengths: a.strengths ?? [] });
+        return ok({ id: made.id, host: made.host ?? a.host, tier: made.tier ?? a.tier, status: made.status },
+          `Suggested tier ${a.tier} for ${made.host ?? a.host}. It waits in the Suggested pile at ${origin}/review?tab=design until a person rates the store.`);
+      } catch (error) {
+        if (error instanceof DesignError) return fail(error.message);
+        throw error;
+      }
     },
   );
 }

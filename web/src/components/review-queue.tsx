@@ -10,6 +10,7 @@ import { BlockImage } from "@/components/sharp-image";
 import { useWidth } from "@/lib/use-width";
 import { RetagPicker, ReviewLine } from "@/components/flag-control";
 import { SiteQueue } from "@/components/site-review-queue";
+import { DesignRateQueue } from "@/components/design-rate-queue";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
@@ -39,7 +40,8 @@ import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, typ
  * (block_reviews.regions) and read back by the MCP review tools, so an agent sees what a person
  * looked at and what they called it, not only the verdict.
  *
- * The Sites tab is the same queue for whole stores (components/site-review-queue.tsx).
+ * The Sites tab is the same queue for whole stores (components/site-review-queue.tsx). The Rate
+ * design tab rates how good each store's design is (components/design-rate-queue.tsx).
  *
  * A hide here only takes the block off the wall; it stays on its page. A block whose page is wrong
  * gets a page retake (the server opens one when a blank or whole-page block is hidden).
@@ -91,8 +93,8 @@ const withReviews = (list: ReviewRecord[], ...fresh: (ReviewRecord | null)[]) =>
   fresh.reduce<ReviewRecord[]>((all, r) => (!r ? all : all.some((x) => x.id === r.id) ? all.map((x) => (x.id === r.id ? r : x)) : [r, ...all]), list);
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
 
-type Tab = "queue" | "sites" | "mine";
-const TAB_LABEL: Record<Tab, string> = { queue: "Blocks", sites: "Sites", mine: "My reviews" };
+type Tab = "queue" | "sites" | "design" | "mine";
+const TAB_LABEL: Record<Tab, string> = { queue: "Blocks", sites: "Sites", design: "Rate design", mine: "My reviews" };
 
 export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
   const [tab, setTab] = useState<Tab>(initialTab);
@@ -102,7 +104,7 @@ export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
       <div className="flex flex-wrap items-end gap-x-6 gap-y-2 border-b">
         <h1 className="pb-2 font-heading text-[20px] font-extrabold tracking-[-0.03em]">Review</h1>
         <div role="tablist" aria-label="Review" className="flex gap-5">
-          {(["queue", "sites", "mine"] as const).map((t) => (
+          {(["queue", "sites", "design", "mine"] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -126,7 +128,7 @@ export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
           What the learner has learned
         </Link>
       </div>
-      {tab === "queue" ? <Queue /> : tab === "sites" ? <SiteQueue /> : <MyReviews />}
+      {tab === "queue" ? <Queue /> : tab === "sites" ? <SiteQueue /> : tab === "design" ? <DesignRateQueue /> : <MyReviews />}
     </div>
   );
 }

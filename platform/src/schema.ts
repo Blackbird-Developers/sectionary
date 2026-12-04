@@ -18,7 +18,12 @@ export const sites = pgTable("sites", {
   rank: integer("rank"), mentions: integer("mentions").notNull().default(0), sources: text("sources").array().notNull().default([]),
   validatedAt: timestamp("validated_at", { withTimezone: true }),
   // Store design profile (SEC-31, migration 0014), built by profile-sites from the latest captures' page_styles.
-  designProfile: jsonb("design_profile"), designProfileAt: timestamp("design_profile_at", { withTimezone: true }), ...timestamps,
+  designProfile: jsonb("design_profile"), designProfileAt: timestamp("design_profile_at", { withTimezone: true }),
+  // The team's design rating (migration 0028), worked out from design_ratings by the app. Tiers 1 and 2 only ever change the order.
+  designTier: integer("design_tier"), designStrengths: text("design_strengths").array().notNull().default([]),
+  designRatedAt: timestamp("design_rated_at", { withTimezone: true }), designRaters: integer("design_raters").notNull().default(0),
+  designSettle: boolean("design_settle").notNull().default(false), designCheckAgainAt: timestamp("design_check_again_at", { withTimezone: true }),
+  designAnchor: boolean("design_anchor").notNull().default(false), ...timestamps,
 }, (t) => [uniqueIndex("sites_host_uidx").on(t.host), index("sites_platform_idx").on(t.platform), index("sites_theme_idx").on(t.themeName), index("sites_industry_idx").on(t.industry), index("sites_country_idx").on(t.country), index("sites_rank_idx").on(t.rank), index("sites_apps_gin_idx").using("gin", t.apps)]);
 
 export const pages = pgTable("pages", {
@@ -66,7 +71,9 @@ export const blocks = pgTable("blocks", {
   wallHidden: boolean("wall_hidden").notNull().default(false), wallHiddenReason: text("wall_hidden_reason"),
   wallHiddenAt: timestamp("wall_hidden_at", { withTimezone: true }),
   // Whose block_type and tags these are (migration 0023): 'manual' once a reviewer corrected them, and then no tagger writes them again.
-  tagSource: text("tag_source").notNull().default("ai"), tagLockedAt: timestamp("tag_locked_at", { withTimezone: true }), ...timestamps,
+  tagSource: text("tag_source").notNull().default("ai"), tagLockedAt: timestamp("tag_locked_at", { withTimezone: true }),
+  // A standout block, marked in the Rate design pile (migration 0028): first in its store's turns on the wall.
+  staffPick: boolean("staff_pick").notNull().default(false), staffPickAt: timestamp("staff_pick_at", { withTimezone: true }), ...timestamps,
   // Also blocks_wall_idx and blocks_wall_id_idx, covering indexes for the wall's query: migrations 0017 and 0019 (Drizzle has no INCLUDE).
 }, (t) => [uniqueIndex("blocks_capture_vp_index_uidx").on(t.captureId, t.viewport, t.blockIndex), index("blocks_capture_idx").on(t.captureId), index("blocks_viewport_idx").on(t.viewport), index("blocks_type_hint_idx").on(t.typeHint), index("blocks_block_type_idx").on(t.blockType), index("blocks_tags_gin_idx").using("gin", t.tags)]);
 
@@ -168,6 +175,17 @@ export const siteReviews = pgTable("site_reviews", {
   status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"), ...timestamps,
 }, (t) => [index("site_reviews_status_idx").on(t.status, t.createdAt), index("site_reviews_site_idx").on(t.siteId, t.createdAt), index("site_reviews_reviewer_idx").on(t.reviewerId, t.createdAt)]);
+
+// The team's design ratings (migration 0028): a person's tier for a store, an agent's suggestion, or a block marked a staff pick. Never deleted.
+export const designRatings = pgTable("design_ratings", {
+  id: uuid("id").primaryKey().defaultRandom(), subject: text("subject").notNull(),
+  siteId: uuid("site_id").references(() => sites.id, { onDelete: "set null" }), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
+  host: text("host").notNull(), kind: text("kind").notNull().default("rating"),
+  reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
+  tier: integer("tier"), strengths: text("strengths").array().notNull().default([]), note: text("note"),
+  captureIds: uuid("capture_ids").array().notNull().default([]), settles: boolean("settles").notNull().default(false),
+  status: text("status").notNull().default("active"), ...timestamps,
+}, (t) => [index("design_ratings_site_idx").on(t.siteId, t.createdAt), index("design_ratings_reviewer_idx").on(t.reviewerId, t.createdAt)]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

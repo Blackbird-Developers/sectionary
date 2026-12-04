@@ -1,7 +1,8 @@
 import { database, pgArray } from "@/server/db";
 import { blockJoins, blockWhere, LIVE, UUID, withColours, type BlockFilters } from "@/server/blocks";
 import { searchBlocks, type ExtraWhere } from "@/server/search";
-import { latestPages, STORE_SHOWN, toStore } from "@/server/sites";
+import { latestPages, STORE_SHOWN, TIER_ORDER, toStore } from "@/server/sites";
+import { designFields } from "@/lib/design-rating";
 import { assetUrl } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { clip, MAX_TEXT } from "@/server/mcp/shape";
@@ -26,7 +27,8 @@ const MCP_COLUMNS = (sql: Sql) => sql`b.id, s.host, s.brand, s.industry, s.platf
   b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.buttons, b.images, b.videos,
   b.ai_description, b.tags AS style_tags, b.ai_response->>'page_role' AS page_role, b.ai_response->'patterns' AS patterns,
   (b.ai_response->>'has_price')::boolean AS has_price, (b.ai_response->>'has_reviews')::boolean AS has_reviews,
-  b.ai_response->>'prompt_version' AS tagger_version, left(b.text, ${MAX_TEXT}) AS text, b.style, b.outline`;
+  b.ai_response->>'prompt_version' AS tagger_version, left(b.text, ${MAX_TEXT}) AS text, b.style, b.outline,
+  b.staff_pick, s.design_tier, s.design_strengths`;
 
 export type McpBlock = {
   id: string;
@@ -53,6 +55,12 @@ export type McpBlock = {
   captured_at: string;
   tagger_version: string | null;
   blimp_url: string;
+  /** The team's design tier for the block's store, only 4 or 3 (null for lower tiers and unrated): a judgement, see DESIGN_TIER_NOTE. */
+  design_tier: 3 | 4 | null;
+  /** What the team said the store does best, only with a design_tier. */
+  design_strengths: string[];
+  /** The team marked this block a standout, whatever its store's tier. */
+  staff_pick: boolean;
   tag_note?: string;
   // full / get_block only
   image_url?: string | null;
@@ -83,6 +91,7 @@ function toMcpBlock(r: Record<string, unknown>, origin: string, full: boolean): 
     background: (r.background as string | null) ?? null, thumbnail_url: thumb,
     captured_at: (r.captured_at as Date).toISOString(), tagger_version: (r.tagger_version as string | null) ?? null,
     blimp_url: `${origin}/?open=${r.id}`,
+    ...designFields(r), staff_pick: r.staff_pick === true,
     ...(tagged ? {} : { tag_note: UNTAGGED_NOTE }),
   };
   if (!full) return block;
@@ -101,7 +110,30 @@ export async function byIds(sql: Sql, ids: string[], origin: string, full: boole
   return ids.map((id) => byId.get(id)).filter((b): b is McpBlock => Boolean(b));
 }
 
+/**
+ * A store's design rating as anyone with a key may read it: the tier only when it is praise (3 or 4),
+ * and its strengths only with it. Tiers 1 and 2 change the order and are never sent (brief section 6).
+ */
+export { designFields };
+
 export type TagFilters = { styleTags?: string[]; hasPrice?: boolean; hasReviews?: boolean };
+
+/** The design rating's filters: a lowest tier (3 or 4), a strength, staff picks only. */
+export type DesignFilters = { minTier?: 3 | 4; strength?: string; staffPicksOnly?: boolean };
+
+/** The design filters as one condition over blockJoins, or undefined when none is asked for. */
+function designWhere(sql: Sql, d: DesignFilters): ExtraWhere | undefined {
+  const parts = [
+    d.minTier ? sql`coalesce(s.design_tier, 0) >= ${d.minTier}` : null,
+    // A strength counts only with a tier anyone may read, so the filter never tells a low tier apart.
+    d.strength ? sql`(coalesce(s.design_tier, 0) >= 3 AND ${d.strength} = ANY(s.design_strengths))` : null,
+    d.staffPicksOnly ? sql`b.staff_pick` : null,
+  ].filter((p): p is NonNullable<typeof p> => p !== null);
+  return parts.length ? parts.reduce((all, next) => sql`${all} AND ${next}`) : undefined;
+}
+
+/** The order of blocks with no text query: staff picks, then the store's tier (4, 3, unrated, 2, 1), then a fixed mix. */
+const DESIGN_FIRST = (sql: Sql) => sql`b.staff_pick DESC, ${TIER_ORDER(sql, "s")}, md5(b.id::text)`;
 
 /** The tagger's fields as one condition, or undefined when none is asked for. They live in blocks.tags and blocks.ai_response. */
 function tagWhere(sql: Sql, t: TagFilters): ExtraWhere | undefined {
@@ -113,19 +145,23 @@ function tagWhere(sql: Sql, t: TagFilters): ExtraWhere | undefined {
   return parts.length ? parts.reduce((all, next) => sql`${all} AND ${next}`) : undefined;
 }
 
-export type BlockSearch = { query?: string; filters: BlockFilters; tags: TagFilters; limit: number; offset: number; full: boolean; origin: string };
+export type BlockSearch = { query?: string; filters: BlockFilters; tags: TagFilters; design?: DesignFilters; limit: number; offset: number; full: boolean; origin: string };
 
-/** One page of blocks: ranked by relevance with a query (server/search.ts), otherwise stores mixed in a fixed order, or page order for one store. */
+/**
+ * One page of blocks: ranked by relevance with a query (server/search.ts, which lifts higher tiers a
+ * little), otherwise staff picks and the best-rated stores first, or page order for one store.
+ */
 export async function findBlocks(s: BlockSearch): Promise<{ items: McpBlock[]; total: number; hasMore: boolean }> {
   const sql = database();
   const f = await withColours(sql, s.filters);
-  const extra = tagWhere(sql, s.tags);
+  const conditions = [tagWhere(sql, s.tags), designWhere(sql, s.design ?? {})].filter((c): c is ExtraWhere => c !== undefined);
+  const extra = conditions.length ? conditions.reduce((all, next) => sql`${all} AND ${next}`) : undefined;
   if (s.query?.trim()) {
     const found = await searchBlocks(s.query, f, s.limit, s.offset, false, extra);
     return { items: await byIds(sql, found.items.map((b) => b.id), s.origin, s.full), total: found.total, hasMore: found.nextCursor !== null };
   }
   const where = extra ? sql`${blockWhere(sql, f)} AND ${extra}` : blockWhere(sql, f);
-  const order = f.host?.length ? sql`s.host, p.type, p.url, b.viewport, b.block_index, b.id` : sql`md5(b.id::text)`;
+  const order = f.host?.length ? sql`s.host, p.type, p.url, b.viewport, b.block_index, b.id` : DESIGN_FIRST(sql);
   const [rows, [{ total }]] = await Promise.all([
     sql`SELECT ${MCP_COLUMNS(sql)} FROM ${blockJoins(sql)} WHERE ${where} ORDER BY ${order} LIMIT ${s.limit} OFFSET ${s.offset}`,
     sql`SELECT count(*)::int AS total FROM ${blockJoins(sql)} WHERE ${where}`,
@@ -154,25 +190,30 @@ export async function isTypeHint(value: string): Promise<boolean> {
 export type McpStore = {
   host: string; brand: string; industry: string | null; country: string | null; platform: string | null;
   theme: string | null; builder: string | null; apps: string[]; currency: string | null; rank: number | null;
+  /** The team's design tier, only 4 or 3; null for lower tiers and unrated stores. */
+  design_tier: 3 | 4 | null; design_strengths: string[];
 };
 
-const toMcpStore = (r: Record<string, unknown>): McpStore => {
+export const toMcpStore = (r: Record<string, unknown>): McpStore => {
   const s = toStore(r);
   return { host: s.host, brand: s.brand, industry: s.industry ?? null, country: s.country, platform: s.platform, theme: s.theme,
-    builder: s.builder, apps: s.apps ?? [], currency: s.currency, rank: s.rank };
+    builder: s.builder, apps: s.apps ?? [], currency: s.currency, rank: s.rank, ...designFields(r) };
 };
 
-export type StoreSearch = { query?: string; industry?: string; platform?: string; country?: string; app?: string; limit: number; offset: number };
+export type StoreSearch = { query?: string; industry?: string; platform?: string; country?: string; app?: string; minTier?: 3 | 4; strength?: string; limit: number; offset: number };
 
 export async function findStores(s: StoreSearch): Promise<{ items: McpStore[]; total: number; hasMore: boolean }> {
   const sql = database();
   const q = s.query?.trim() || null, industry = s.industry ?? null, platform = s.platform ?? null, country = s.country?.toUpperCase() ?? null, app = s.app ?? null;
+  const minTier = s.minTier ?? null, strength = s.strength ?? null;
   const rows = await sql`SELECT *, count(*) OVER()::int AS total FROM sites
     WHERE (${platform}::text IS NULL OR platform=${platform}) AND (${industry}::text IS NULL OR industry=${industry})
       AND (${country}::text IS NULL OR country=${country}) AND (${app}::text IS NULL OR ${app}=ANY(apps))
       AND (${q}::text IS NULL OR to_tsvector('simple',coalesce(host,'')||' '||coalesce(brand,'')||' '||coalesce(title,'')) @@ websearch_to_tsquery('simple',${q}))
+      AND (${minTier}::int IS NULL OR coalesce(design_tier, 0) >= ${minTier}::int)
+      AND (${strength}::text IS NULL OR (coalesce(design_tier, 0) >= 3 AND ${strength} = ANY(design_strengths)))
       AND EXISTS (SELECT 1 FROM pages p WHERE p.site_id=sites.id AND p.live_capture_id IS NOT NULL)
-    ORDER BY rank ASC NULLS LAST, host LIMIT ${s.limit} OFFSET ${s.offset}`;
+    ORDER BY ${TIER_ORDER(sql)}, rank ASC NULLS LAST, host LIMIT ${s.limit} OFFSET ${s.offset}`;
   const total = Number(rows[0]?.total ?? 0);
   return { items: rows.map(toMcpStore), total, hasMore: s.offset + rows.length < total };
 }
@@ -243,6 +284,31 @@ export async function libraryTaxonomy(): Promise<Taxonomy> {
   };
 }
 
+/**
+ * How much closer a block counts for its store's tier and for being a staff pick, as a share of its
+ * distance in meaning: the examples handed to an agent prefer the team's best, without a far block
+ * beating a near one.
+ */
+const SIMILAR_LIFT = (sql: Sql) => sql`least(0.1, (CASE s.design_tier WHEN 4 THEN 0.06 WHEN 3 THEN 0.03 ELSE 0 END) + (CASE WHEN b.staff_pick THEN 0.06 ELSE 0 END))`;
+
+export type BenchmarkExample = { host: string; brand: string; page_url: string; design_tier: 3 | 4 | null; design_strengths: string[]; blimp_url: string };
+
+/**
+ * A few stores to look at beside a benchmark: stores with that page live (in that industry, unless
+ * 'all'), the team's best-rated first, then the most visited. With a strength, those the team said do
+ * it well first.
+ */
+export async function benchmarkExamples(industry: string, pageType: string, origin: string, limit = 3): Promise<BenchmarkExample[]> {
+  const sql = database();
+  const strength = pageType === "product" ? "product-page" : pageType === "collection" ? "collection-page" : pageType === "cart" ? "cart" : null;
+  const rows = await sql`SELECT s.host, s.brand, s.design_tier, s.design_strengths, p.url FROM sites s
+    JOIN LATERAL (SELECT p.url FROM pages p WHERE p.site_id=s.id AND p.live_capture_id IS NOT NULL AND (${pageType}='all' OR p.type=${pageType}) ORDER BY p.url LIMIT 1) p ON true
+    WHERE (${industry}='all' OR s.industry=${industry})
+    ORDER BY ${TIER_ORDER(sql, "s")}, (${strength}::text IS NOT NULL AND coalesce(s.design_tier, 0) >= 3 AND ${strength} = ANY(s.design_strengths)) DESC, s.rank ASC NULLS LAST, s.host
+    LIMIT ${limit}`;
+  return rows.map((r) => ({ host: r.host as string, brand: (r.brand as string | null) ?? (r.host as string), page_url: r.url as string, ...designFields(r), blimp_url: `${origin}/sites/${r.host}` }));
+}
+
 export type Similar = { source: McpBlock; basis: "embedding" | "section"; items: McpBlock[] };
 
 /**
@@ -263,7 +329,7 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
 
   if (me.has_vector) {
     const rows = await sql`SELECT id FROM (
-        SELECT DISTINCT ON (s.host) b.id, b.embedding <=> (SELECT embedding FROM blocks WHERE id=${id}) AS d
+        SELECT DISTINCT ON (s.host) b.id, (b.embedding <=> (SELECT embedding FROM blocks WHERE id=${id})) * (1 - ${SIMILAR_LIFT(sql)}) AS d
         FROM ${blockJoins(sql)}
         WHERE ${LIVE(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host} AND b.embedding IS NOT NULL
         ORDER BY s.host, d) t
@@ -272,7 +338,7 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
   }
 
   const section = String(me.block_type ?? me.type_hint).replace(/-part$/, "");
-  const rows = await sql`SELECT b.id, s.host, s.platform, p.type AS page_type, b.background, b.width, b.height
+  const rows = await sql`SELECT b.id, s.host, s.platform, p.type AS page_type, b.background, b.width, b.height, s.design_tier, b.staff_pick
     FROM ${blockJoins(sql)}
     WHERE ${LIVE(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host}
       AND regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '')=${section}
@@ -282,7 +348,9 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
   const scored = rows.map((r) => ({
     id: String(r.id), host: String(r.host),
     score: (bucket && bucketFor(String(r.background)) === bucket ? 4 : 0) + (r.page_type === me.page_type ? 2 : 0)
-      + (r.platform && r.platform === me.platform ? 1 : 0) + Math.max(0, 1 - Math.abs(Math.log2(Number(r.height) / Number(r.width) / ratio))),
+      + (r.platform && r.platform === me.platform ? 1 : 0) + Math.max(0, 1 - Math.abs(Math.log2(Number(r.height) / Number(r.width) / ratio)))
+      // The team's picks and best-rated stores come first among equals: worth about a matching page type.
+      + (r.staff_pick ? 1.5 : 0) + (r.design_tier === 4 ? 1.5 : r.design_tier === 3 ? 0.75 : 0),
   })).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
   const hosts = new Set<string>(), ids: string[] = [];
   for (const c of scored) {

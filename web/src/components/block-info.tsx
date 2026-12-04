@@ -14,6 +14,7 @@ import { platformLabel } from "@/lib/stores";
 import { bucketFor, COLOUR_LABEL } from "@/lib/colour";
 import { countOf, type TechCounts, type TechKey } from "@/lib/tech";
 import { capturedAtOf } from "@/lib/block-detail";
+import { PraiseMark } from "@/components/block-card";
 
 // What the block viewer's "More info" panel shows, and the two helpers the
 // viewer needs for its screenshot (zoom and copy). Taken out of the detail
@@ -131,7 +132,10 @@ export function BlockInfoPanel({
               {focus.pageTitle && <span className="block truncate text-[12px] text-muted-foreground">{focus.pageTitle}</span>}
             </dd>
             <dt className="text-muted-foreground">Block</dt>
-            <dd>{labelFor(kind)}</dd>
+            <dd className="flex flex-wrap items-center gap-2">
+              {labelFor(kind)}
+              <PraiseMark block={focus} className="border shadow-none" />
+            </dd>
             <dt className="text-muted-foreground">Style</dt>
             <dd>
               {platformLabel(focus.platform)}

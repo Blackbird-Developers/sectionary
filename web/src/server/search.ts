@@ -2,6 +2,7 @@ import type { Block } from "@/contracts/block";
 import { database, pgArray } from "@/server/db";
 import { blockColumns, blockJoins, blockWhere, facetCounts, toBlock, type BlockFilters, type Facet } from "@/server/blocks";
 import { detectIntents, editDistance, intentTerms, maxEdits } from "@/server/search-intent";
+import { SEARCH_LIFT } from "@/lib/design-rating";
 
 type Sql = ReturnType<typeof database>;
 /** One part of the query: OR-ed websearch terms, counted as `weight` query words when a block matches. */
@@ -109,6 +110,11 @@ async function embedQuery(q: string): Promise<number[] | null> {
 
 type Candidate = { id: string; score: number };
 
+/** SEARCH_LIFT as SQL over blockJoins (`s.`, `b.`): the store's tier and the block's staff pick, capped. */
+const designLift = (sql: Sql) => sql`least(${SEARCH_LIFT.cap}::float8,
+  (CASE s.design_tier WHEN 4 THEN ${SEARCH_LIFT.tier4}::float8 WHEN 3 THEN ${SEARCH_LIFT.tier3}::float8 ELSE 0 END)
+  + (CASE WHEN b.staff_pick THEN ${SEARCH_LIFT.pick}::float8 ELSE 0 END))`;
+
 /**
  * Both lists, fused. Filters apply inside each list, so every candidate is a real result.
  *
@@ -118,6 +124,11 @@ type Candidate = { id: string; score: number };
  * ts_rank weighs headline and description above copy. Without the first key a
  * header that says "Subscriptions" twice beats a block that says "subscribe
  * and save 20%".
+ *
+ * The team's design rating (migration 0028) gives a small, capped lift to blocks
+ * of stores rated 3 or 4 and to staff picks (lib/design-rating.ts SEARCH_LIFT):
+ * in the full-text list only between blocks that cover as many of the query's
+ * words, and in the meaning list as a share of the distance. Relevance leads.
  */
 async function candidates(sql: Sql, f: BlockFilters, groups: Group[], vector: string | null, extra?: ExtraWhere): Promise<Candidate[]> {
   const where = extra ? sql`${blockWhere(sql, f)} AND ${extra}` : blockWhere(sql, f);
@@ -134,17 +145,17 @@ async function candidates(sql: Sql, f: BlockFilters, groups: Group[], vector: st
       WITH words AS (
         SELECT q, w FROM unnest(${pgArray(each)}::text[], ${pgArray(weights)}::int[]) AS t(term, w), websearch_to_tsquery('english', term) AS q WHERE numnode(q) > 0
       ), fts AS (
-        SELECT id, row_number() OVER (ORDER BY coverage DESC, weight DESC, id) AS r FROM (
+        SELECT id, row_number() OVER (ORDER BY coverage DESC, weight * (1 + lift) DESC, id) AS r FROM (
           SELECT b.id,
             (SELECT coalesce(sum(w), 0) FROM words WHERE b.search_tsv @@ words.q) AS coverage,
-            ts_rank(b.search_tsv, query, 1) AS weight
+            ts_rank(b.search_tsv, query, 1) AS weight, ${designLift(sql)} AS lift
           FROM ${blockJoins(sql)}, websearch_to_tsquery('english', ${any}) AS query
           WHERE ${where} AND b.search_tsv @@ query
         ) matched
         ORDER BY r LIMIT ${CANDIDATES}
       ), sem AS (
-        SELECT id, row_number() OVER (ORDER BY d, id) AS r FROM (
-          SELECT b.id, b.embedding <=> ${vector}::vector AS d
+        SELECT id, row_number() OVER (ORDER BY d * (1 - lift), id) AS r FROM (
+          SELECT b.id, b.embedding <=> ${vector}::vector AS d, ${designLift(sql)} AS lift
           FROM ${blockJoins(sql)}
           WHERE ${vector}::text IS NOT NULL AND b.embedding IS NOT NULL AND ${where}
           ORDER BY d LIMIT ${CANDIDATES}
