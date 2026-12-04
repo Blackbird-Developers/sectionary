@@ -151,7 +151,7 @@ async function openRetakes(sql: Sql, hidden: { id: string; issue: string | null 
         'Opened automatically: a block hidden as ' || a.issue || ' usually means the page was captured wrongly.', 'open'
       FROM unnest(${uuidArray(part.map((h) => h.id))}::uuid[], ${nullableArray(part.map((h) => h.issue))}::text[]) AS a(id, issue)
         JOIN ${JOINS(sql)} ON b.id = a.id
-      WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action = 'retake' AND r.status = 'open'
+      WHERE NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action = 'retake' AND r.status IN ('open', 'needs_person')
         AND r.capture_key->>'host' = s.host AND r.capture_key->>'url' = p.url)
       ORDER BY s.host, p.url, b.block_index`;
     opened += res.count;
@@ -209,14 +209,17 @@ async function main() {
         const name: Record<string, string> = { person: "by people", agent: "by agents", "no review": "with no review on record" };
         if (who.length) console.log(`  ${who.map((r) => `${r.n} ${name[r.kind as string] ?? r.kind}`).join(", ")}`);
         // Size and age of what waits: a pile nobody works is how fresh content stops reaching the wall.
-        const [waiting] = await sql`SELECT count(*) FILTER (WHERE action <> 'retake')::int AS flags, count(*) FILTER (WHERE action = 'retake')::int AS retakes,
-            min(created_at) FILTER (WHERE action <> 'retake') AS oldest_flag, min(created_at) FILTER (WHERE action = 'retake') AS oldest_retake,
+        // A retake waiting for a person (its page's retakes did not fix it, migration 0030, or an agent passed it on) is not the crawler's.
+        const [waiting] = await sql`SELECT count(*) FILTER (WHERE action <> 'retake')::int AS flags, count(*) FILTER (WHERE action = 'retake' AND status = 'open')::int AS retakes,
+            min(created_at) FILTER (WHERE action <> 'retake') AS oldest_flag, min(created_at) FILTER (WHERE action = 'retake' AND status = 'open') AS oldest_retake,
             count(*) FILTER (WHERE action <> 'retake' AND created_at < now() - interval '7 days')::int AS late_flags,
-            count(*) FILTER (WHERE action = 'retake' AND created_at < now() - interval '7 days')::int AS late_retakes,
+            count(*) FILTER (WHERE action = 'retake' AND status = 'open' AND created_at < now() - interval '7 days')::int AS late_retakes,
+            count(*) FILTER (WHERE action = 'retake' AND status = 'needs_person')::int AS retakes_for_people,
             count(*) FILTER (WHERE action <> 'retake' AND reviewer_label = ${RULES_REVIEWER})::int AS by_rules
           FROM block_reviews WHERE status IN ('open', 'needs_person')`;
         console.log(`  ${waiting.flags} flags waiting for a decision${waitedLine(waiting.oldest_flag, waiting.late_flags)}${waiting.by_rules ? `, ${waiting.by_rules} of them from the capture rules` : ""}`
-          + `, ${waiting.retakes} page retakes waiting for the crawler${waitedLine(waiting.oldest_retake, waiting.late_retakes)}`);
+          + `, ${waiting.retakes} page retakes waiting for the crawler${waitedLine(waiting.oldest_retake, waiting.late_retakes)}`
+          + (waiting.retakes_for_people ? `, ${waiting.retakes_for_people} waiting for a person in the review queue` : ""));
       }
       return;
     }

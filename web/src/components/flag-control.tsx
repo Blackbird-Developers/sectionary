@@ -9,7 +9,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { labelFor, typeOf, type Block } from "@/lib/blocks";
-import { ACTION_LABEL, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
+import { ACTION_LABEL, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, retakeOpened, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
 import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type ReviewOutcome } from "@/lib/reviews";
 
 /** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
@@ -513,7 +513,7 @@ function summary(review: ReviewRecord, retake: ReviewRecord | null): string {
   const base = review.status === "open" ? (review.action === "retake" ? "Page retake requested." : "Flagged. It is in the queue.") : (review.resolutionNote ?? "Done.");
   // A hide on a flow page says so: the block is off the wall and still in the store's flow.
   const flow = review.checks.find((c) => c.code === "flow-step")?.message;
-  return [base, retake ? "A page retake was opened." : null, flow].filter(Boolean).join(" ");
+  return [base, retake ? retakeOpened(retake) : null, flow].filter(Boolean).join(" ");
 }
 
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
@@ -533,6 +533,7 @@ export function ReviewLine({ review: r }: { review: ReviewRecord }) {
         · {r.reviewer.label} · {day(r.createdAt)} · {STATUS_LABEL[r.status]}
       </span>
       {r.comment && <span className="block text-muted-foreground">“{r.comment}”</span>}
+      {r.action === "retake" && r.attempt != null && <span className="block text-muted-foreground">Try {r.attempt}: {r.recipe ?? "nothing different"}.</span>}
       {r.regions.length > 0 && (
         <span className="block text-muted-foreground">
           {r.regions.length === 1 ? "1 part marked" : `${r.regions.length} parts marked`}{r.regions.some((p) => p.earlier) ? " (on an earlier capture)" : ""}:{" "}

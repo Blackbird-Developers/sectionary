@@ -31,7 +31,7 @@ nothing changes for users while AWS is tested.
 |---|---|---|
 | ECR repository | `sectionary-web` | scan on push, keep the last 20 images |
 | GitHub deploy role | `sectionary-github-deploy` | OIDC, `main` of Benjovii/sectionary only. Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
-| Secret | `sectionary/web` | the 9 server secrets, below |
+| Secret | `sectionary/web` | the server secrets, below |
 | Task execution role | `sectionary-web-execution` | trusts `ecs-tasks`; `AmazonECSTaskExecutionRolePolicy` plus `secretsmanager:GetSecretValue` on `sectionary/web` only |
 | Infrastructure role | `sectionary-web-infrastructure` | trusts `ecs`; `AmazonECSInfrastructureRoleforExpressGatewayServices` |
 | Cluster | `sectionary` | |
@@ -43,6 +43,13 @@ The setup user `claude-mcp-user` has `sectionary-setup` (inline) and
 2,048-character limit): [ops/aws/](../ops/aws/). It cannot read secret values
 or create roles, by design.
 
+Blimp's own model has pieces of its own, still to be set up: an S3 bucket, the
+role SageMaker trains as, a Postgres database of its own (RDS, `blimp-ai`), and
+the `blimp-ai` task that runs `npm run ai`, with its workflow (Actions → Blimp AI),
+and for the staff page of versions, a read-only login to that database for this
+service. [AI.md, What Ben sets up in AWS](AI.md#what-ben-sets-up-in-aws)
+lists them, and the policies are in [ops/aws/](../ops/aws/) (`blimp-*.json`).
+
 ### Secrets (Secrets Manager `sectionary/web`)
 
 Keys, values copied from Vercel by whoever has access (never through chat or a
@@ -51,9 +58,12 @@ file in the repo): `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
 stops working), `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `PADDLE_API_KEY`,
 `PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`. Optional: `GOOGLE_CLIENT_ID`,
 `GOOGLE_CLIENT_SECRET` (Google sign-in on our own address,
-AUTH-AND-BILLING.md; the same client as Supabase's Google provider). A new key
-also has to be added to the service's container settings (Plain settings,
-below) before tasks see it.
+AUTH-AND-BILLING.md; the same client as Supabase's Google provider). And one
+Vercel never had: `AI_DATABASE_URL`, the model's database as `blimp_ai_reader`,
+for the staff page of versions ([AI.md](AI.md#what-ben-sets-up-in-aws), item 7).
+Without it that page says the app is not connected, and nothing else changes.
+A new key also has to be added to the service's container settings (Plain
+settings, below) before tasks see it.
 
 The service reads each one as `arn:...:secret:sectionary/web-0CD2aY:<KEY>::`.
 Tasks read secrets only when they start: after changing a value, roll out

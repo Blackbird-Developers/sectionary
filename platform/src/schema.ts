@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, customType, date, index, integer, jsonb, numeric, pgTable, primaryKey, real, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, customType, date, index, integer, jsonb, numeric, pgTable, primaryKey, real, smallint, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 const vector = customType<{ data: number[] | null; driverData: string | null }>({
   dataType: () => "vector(1024)",
@@ -45,7 +45,9 @@ export const captures = pgTable("captures", {
   // store and page facts until the capture goes live (apply_capture_facts).
   reviewStatus: text("review_status").notNull().default("pending"), reviewedBy: text("reviewed_by"), reviewedById: uuid("reviewed_by_id"),
   reviewedAt: timestamp("reviewed_at", { withTimezone: true }), reviewNote: text("review_note"), reviewChecks: jsonb("review_checks").notNull().default([]),
-  importRun: text("import_run"), incoming: jsonb("incoming"), ...timestamps,
+  importRun: text("import_run"), incoming: jsonb("incoming"),
+  // How the crawler made it (migration 0029): the manifest's `capture`, { crawler, commit, options }. Null before the crawler wrote it.
+  settings: jsonb("settings"), ...timestamps,
 }, (t) => [uniqueIndex("captures_page_time_uidx").on(t.pageId, t.capturedAt), index("captures_page_idx").on(t.pageId), index("captures_time_idx").on(t.capturedAt)]);
 
 export const blocks = pgTable("blocks", {
@@ -150,8 +152,22 @@ export const blockReviews = pgTable("block_reviews", {
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
   checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]),
   // The parts of the block the reviewer marked (migration 0025): [{ x, y, w, h, element, issue, note }], boxes in fractions of the block's box.
-  regions: jsonb("regions").notNull().default([]), ...timestamps,
+  regions: jsonb("regions").notNull().default([]),
+  // A page retake's outcome (migration 0029): 'worked' when the capture that answered it was approved, 'failed' when it was
+  // rejected or retaken again; null until then. answer_capture_id is that capture.
+  outcome: text("outcome"), answerCaptureId: uuid("answer_capture_id").references(() => captures.id, { onDelete: "set null" }),
+  // A page retake's try at its page (migration 0030): 1, then 2 after one that did not work; null until npm run retakes plans it.
+  // recipe is what that try told the crawler to do (CaptureRecipe, docs/CONTRACTS.md).
+  attempt: smallint("attempt"), recipe: jsonb("recipe"), ...timestamps,
 }, (t) => [index("block_reviews_status_idx").on(t.status, t.createdAt), index("block_reviews_block_idx").on(t.blockId), index("block_reviews_reviewer_idx").on(t.reviewerId, t.createdAt)]);
+
+// How the crawler captures a store's pages, or one type of them (migration 0030): a recipe (CaptureRecipe, docs/CONTRACTS.md).
+// source 'retake' (kept from a page retake that worked) or 'person' (npm run recipes -- --set). One per host and page type (null: every type).
+export const captureRecipes = pgTable("capture_recipes", {
+  id: uuid("id").primaryKey().defaultRandom(), host: text("host").notNull(), pageType: text("page_type"),
+  recipe: jsonb("recipe").notNull(), source: text("source").notNull(), note: text("note"), madeBy: text("made_by").notNull(),
+  fromReview: uuid("from_review").references(() => blockReviews.id, { onDelete: "set null" }), ...timestamps,
+}, (t) => [uniqueIndex("capture_recipes_key_uidx").on(t.host, sql`coalesce(${t.pageType}, '')`)]);
 
 // The review learner's runs and lessons (migration 0024). One daily row per day; the newest 'done' row's lessons are the current ones.
 export const learnerRuns = pgTable("learner_runs", {

@@ -37,6 +37,7 @@
 // so no "@/..." imports here: both hand in their own postgres.js transaction.
 
 import type postgres from "postgres";
+import { cleanRecipe, learned, mergeRecipes, recipeLine } from "../lib/recipes.ts";
 import { issueLabel, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
 
 type Tx = postgres.TransactionSql;
@@ -238,6 +239,40 @@ async function settleRuleFlags(tx: Tx, captureId: string): Promise<number> {
         AND NOT (o.reviewer_label = ${RULES_REVIEWER} AND o.status = 'rejected' AND o.resolved_by = 'import')))`).count;
 }
 
+/** What became of a capture that may have answered page retakes: how settleRetakes reads a decision on it. */
+export type RetakeAnswer = "approved" | "rejected" | "retaken" | "reopened";
+
+/**
+ * Whether the page retakes a capture answered worked (migration 0029). A retake closes at import, as
+ * soon as a newer capture of its page comes in (platform/src/import.ts); whether that capture was any
+ * good is only known when someone decides it, here:
+ *   approved             'worked'
+ *   rejected, retaken    'failed', with the reason (it is also the capture's review_note)
+ *   reopened             undecided again: back in Incoming
+ * The retakes it answered are its page's ones the importer closed, asked before it was made, with no
+ * outcome yet, or with this capture's own outcome (approved, then taken down). One answered by another
+ * capture keeps that one's outcome. updated_at moves, so the review learner reads the retake again with
+ * its outcome. Returns how many retakes were settled.
+ */
+export async function settleRetakes(tx: Tx, captureId: string, answer: RetakeAnswer, reason?: string | null): Promise<number> {
+  if (answer === "reopened") {
+    return (await tx`UPDATE block_reviews SET outcome = NULL, answer_capture_id = NULL,
+        resolution_note = concat_ws(' ', resolution_note, 'The new capture was put back in Incoming.'), updated_at = now()
+      WHERE action = 'retake' AND answer_capture_id = ${captureId}`).count;
+  }
+  const outcome = answer === "approved" ? "worked" : "failed";
+  const why = reason?.replace(/\s+/g, " ").trim().slice(0, 300) || null;
+  const said = answer === "approved" ? "The new capture was approved: the retake worked."
+    : `The new capture was ${answer === "retaken" ? "sent for another retake" : "rejected"}, so the retake did not fix the page${why ? `: ${why}` : ""}.`;
+  return (await tx`UPDATE block_reviews r SET outcome = ${outcome}, answer_capture_id = c.id,
+      resolution_note = concat_ws(' ', r.resolution_note, ${said}::text), updated_at = now()
+    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+    WHERE c.id = ${captureId}
+      AND r.action = 'retake' AND r.status = 'applied' AND r.resolved_by = 'import'
+      AND r.capture_key->>'host' = s.host AND r.capture_key->>'url' = p.url AND r.created_at < c.captured_at
+      AND (r.answer_capture_id = c.id OR (r.outcome IS NULL AND r.answer_capture_id IS NULL))`).count;
+}
+
 export type Approver = { label: string; id?: string | null };
 export type Approved = {
   /** The status the capture had. 'approved' means there was nothing to do. */
@@ -249,8 +284,41 @@ export type Approved = {
   carried: Carried;
   /** Rule flags and rule hides of the replaced capture that were withdrawn. */
   withdrawn: number;
+  /** Page retakes this capture answered, now marked as having worked (settleRetakes). */
+  retakes: number;
+  /** Those retakes taught the store something: its recipe for this type of page changed (keepRecipe). */
+  learned: boolean;
   host: string; url: string;
 };
+
+/**
+ * A page retake that worked teaches its store (migration 0030): the recipe the approved capture was made
+ * with, but for the places on that one page (learned, lib/recipes.ts), becomes the store's recipe for
+ * that type of page, merged into what it had (a later recipe that worked adds to it; npm run recipes
+ * shows and changes them). A capture made without a recipe teaches nothing. Returns whether the
+ * store's recipe changed.
+ */
+async function keepRecipe(tx: Tx, captureId: string, by: Approver): Promise<boolean> {
+  const [c] = await tx`SELECT c.settings->'recipe' AS recipe, p.type AS page_type, p.url, s.host, r.id AS review, r.attempt
+    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+    JOIN LATERAL (SELECT id, attempt FROM block_reviews WHERE action = 'retake' AND answer_capture_id = c.id AND outcome = 'worked'
+      ORDER BY attempt DESC NULLS LAST, created_at DESC LIMIT 1) r ON true
+    WHERE c.id = ${captureId}`;
+  const recipe = c ? learned(c.recipe) : null;
+  if (!c || !recipe) return false;
+  const note = `Kept from a retake of ${c.url as string} that worked${c.attempt ? ` (try ${c.attempt as number})` : ""}: ${recipeLine(recipe)}.`;
+  const [made] = await tx`INSERT INTO capture_recipes (host, page_type, recipe, source, note, made_by, from_review)
+    VALUES (${c.host as string}, ${(c.page_type as string | null) ?? null}, ${tx.json(recipe as never)}, 'retake', ${note}, ${by.label}, ${c.review as string})
+    ON CONFLICT (host, (coalesce(page_type, ''))) DO NOTHING RETURNING id`;
+  if (made) return true;
+  const [had] = await tx`SELECT id, recipe FROM capture_recipes WHERE host = ${c.host as string} AND coalesce(page_type, '') = ${(c.page_type as string | null) ?? ""} FOR UPDATE`;
+  const merged = mergeRecipes(had.recipe, recipe);
+  if (JSON.stringify(merged) === JSON.stringify(cleanRecipe(had.recipe))) return false;
+  await tx`UPDATE capture_recipes SET recipe = ${tx.json(merged as never)}, source = 'retake', note = ${note}, made_by = ${by.label},
+      from_review = ${c.review as string}, updated_at = now()
+    WHERE id = ${had.id as string}`;
+  return true;
+}
 
 /**
  * Approve a capture: the one way one goes live. Sets the status through set_capture_status() (which
@@ -267,9 +335,11 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
     FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE c.id = ${captureId}`;
   if (!c) return null;
   const before = (c.live_capture_id as string | null) ?? null;
-  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, carried: { ...NOTHING_CARRIED }, withdrawn: 0, host: c.host as string, url: c.url as string };
+  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
   if (c.review_status === "approved") return out;
   await tx`SELECT set_capture_status(${captureId}::uuid, 'approved', ${by.label}::text, ${by.id ?? null}::uuid, ${note ?? null}::text)`;
+  out.retakes = await settleRetakes(tx, captureId, "approved");
+  if (out.retakes) out.learned = await keepRecipe(tx, captureId, by);
   const [{ live }] = await tx`SELECT live_capture_id AS live FROM pages WHERE id = ${c.page_id as string}`;
   out.live = live === c.id;
   if (out.live && before && before !== c.id) {

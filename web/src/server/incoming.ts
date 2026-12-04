@@ -1,7 +1,7 @@
 import { UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
 import { rebuildDesignSoon } from "@/server/design-rebuild";
-import { approveCapture, carriedLine } from "@/server/recapture";
+import { approveCapture, carriedLine, settleRetakes } from "@/server/recapture";
 import { OVERDUE_DAYS, openRetake, ReviewError, type Reviewer } from "@/server/reviews";
 import { shotOf, shotsOf, type StoredViewport } from "@/server/sites";
 import { refreshWallSoon } from "@/server/wall";
@@ -231,16 +231,20 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       return { id, status: "approved", was, live: done.live, checks: [], note: said([
         done.live ? "Approved: this is what users see of the page now." : "Approved. A newer approved capture of this page is the one users see.",
         done.replaced && "It replaces the capture that was shown.", carried && `${carried[0].toUpperCase()}${carried.slice(1)}.`,
+        // A retake that worked teaches its store (migration 0030, recapture.ts keepRecipe).
+        done.learned && "Its retake worked, so the store keeps that retake's recipe for its pages of this type (npm run recipes).",
       ]) };
     }
 
     if (decision === "reopen") {
       if (was !== "rejected" && was !== "retake") throw new ReviewError("Only a rejected capture, or one sent for a retake, can be put back.", 400, "BAD_REQUEST");
       await tx`SELECT set_capture_status(${id}::uuid, 'pending', ${by.label}::text, ${by.id}::uuid, NULL)`;
+      // The retakes it answered are undecided again (migration 0029).
+      await settleRetakes(tx, id, "reopened");
       // The retake this capture's decision opened, if the crawler has not answered it.
       const closed = was === "retake" ? (await tx`UPDATE block_reviews SET status='rejected', resolved_by=${by.label}, resolved_by_id=${by.id}, resolved_at=now(),
           resolution_note='Withdrawn: the capture was put back in Incoming.', updated_at=now()
-        WHERE action='retake' AND status='open' AND capture_key->>'host'=${c.host as string} AND capture_key->>'url'=${c.url as string} AND comment IS NOT DISTINCT FROM ${(c.review_note as string | null) ?? null}`).count : 0;
+        WHERE action='retake' AND status IN ('open', 'needs_person') AND capture_key->>'host'=${c.host as string} AND capture_key->>'url'=${c.url as string} AND comment IS NOT DISTINCT FROM ${(c.review_note as string | null) ?? null}`).count : 0;
       return { id, status: "pending", was, live: false, checks: [], note: said(["Back in Incoming, waiting for a decision.", closed > 0 && "Its page retake was withdrawn."]) };
     }
 
@@ -253,7 +257,10 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     const recorded = checks.map((k) => (k.confirm ? { ...k, overridden: true } : k));
     const status: CaptureStatus = decision === "retake" ? "retake" : "rejected";
     await tx`SELECT set_capture_status(${id}::uuid, ${status}::text, ${by.label}::text, ${by.id}::uuid, ${note}::text, ${JSON.stringify(recorded)}::text::jsonb)`;
-    let retake = false;
+    // A page retake this capture answered did not fix the page (migration 0029): the learner reads why.
+    await settleRetakes(tx, id, decision === "retake" ? "retaken" : "rejected", note);
+    // Who the retake waits for: the crawler, or a person when this page's retakes did not fix it before (migration 0030).
+    let retake: "crawler" | "person" | null = null;
     if (decision === "retake") {
       // The page goes on the crawler's list with the reviewer's words, as a page retake like any other (the Retakes pile, npm run retakes).
       const [b] = await tx`SELECT id, viewport, block_index, top, height, coalesce(block_type, type_hint) AS type FROM blocks
@@ -261,12 +268,17 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       const key: CaptureKey = b
         ? { host: c.host as string, url: c.url as string, viewport: b.viewport as string, index: b.block_index as number, top: b.top as number, height: b.height as number, type: b.type as string }
         : { host: c.host as string, url: c.url as string, viewport: "desktop", index: 0, top: 0, height: 0, type: "page" };
-      retake = Boolean(await openRetake(tx, by, { blockId: (b?.id as string | undefined) ?? null, key, issue: isIssue(input.issue) ? input.issue : null, comment: note, parentId: null }));
+      const opened = await openRetake(tx, by, { blockId: (b?.id as string | undefined) ?? null, key, issue: isIssue(input.issue) ? input.issue : null, comment: note, parentId: null });
+      retake = opened ? (opened.status === "needs_person" ? "person" : "crawler") : null;
     }
     const [{ live }] = await tx`SELECT live_capture_id AS live FROM pages WHERE id=${c.page_id as string}`;
     const [back] = live ? await tx`SELECT captured_at FROM captures WHERE id=${live as string}` : [];
     return { id, status, was, live: false, checks: recorded, note: said([
-      decision === "retake" ? (retake ? "Sent for a retake: the page is on the crawler's list with your note." : "Sent for a retake: a retake of this page was already waiting.") : "Rejected.",
+      decision === "retake"
+        ? retake === "crawler" ? "Sent for a retake: the page is on the crawler's list with your note."
+          : retake === "person" ? "Sent for a retake. This page's earlier retakes did not fix it, so this one waits for a person in the review queue (Retakes waiting) before the crawler tries again."
+          : "Sent for a retake: a retake of this page was already waiting."
+        : "Rejected.",
       !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again.` : "Taken down: the page is not shown until a new capture is approved.",
     ]) };
   });

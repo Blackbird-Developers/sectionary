@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  LEARN_SCHEMA, chunk, describe, emptyLessons, isAnswer, isProblem, meaning, mergeAnswer, noteFor, ref, renderMarkdown, summarize, unread,
+  LEARN_SCHEMA, chunk, describe, emptyLessons, isAnswer, isProblem, meaning, mergeAnswer, noteFor, ref, refOf, renderMarkdown, settingsLine, summarize, unread,
   type Answer, type Decision, type Lessons,
 } from "../lib/learner.ts";
 
@@ -34,6 +34,18 @@ test("a decision reads the way a person would say it", () => {
   assert.equal(meaning(decision({ action: "hide", scope: "section" })), "hid every copy of this section in the store");
 });
 
+test("a retake says whether it worked, and a page or store decision says what it was", () => {
+  assert.equal(meaning(decision({ action: "retake", outcome: "worked" })), "asked for a page retake, and it worked: the new capture was approved");
+  assert.equal(meaning(decision({ action: "retake", outcome: "failed" })), "asked for a page retake, and it did not work: the new capture was turned down");
+  assert.equal(meaning(decision({ action: "retake" })), "asked for a page retake", "the crawler answered, nobody has decided the new capture yet");
+  assert.equal(meaning(decision({ kind: "on-ai", action: "retake", outcome: "worked" })), "confirmed an AI retake, and it worked: the new capture was approved");
+  assert.equal(meaning(decision({ source: "capture", action: "reject" })), "rejected the page's new capture in Incoming (it is never shown)");
+  assert.equal(meaning(decision({ source: "site", action: "verdict", verdict: "valuable" })), "judged the store valuable (worth having in the library)");
+  assert.equal(meaning(decision({ source: "site", action: "verdict", verdict: "not-valuable", status: "rejected" })), "judged the store not valuable (nothing a user would learn from), then took that back");
+  assert.equal(meaning(decision({ source: "site", action: "flag", status: "open", scope: "page" })), "flagged a page of the store");
+  assert.equal(meaning(decision({ source: "site", action: "flag", kind: "on-ai", status: "rejected" })), "dismissed an AI's flag of the store");
+});
+
 test("what the model reads names the decision, the store, the place on the page and how it was cut", () => {
   const text = describe(decision({ comment: "popup over the hero", height: 3000 }));
   assert.match(text, /^r:[0-9a-f]{8} · leke hid it from the wall · issue: blank/);
@@ -42,6 +54,43 @@ test("what the model reads names the decision, the store, the place on the page 
   assert.match(text, /3000px tall \(50% of a 6000px page\)/);
   assert.match(text, /cut by: shopify-sections · captured 2026-11-24/);
   assert.match(describe(decision({ thumbKey: null })), /no screenshot/);
+
+  const retake = describe(decision({
+    action: "retake", issue: "overlay", outcome: "failed", outcomeNote: "Still behind the popup", settings: "crawler SectionaryBot/0.8 (1a2b3c4) with clips",
+    marked: ["Popup: desktop, 0 to 600px down the page, 0% to 100% across. Covers the hero"],
+  }));
+  assert.match(retake, /leke asked for a page retake, and it did not work: the new capture was turned down · issue: overlay/);
+  assert.match(retake, /^ {2}why the new capture was turned down: "Still behind the popup"$/m);
+  assert.match(retake, /^ {2}marked: Popup: desktop, 0 to 600px down the page, 0% to 100% across\. Covers the hero$/m);
+  assert.match(retake, /cut by: shopify-sections · captured 2026-11-24 · crawler SectionaryBot\/0\.8 \(1a2b3c4\) with clips$/m);
+  assert.doesNotMatch(describe(decision({ action: "retake", outcome: "worked", outcomeNote: "x" })), /turned down: "x"/, "only a retake that did not work says why");
+});
+
+test("a page rejected in Incoming and a verdict on a store read as what they are", () => {
+  const page = describe(decision({ source: "capture", action: "reject", issue: null, comment: "A bot wall, not the store", viewport: "", blockType: null }));
+  assert.match(page, /^c:[0-9a-f]{8} · leke rejected the page's new capture in Incoming \(it is never shown\)$/m);
+  assert.match(page, /^ {2}why: "A bot wall, not the store"$/m);
+  assert.match(page, /^ {2}store a\.test, product page \/products\/x$/m, "no viewport: the decision is on the whole page");
+  assert.doesNotMatch(page, /block type/);
+
+  const store = describe(decision({ source: "site", action: "verdict", verdict: "problem", issue: "overlay", url: "", comment: "Popups everywhere" }));
+  assert.match(store, /^s:[0-9a-f]{8} · leke judged the store worth having, but with something wrong · issue: overlay$/m);
+  assert.match(store, /^ {2}comment: "Popups everywhere"$/m);
+  assert.match(store, /^ {2}store a\.test, the whole site$/m);
+  assert.doesNotMatch(store, /cut by|block type/);
+  assert.match(describe(decision({ source: "site", action: "flag", status: "open" })), /^ {2}store a\.test, page \/products\/x$/m);
+});
+
+test("how a page was captured reads in a few words, and not at all when the crawler did not say", () => {
+  assert.equal(settingsLine(null), null);
+  assert.equal(settingsLine("clips"), null);
+  assert.equal(settingsLine({}), null);
+  assert.equal(settingsLine({ crawler: "SectionaryBot/0.8", commit: null, options: { only: null, maxBlocks: 40, moments: [], styles: false } }), "crawler SectionaryBot/0.8");
+  // The shape the crawler writes (captureSettings in src/capture-page.ts): numbers and options left off are not said.
+  assert.equal(settingsLine({
+    crawler: "SectionaryBot/0.8", commit: "1a2b3c4",
+    options: { only: "mobile", maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150000, moments: ["first-visit-popup", "menu-open"], momentsCartScope: "own", styles: false, clips: true, sliders: true, product: false, play: false, interact: false },
+  }), "crawler SectionaryBot/0.8 (1a2b3c4) with mobile only, moments first-visit-popup+menu-open, clips, sliders");
 });
 
 test("undone decisions are not problems, and a type set to itself is not a correction", () => {
@@ -60,6 +109,41 @@ test("undone decisions are not problems, and a type set to itself is not a corre
   assert.deepEqual(s.typeFixes, [["usp-bar", "video", 2]]);
   assert.deepEqual(s.retakesByStore, [["b.test", 1]]);
   assert.deepEqual(s.people, ["leke"]);
+});
+
+test("the numbers say what became of retakes, what people marked and how stores were judged", () => {
+  const all = [
+    decision({ action: "retake", issue: "blank", outcome: "worked" }),
+    decision({ action: "retake", issue: "overlay", outcome: "failed", outcomeNote: "Still behind the popup" }),
+    decision({ action: "retake", issue: "overlay", outcome: "failed" }),
+    decision({ action: "retake", status: "open", issue: "blank" }),
+    decision({ action: "retake", status: "rejected", issue: "blank" }),
+    decision({ action: "retake", issue: "sliver" }),
+    decision({ marked: ["Button, cut off: desktop, 400 to 480px down the page, 10% to 40% across", "Popup: desktop, 0 to 600px down the page, 0% to 100% across. Covers it: all of it"] }),
+    decision({ status: "rejected", marked: ["Button, cut off: desktop, 1 to 2px down the page, 0% to 1% across"] }),
+    decision({ source: "site", action: "verdict", verdict: "valuable", issue: null }),
+    decision({ source: "site", action: "verdict", verdict: "not-valuable", issue: null }),
+    decision({ source: "site", action: "flag", status: "open" }),
+    decision({ source: "capture", action: "reject", issue: null, comment: "A bot wall" }),
+  ];
+  const s = summarize(all);
+  assert.deepEqual(s.retakeOutcomes, [["did not work", 2], ["cancelled", 1], ["no outcome yet", 1], ["waiting for the crawler", 1], ["worked", 1]]);
+  assert.deepEqual(s.failedRetakesByIssue, [["overlay", 2]]);
+  assert.deepEqual(s.markedParts, [["Button, cut off", 1], ["Popup", 1]], "an undone decision's marks do not count");
+  assert.deepEqual(s.siteVerdicts, [["not-valuable", 1], ["valuable", 1]]);
+  // Problems: every standing retake, the hide, the store judged not valuable, the store flag and the rejected page; not a store judged valuable.
+  assert.equal(all.filter(isProblem).length, 9);
+  assert.ok(!isProblem(all[8]));
+});
+
+test("lessons cite page and store decisions by their own prefix, and nothing that is not an id", () => {
+  const block = decision(), page = decision({ source: "capture", action: "reject" }), store = decision({ source: "site", action: "verdict", verdict: "problem" });
+  assert.equal(refOf(block), ref(block.id));
+  assert.equal(refOf(page), ref(page.id, "capture"));
+  assert.match(refOf(page), /^c:[0-9a-f]{8}$/);
+  assert.match(refOf(store), /^s:[0-9a-f]{8}$/);
+  const l = mergeAnswer(emptyLessons(NOW), answer({ causes: [cause("bot-walls", { new_cases: 0, examples: [refOf(page), refOf(store), "x:12345678", "c:nothex!!"] })] }), [block, page, store], NOW);
+  assert.deepEqual(l.causes[0].examples, [refOf(page), refOf(store)]);
 });
 
 test("only decisions changed after the last run are read again, oldest first", () => {

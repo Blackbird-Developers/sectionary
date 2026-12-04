@@ -138,7 +138,7 @@ async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: str
       FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.page_id=p.id AND ${LIVE_CAPTURE(sql)}
       ORDER BY (b.viewport='desktop') DESC, b.block_index LIMIT 1) f ON true
     WHERE p.site_id=${site.id} ${page ? sql`AND p.url=${page}` : sql``}
-      AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=${site.host} AND r.capture_key->>'url'=p.url)
+      AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status IN ('open', 'needs_person') AND r.capture_key->>'host'=${site.host} AND r.capture_key->>'url'=p.url)
     ORDER BY p.url`;
   if (!pages.length) throw new ReviewError(page ? "This page is already waiting for a retake." : "Every page of it is already waiting for a retake.", 409, "ALREADY_WAITING");
   const why = reasonOf(issue, comment);
@@ -159,7 +159,7 @@ async function undoMade(tx: Tx, row: Record<string, unknown>, by: Reviewer): Pro
   if (!made.length) return false;
   if (row.action === "hide") return (await unhide(tx, made, by, `Undone by ${by.label}.`)) > 0;
   await tx`UPDATE block_reviews SET status='rejected', resolution_note='Withdrawn with the site retake that asked for it.', updated_at=now()
-    WHERE id=ANY(${pgArray(made)}::uuid[]) AND action='retake' AND status='open'`;
+    WHERE id=ANY(${pgArray(made)}::uuid[]) AND action='retake' AND status IN ('open', 'needs_person')`;
   return false;
 }
 
@@ -321,7 +321,7 @@ export async function siteState(value: string, page?: string | null): Promise<Si
   const [rows, [stand]] = await Promise.all([
     sql`SELECT * FROM site_reviews WHERE site_id=${site.id} AND page_url IS NOT DISTINCT FROM ${about} ORDER BY created_at DESC LIMIT 12`,
     about
-      ? sql`SELECT 0 AS hidden, (SELECT count(*)::int FROM block_reviews k WHERE k.action='retake' AND k.status='open' AND k.capture_key->>'host'=${site.host as string} AND k.capture_key->>'url'=${about}) AS retakes`
+      ? sql`SELECT 0 AS hidden, (SELECT count(*)::int FROM block_reviews k WHERE k.action='retake' AND k.status IN ('open', 'needs_person') AND k.capture_key->>'host'=${site.host as string} AND k.capture_key->>'url'=${about}) AS retakes`
       : sql`SELECT (SELECT count(DISTINCT x)::int FROM block_reviews h CROSS JOIN LATERAL unnest(h.applied_blocks) x WHERE ${SITE_HIDE(sql, site.host as string)}) AS hidden,
           (SELECT count(*)::int FROM block_reviews k WHERE ${SITE_RETAKE(sql, site.host as string)}) AS retakes`,
   ]);
@@ -440,7 +440,7 @@ export async function siteReviewQueue(q: { source: SiteQueueSource; host?: strin
     sql`SELECT h.capture_key->>'host' AS host, count(*)::int AS n FROM block_reviews h
       WHERE h.capture_key->>'host'=ANY(${pgArray(hosts)}::text[]) AND h.scope='site' AND h.action='hide' AND h.status='applied' GROUP BY 1`,
     sql`SELECT k.capture_key->>'host' AS host, count(*)::int AS n FROM block_reviews k
-      WHERE k.capture_key->>'host'=ANY(${pgArray(hosts)}::text[]) AND k.action='retake' AND k.status='open' GROUP BY 1`,
+      WHERE k.capture_key->>'host'=ANY(${pgArray(hosts)}::text[]) AND k.action='retake' AND k.status IN ('open', 'needs_person') GROUP BY 1`,
   ]);
   const countFor = (rows: readonly Record<string, unknown>[], host: unknown) => (rows.find((r) => r.host === host)?.n as number | undefined) ?? 0;
   const byId = new Map(sites.map((s) => [s.id as string, s]));

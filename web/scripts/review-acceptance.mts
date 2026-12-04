@@ -23,8 +23,10 @@
 // 13. a type corrected by hand is set, locked against the tagger, recorded with what it replaced,
 //     and undone exactly; a suggestion waits for a decision; only types and tags from the taxonomy pass;
 // 14. nothing ever deletes a block or moves it off its page;
-// 15. npm run retakes hands the crawler its stores, and importing a newer capture of a page
-//     answers its retake.
+// 15. npm run retakes hands the crawler its pages, each with its try and recipe, and importing a newer capture of a page
+//     answers its retake. Whether the retake worked is set when that capture is decided (approved:
+//     it worked; rejected: it did not, and why; put back in Incoming: undecided again), and the
+//     review learner reads it, with the rejection and its reason (migration 0029).
 // 18. one press of the flag on the wall puts a block in the Flagged pile with nothing more said, and
 //     a second press adds no second flag; what is wrong can be added and it still waits; hiding it
 //     needs an issue; the parts of a block marked in the queue are kept on the review and on the
@@ -44,13 +46,18 @@
 //     With it, the small gaps: a hide on a flow page says the block stays in the store's flow; marked
 //     parts go to the retake a hide opens, into npm run retakes, and across a recapture (marked as
 //     from the earlier capture where the block changed); the queue says how old its piles are.
+// 25. the MCP's similar blocks never recommend a block hidden from the wall.
+// 26. a page whose retakes did not fix it twice: its next retake waits for a person in Retakes waiting (not in
+//     AI unsure), no second one opens meanwhile, an agent can neither send it back nor close it, a person sends
+//     it back for one more try (undo puts it back), and npm run retakes -- --plan hands the crawler that try
+//     with its recipe and records both on the retake (migration 0030).
 // Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { startLocalDb } from "../../platform/src/local-db.ts";
 
 const run = promisify(execFile);
@@ -571,8 +578,9 @@ try {
   // ------------------------------------------------------------ 15. retakes reach the crawler, and a new capture answers them
   said = await script2("retakes");
   const waitingFor = await rows<{ host: string; url: string }>("SELECT DISTINCT capture_key->>'host' AS host, capture_key->>'url' AS url FROM block_reviews WHERE action='retake' AND status='open'");
-  check("npm run retakes lists every page waiting, and the crawl that recaptures them", waitingFor.length > 0 && waitingFor.every((r) => said.includes(r.url))
-    && /npm run crawl -- --hosts \S+ --recapture/.test(said), said.trim().split("\n").slice(0, 3).join(" | "));
+  // Page by page, each with its try and recipe (migration 0030): the plan goes to the crawler as a file, not a list of stores.
+  check("npm run retakes lists every page waiting with its plan, and how to hand that to the crawler", waitingFor.length > 0 && waitingFor.every((r) => said.includes(r.url))
+    && /try 1: /.test(said) && /recipe: /.test(said) && /npm run retakes -- --plan retakes\.json/.test(said), said.trim().split("\n").slice(0, 3).join(" | "));
   const hostsOut = (await script2("retakes", "--hosts")).trim().split(",");
   check("npm run retakes -- --hosts gives the stores alone", JSON.stringify([...hostsOut].sort()) === JSON.stringify([...new Set(waitingFor.map((r) => r.host))].sort()), hostsOut.join(","));
   // The page of block c has a retake waiting (section 5). A capture of it made after that, imported:
@@ -649,14 +657,37 @@ try {
     const side = await (await incomingOneRoute.GET(req(`/api/reviews/incoming/${newCapture}`, { cookie: staff }), ctx({ id: newCapture }))).json();
     check("in Incoming the recapture has the live version beside it, and what changed", side.page.live?.id === liveWas && side.liveViews?.desktop.cuts.length > 0 && side.desktop.cuts.length > 0
       && side.page.diff && side.page.diff.changed + side.page.diff.added + side.page.diff.removed > 0 && side.newStore === false, JSON.stringify(side.page?.diff));
+    // Whether the retake worked is only known once someone decides the capture that answered it (migration 0029).
+    type Answered = { id: string; outcome: string | null; answer_capture_id: string | null; resolution_note: string };
+    const answeredRetakes = () => rows<Answered>(
+      "SELECT id, outcome, answer_capture_id, resolution_note FROM block_reviews WHERE action='retake' AND resolved_by='import' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2 ORDER BY created_at", pageKey);
+    const learner = await import("@/server/learner-run");
+    const { database } = await import("@/server/db");
+    const learned = async (id: string) => (await learner.loadDecisions(database())).find((d) => d.id === id);
+    let retakesNow = await answeredRetakes();
+    check("a retake the import answered has no outcome until someone decides the new capture", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === null && r.answer_capture_id === null), JSON.stringify(retakesNow));
     const turn = await decideCapture(newCapture, { decision: "reject", note: "Not better than what is live" });
     check("rejecting the recapture changes nothing at all", turn.status === "rejected" && /Nothing changed for users/.test(turn.note) && (await liveCapture()) === liveWas && (await pageShows()) === (await blocksOf(liveWas))
       && (await decisions()) === decisionsWas, JSON.stringify(turn));
+    retakesNow = await answeredRetakes();
+    check("rejecting it marks the page's retake as not having worked, with the reason", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === "failed" && r.answer_capture_id === newCapture
+      && r.resolution_note.endsWith("The new capture was rejected, so the retake did not fix the page: Not better than what is live.")), JSON.stringify(retakesNow));
+    let readRetake = await learned(retakesNow[0]?.id ?? "");
+    const readRejection = await learned(newCapture);
+    check("the learner reads the retake with its outcome, and the rejection in Incoming with its reason", readRetake?.outcome === "failed" && readRetake.outcomeNote === "Not better than what is live"
+      && readRejection?.source === "capture" && readRejection.action === "reject" && readRejection.comment === "Not better than what is live" && readRejection.host === store.host, JSON.stringify({ readRetake, readRejection }));
     await decideCapture(newCapture, { decision: "reopen" });
+    retakesNow = await answeredRetakes();
+    check("putting the capture back in Incoming leaves the retake undecided again", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === null && r.answer_capture_id === null
+      && r.resolution_note.endsWith("The new capture was put back in Incoming.")) && !(await learned(newCapture)), JSON.stringify(retakesNow));
     const approval = await decideCapture(newCapture, { decision: "approve" });
     await rebuildWall();
     check("approved, the recapture is what the page shows", approval.status === "approved" && approval.live === true && /It replaces the capture that was shown/.test(approval.note)
       && (await liveCapture()) === newCapture && (await pageShows()) === (await blocksOf(newCapture)) && (await ofNew()) > 0, JSON.stringify(approval));
+    retakesNow = await answeredRetakes();
+    readRetake = await learned(retakesNow[0]?.id ?? "");
+    check("and its retake is marked as having worked, which the learner reads", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === "worked" && r.answer_capture_id === newCapture
+      && r.resolution_note.endsWith("The new capture was approved: the retake worked.")) && readRetake?.outcome === "worked" && !readRetake.outcomeNote, JSON.stringify({ retakesNow, readRetake }));
 
     // ---------------------------------------------------------- 16. reviews survive the recapture
     const fresh = await rows<PageBlock>(
@@ -1163,7 +1194,7 @@ try {
       const csv = await readFile(csvFile, "utf8");
       const placed = /Button, cut off: (desktop|mobile), [\d,]+ to [\d,]+px down the page, 10% to 40% across\. Ends mid-word/;
       check("npm run retakes says which part of the page was marked, and where", placed.test(said) && /^\s+marked: Button, cut off/m.test(said), said.trim().split("\n").filter((l) => l.includes("marked")).join(" | "));
-      check("and its CSV has a marked column", csv.startsWith("host,url,issue,comment,asked_by,asked_at,learner_note,marked\n") && placed.test(csv.split("\n").find((l) => l.includes(tall.url)) ?? ""));
+      check("and its CSV has a marked column, then each page's plan and recipe", csv.startsWith("host,url,issue,comment,asked_by,asked_at,learner_note,marked,plan,recipe\n") && placed.test(csv.split("\n").find((l) => l.includes(tall.url)) ?? ""));
 
       // A flag with a marked part, and a hide with one, on blocks that will come back different.
       const banner = { x: 0, y: 0.6, w: 1, h: 0.4, element: "popup", issue: "overlay", note: "Cookie banner" };
@@ -1223,7 +1254,7 @@ try {
           WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1)`, [tall.host, tall.url]);
         const nowOf = (old: Row) => fresh.find((f) => f.viewport === old.viewport && f.block_index === old.block_index)!.id;
         type Review = { id: string; block_id: string; status: string; reviewer_label: string; action: string; issue: string | null; comment: string | null; resolved_by: string | null; resolution_note: string | null; parent_id: string | null;
-          regions: { element: string; earlier?: boolean; note: string | null }[] };
+          regions: { element: string; earlier?: boolean; note: string | null }[]; outcome: string | null };
         const review = async (id: string) => (await one<Review>("SELECT * FROM block_reviews WHERE id=$1", [id]))!;
         const on = (blockId: string) => rows<Review>("SELECT * FROM block_reviews WHERE block_id=$1 ORDER BY created_at, id", [blockId]);
 
@@ -1250,8 +1281,10 @@ try {
 
         // Marked parts, across the recapture.
         const answered = (await rows<Review>("SELECT * FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2 ORDER BY created_at DESC LIMIT 1", [tall.host, tall.url]))[0];
-        check("the retake is answered, and says a part was marked to check in the new capture", answered?.status === "applied"
-          && /^Captured again on \d{4}-\d\d-\d\d\. The new capture waits in Incoming for approval\. One part was marked: check it in the new capture\.$/.test(answered.resolution_note ?? ""), JSON.stringify(answered?.resolution_note));
+        // The new capture was approved above, so the retake also says it worked (migration 0029).
+        check("the retake is answered, says a part was marked to check in the new capture, and once that capture is approved, that it worked", answered?.status === "applied" && answered.outcome === "worked"
+          && /^Captured again on \d{4}-\d\d-\d\d\. The new capture waits in Incoming for approval\. One part was marked: check it in the new capture\. The new capture was approved: the retake worked\.$/.test(answered.resolution_note ?? ""),
+          JSON.stringify([answered?.outcome, answered?.resolution_note]));
         const carried = await review(hidA.review.id);
         check("on a block that came back the same, its marked part is as it was", carried.block_id === nowOf(fa) && carried.regions.length === 1 && carried.regions[0].earlier === undefined);
         const moved = await review(flagB.review.id);
@@ -1378,6 +1411,92 @@ try {
     await decideCapture(last.id, { decision: "reopen" });
     const back = [await decideCapture(first.id, { decision: "approve" }), await decideCapture(last.id, { decision: "approve" })];
     check("put back and approved again, both pages are live", back.every((d) => d.live === true) && (await liveOf()) === 2 && (await one<{ n: number }>("SELECT live_capture_drift() AS n"))!.n === 0, JSON.stringify(back));
+  }
+
+  // ------------------------------------------------------------ 25. a hidden block is never recommended as similar (MCP)
+  // A live block whose kind of section is live in at least two other stores, so one of them can be hidden and another still found.
+  const SECTION = (b: string) => `regexp_replace(coalesce(${b}.block_type, ${b}.type_hint), '-part$', '')`;
+  const likeOf = await one<{ id: string }>(
+    `SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
+     WHERE b.viewport='desktop' AND NOT b.wall_hidden AND coalesce(b.block_type, b.type_hint) IS NOT NULL
+       AND (SELECT count(DISTINCT s2.host) FROM blocks b2 JOIN captures c2 ON c2.id=b2.capture_id JOIN pages p2 ON p2.id=c2.page_id AND p2.live_capture_id=c2.id JOIN sites s2 ON s2.id=p2.site_id
+            WHERE b2.viewport='desktop' AND NOT b2.wall_hidden AND s2.host<>s.host AND ${SECTION("b2")}=${SECTION("b")}) >= 2
+     ORDER BY b.id LIMIT 1`);
+  if (!likeOf) check("a fixture block with blocks like it in two other stores", false);
+  else {
+    const similar = async () => ((await mcpData.similarBlocks(likeOf.id, 10, base))?.items ?? []).map((b) => b.id);
+    const first = await similar();
+    const gone = first[0] ?? "";
+    await local.db.query("UPDATE blocks SET wall_hidden=true WHERE id=$1", [gone]);
+    const after = await similar();
+    check("similar blocks never recommend a block hidden from the wall", first.length >= 2 && after.length >= 1 && !after.includes(gone), JSON.stringify({ first, after }));
+    await local.db.query("UPDATE blocks SET wall_hidden=false WHERE id=$1", [gone]);
+  }
+
+  // ------------------------------------------------------------ 26. tries that did not work go to a person (migration 0030)
+  // A page nobody has reviewed: its first two retakes go to the crawler; when the captures that answered both were
+  // turned down, the third waits for a person, who sends it back for one more try (undone, it waits again). The plan
+  // then hands the crawler that try, with everything that waits or looks again, and records it on the retake.
+  {
+    const fresh26 = await one<{ id: string; host: string; url: string }>(
+      `SELECT b.id, s.host, p.url FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
+       WHERE b.viewport='desktop' AND NOT b.wall_hidden
+         AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.capture_key->>'host'=s.host AND r.capture_key->>'url'=p.url)
+       ORDER BY s.host, p.url, b.block_index LIMIT 1`);
+    if (!fresh26) check("a live page nobody has reviewed", false);
+    else {
+      type Rec = { id: string; status: string; resolvedBy: string | null; resolutionNote: string | null; attempt: number | null; recipe: string | null };
+      const ask = async () => (await (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: fresh26.id, action: "retake", issue: "blank" } }))).json()).review as Rec;
+      const decide26 = async (id: string, json: unknown) => {
+        const r = await reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }));
+        return { http: r.status, ...(await r.json()) };
+      };
+      // What the importer and a rejection in Incoming leave on a retake whose new capture was turned down (migration 0029).
+      const turnedDown = (id: string) => local.db.query("UPDATE block_reviews SET status='applied', resolved_by='import', resolved_at=now(), outcome='failed', updated_at=now() WHERE id=$1", [id]);
+      const first26 = await ask();
+      await turnedDown(first26.id);
+      const second26 = await ask();
+      await turnedDown(second26.id);
+      check("a page's first two retakes go to the crawler", first26.status === "open" && second26.status === "open", JSON.stringify([first26.status, second26.status]));
+      const third26 = await ask();
+      check("after two tries that did not work, the next waits for a person and says why", third26.status === "needs_person" && third26.resolvedBy === "retake rules"
+        && /^2 retakes of this page did not fix it, so this one waits for a person/.test(third26.resolutionNote ?? ""), JSON.stringify(third26));
+      const retakePile = await queue(`source=retakes&host=${fresh26.host}&limit=50`);
+      const unsurePile = await queue(`source=ai-unsure&host=${fresh26.host}&limit=50`);
+      const waitingAll = (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status IN ('open', 'needs_person') AND block_id IS NOT NULL"))!.n;
+      check("it is in Retakes waiting and counted there, not in AI unsure", (retakePile.items as { reviewId: string }[]).some((i) => i.reviewId === third26.id)
+        && !(unsurePile.items as { reviewId: string }[]).some((i) => i.reviewId === third26.id) && (await counts()).retakes === waitingAll, `${retakePile.total} ${waitingAll}`);
+      // Another way to the same page (a flag sent for a retake instead) opens no second retake while this one waits.
+      const flag26 = (await (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: fresh26.id, action: "hide", issue: "blank", apply: false } }))).json()).review as Rec;
+      const instead = await decide26(flag26.id, { decision: "retake" });
+      check("while it waits for a person, no second retake of the page opens", instead.http === 200 && instead.retake === null
+        && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status IN ('open', 'needs_person') AND capture_key->>'url'=$1", [fresh26.url]))!.n === 1,
+        JSON.stringify(instead).slice(0, 300));
+      const seen26 = await staffAgent.call("blimp_get_review", { id: third26.id });
+      const tried26 = [await staffAgent.call("blimp_resolve_review", { id: third26.id, decision: "retake", note: "Looks worth another go" }),
+        await staffAgent.call("blimp_resolve_review", { id: third26.id, decision: "keep", note: "Nothing more to do" })];
+      check("an agent is told it waits for a person, and can neither send it back nor close it", /Waits for a person/.test(seen26.text) && tried26.every((t) => t.isError)
+        && (await one<{ status: string }>("SELECT status FROM block_reviews WHERE id=$1", [third26.id]))!.status === "needs_person",
+        [seen26.text.split("\n").at(-1), ...tried26.map((t) => t.text)].join(" | "));
+      let back26 = await decide26(third26.id, { decision: "retake", note: "The store fixed its popup" });
+      check("a person sends it back to the crawler for one more try, try 3", back26.http === 200 && back26.review.status === "open" && back26.review.attempt === 3
+        && back26.review.resolutionNote === "Sent back to the crawler for one more try (try 3) by reviewer@blimp.test: The store fixed its popup", JSON.stringify(back26.review));
+      const undone26 = await decide26(third26.id, { decision: "undo", to: "open" });
+      check("undone, it waits for a person again", undone26.review?.status === "needs_person" && undone26.review.attempt === null && undone26.review.resolvedBy === "retake rules",
+        JSON.stringify(undone26.review));
+      back26 = await decide26(third26.id, { decision: "retake" });
+      const planFile = resolve(dir, "retake-plan.json");
+      const planned = await script2("retakes", "--plan", planFile);
+      const plan26 = JSON.parse(await readFile(planFile, "utf8")) as { version: number; pages: { url: string; attempt: number; why: string; recipe: Record<string, unknown>; retakes: string[] }[] };
+      const page26 = plan26.pages.find((p) => p.url === fresh26.url);
+      const row26 = await one<{ attempt: number; recipe: Record<string, unknown> }>("SELECT attempt, recipe FROM block_reviews WHERE id=$1", [third26.id]);
+      // Its store's retakes failed twice this month, so its other pages wait (cooling off); one a person sent back goes anyway.
+      const lastResort = { scroll: "slow", settleMs: 12_000, imageWaitMs: 20_000, recheckOverlays: true };
+      check("the plan hands the crawler try 3 with everything that waits or looks again, page by page, and records it on the retake",
+        back26.review?.attempt === 3 && plan26.version === 1 && page26?.attempt === 3 && /^Blank, try 3 \(2 before did not work\): /.test(page26.why)
+        && isDeepStrictEqual(page26.retakes, [third26.id]) && isDeepStrictEqual(page26.recipe, lastResort)
+        && row26?.attempt === 3 && isDeepStrictEqual(row26.recipe, lastResort) && planned.includes(fresh26.url), JSON.stringify({ page26, row26, said: planned.split("\n").slice(0, 4) }));
+    }
   }
 } catch (error) {
   console.error(error);

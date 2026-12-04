@@ -7,6 +7,10 @@
 //   npm run crawl -- --hosts allbirds.com --recapture                start these stores over, every page afresh
 //   npm run crawl -- --report                                        counts, failure reasons, disk, ETA; runs nothing
 //   npm run crawl -- --stop                                          ask a running crawl (from any terminal) to finish its pages and stop
+//   npm run crawl -- --retakes retakes.json                          page retakes: the plan's pages and only those, each with its
+//                                                                    recipe (platform: npm run retakes -- --plan retakes.json)
+//   npm run crawl -- --recipes recipes.json …                        an ordinary crawl that uses the stores' recipes
+//                                                                    (platform: npm run recipes -- --out recipes.json)
 //
 //   --parallel 3        stores captured at the same time (pages of one store always go one by one)
 //   --max-attempts 2    tries per store before it is marked failed
@@ -25,6 +29,11 @@
 //   --moments all --moments-cart-scope own|optin|all   also fill one cart per store and photograph it (src/cart-session.ts);
 //                       all also needs MOMENTS_CART_ALL=I_HAVE_SIGN_OFF
 //
+// Retakes (--retakes) touch nothing in the queue: each page's last capture moves to <out>-archive/, the page is
+// captured again with what its recipe says to do differently (src/recipe.ts), and the stores go side by side as in
+// a crawl, a store's pages one by one. Then the images and the import, as after any crawl; Incoming decides
+// whether each retake worked, and the next plan tries the next recipe for the pages where it did not.
+//
 // It survives: a crash or a kill (the next start resumes; pages already
 // captured are not captured again), a hung page (hard time limit per
 // viewport), a dead browser (relaunched), Ctrl+C (the pages in flight finish,
@@ -36,13 +45,15 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Queue, type SeedRow, type StoreRow, type StoreStatus } from './queue.js';
 import { parseCsv } from './csv.js';
-import { capturePage, pageType, DEFAULT_CAPTURE, type CaptureOptions, type PageResult, type ViewportName } from './capture-page.js';
+import { capturePage, pageSlug, pageType, DEFAULT_CAPTURE, type CaptureOptions, type PageResult, type ViewportName } from './capture-page.js';
 import { drainPending, emptyPending, waitingCarts, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { parseMomentKinds } from './moment-logic.js';
 import type { MomentKind } from '../web/src/contracts/manifest.js';
 import { chooseFromLinks, discoverShopify } from './discover.js';
 import { buildIndex } from './build-index.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
+import { readBook, readPlan, recipeFor, recipeWords } from './recipe.js';
+import type { CaptureRecipe, RetakePlanPage } from '../web/src/contracts/manifest.js';
 
 installFetchCrashGuard();
 
@@ -77,10 +88,14 @@ type Options = {
   db: string;
   moments: MomentKind[];
   momentsCartScope: CartScope;
+  /** A retake plan (npm run retakes -- --plan FILE): capture its pages, each with its recipe, and nothing else. */
+  retakes: string | null;
+  /** The stores' recipes (npm run recipes -- --out FILE), for every page an ordinary crawl captures. */
+  recipes: string | null;
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, out: 'data', db: '', moments: [], momentsCartScope: 'own' };
+  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seed') o.seed = argv[++i];
@@ -119,6 +134,8 @@ function parseArgs(argv: string[]): Options {
         process.exit(1);
       }
     }
+    else if (a === '--retakes') o.retakes = argv[++i];
+    else if (a === '--recipes') o.recipes = argv[++i];
     else if (a === '--out') o.out = argv[++i];
     else if (a === '--db') o.db = argv[++i];
     else {
@@ -151,6 +168,17 @@ async function setAside(out: string, hosts: string[]): Promise<number> {
     moved++;
   }
   return moved;
+}
+
+/** A retake's page starts afresh too: its last capture moves to <out>-archive/ so the importer reads only the new one. */
+async function setAsidePage(out: string, host: string, slug: string): Promise<boolean> {
+  const from = path.join(out, host, slug);
+  if (!existsSync(from)) return false;
+  const dest = path.join(archiveRoot(out), `replaced-${new Date().toISOString().slice(0, 10)}`, host);
+  await mkdir(dest, { recursive: true });
+  const to = path.join(dest, slug);
+  await rename(from, existsSync(to) ? `${to}-${Date.now()}` : to);
+  return true;
 }
 
 function takeLock(file: string, force: boolean): void {
@@ -243,7 +271,11 @@ async function report(q: Queue, opts: Options, toFile: boolean): Promise<string>
 }
 
 // ---- One store ----------------------------------------------------------------
-type Ctx = { q: Queue; polite: Politeness; opts: Options; capture: CaptureOptions; browser: () => Promise<Browser>; log: (e: Record<string, unknown>) => Promise<void>; stopping: () => boolean };
+type Ctx = {
+  q: Queue; polite: Politeness; opts: Options; capture: CaptureOptions; browser: () => Promise<Browser>; log: (e: Record<string, unknown>) => Promise<void>; stopping: () => boolean;
+  /** The stores' recipes (--recipes), by store; null without the flag. */
+  recipes: Map<string, { pageType: string | null; recipe: CaptureRecipe }[]> | null;
+};
 type Outcome = { status: StoreStatus; pages: number; blocks: number; ms: number; reason: string | null };
 
 // Marketplaces, social profiles and domain sellers: a store domain that forwards to one of these has no site of its own to capture.
@@ -258,6 +290,8 @@ const TRANSIENT = /^dead$|robots-unreachable|page-timeout|ERR_TIMED_OUT|ERR_NETW
 /** One page, tried again once when the browser (not the site) was the problem. `ctx.browser()` starts a new browser if the old one died. */
 async function captureResilient(ctx: Ctx, url: string, extra: Partial<CaptureOptions>): Promise<PageResult> {
   const o = { ...ctx.capture, ...extra };
+  // An ordinary crawl with --recipes: the store's recipe for this type of page. A retake brings its own.
+  if (!('recipe' in extra) && ctx.recipes) o.recipe = recipeFor(ctx.recipes, extra.host ?? new URL(url).hostname, pageType(new URL(url)));
   let r = await capturePage(await ctx.browser(), url, o, ctx.polite);
   if (r.status === 'failed' && r.reason && BROWSER_GONE.test(r.reason) && !ctx.stopping()) r = await capturePage(await ctx.browser(), url, o, ctx.polite);
   // A page that loaded fine but has nothing to cut up: a geo-block ("you cannot
@@ -405,6 +439,25 @@ async function processStore(ctx: Ctx, s: StoreRow): Promise<Outcome> {
   }
 }
 
+// ---- A page retake ------------------------------------------------------------
+/**
+ * One page of a retake plan. Its last capture goes to the archive, then it is captured with its recipe. A page
+ * this plan already captured (its manifest is newer than the plan) is left as it is, so a stopped run carries on.
+ * The queue is not touched.
+ */
+async function retakePage(ctx: Ctx, p: RetakePlanPage, madeAt: string): Promise<PageResult> {
+  const u = new URL(p.url);
+  const blank: PageResult = { url: p.url, host: p.host, slug: pageSlug(u), type: pageType(u), status: 'skipped', reason: null, blocks: 0, ms: {}, site: null, links: [], finalUrl: null, emptyText: null, lines: [] };
+  if (ctx.polite.isBlocked(p.host)) return { ...blank, reason: 'blocklist' };
+  const manifest = path.join(ctx.opts.out, p.host, blank.slug, 'manifest.json');
+  const done = existsSync(manifest) ? (JSON.parse(await readFile(manifest, 'utf8').catch(() => '{}')) as { page?: { capturedAt?: string }; blocks?: unknown[] }) : null;
+  if (done?.page?.capturedAt && done.page.capturedAt > madeAt) return { ...blank, status: 'captured', reason: 'already captured by this plan', blocks: done.blocks?.length ?? 0 };
+  await setAsidePage(ctx.opts.out, p.host, blank.slug);
+  const r = await captureResilient(ctx, p.url, { host: p.host, lane: laneFor(p.platform), recipe: p.recipe });
+  await ctx.log({ host: p.host, url: p.url, action: r.status, retake: { attempt: p.attempt, retakes: p.retakes, recipe: p.recipe }, reason: r.reason, blocks: r.blocks, ms: r.ms });
+  return r;
+}
+
 // ---- Main ---------------------------------------------------------------------
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
@@ -428,6 +481,24 @@ async function main(): Promise<void> {
     q.close();
     return;
   }
+
+  // A retake plan: its pages and only those. Nothing is queued, and the queue's stores stay as they are.
+  const plan = opts.retakes ? await readPlan(opts.retakes) : null;
+  if (plan) {
+    if (opts.seed || opts.hosts.length || opts.recapture || opts.retryFailed || opts.recipes) {
+      console.error("--retakes captures the plan's pages, each with its own recipe: leave out --seed, --hosts, --recapture, --retry-failed and --recipes.");
+      q.close();
+      process.exit(1);
+    }
+    for (const d of plan.dropped) console.log(`Left out of the plan: ${d}`);
+    if (!plan.pages.length) {
+      console.log('The plan has no page to capture.');
+      q.close();
+      return;
+    }
+  }
+  const recipes = opts.recipes ? await readBook(opts.recipes) : null;
+  if (recipes) console.log(`Recipes for ${recipes.size} store(s) from ${opts.recipes}.`);
 
   // Enqueue
   const seeds: SeedRow[] = [];
@@ -528,9 +599,16 @@ async function main(): Promise<void> {
   process.on('SIGINT', onStop);
   process.on('SIGTERM', onStop);
 
-  const ctx: Ctx = { q, polite, opts, capture: { ...DEFAULT_CAPTURE, out: opts.out, styles: opts.styles, clips: opts.clips, sliders: opts.sliders, product: opts.product, play: opts.play, interact: opts.interact, moments: opts.moments, momentsCartScope: opts.momentsCartScope }, browser: getBrowser, log, stopping: isStopping };
-  const todo = q.counts().pending || 0;
-  console.log(`${todo} store(s) to capture, ${opts.parallel} at a time -> ${opts.out}/`);
+  const ctx: Ctx = { q, polite, opts, capture: { ...DEFAULT_CAPTURE, out: opts.out, styles: opts.styles, clips: opts.clips, sliders: opts.sliders, product: opts.product, play: opts.play, interact: opts.interact, moments: opts.moments, momentsCartScope: opts.momentsCartScope }, browser: getBrowser, log, stopping: isStopping, recipes };
+  // Retakes: the plan's stores side by side, a store's pages one by one, as in a crawl.
+  const planStores: { host: string; pages: RetakePlanPage[] }[] = [];
+  for (const p of plan?.pages ?? []) {
+    const store = planStores.find((x) => x.host === p.host);
+    if (store) store.pages.push(p);
+    else planStores.push({ host: p.host, pages: [p] });
+  }
+  const todo = plan ? plan.pages.length : q.counts().pending || 0;
+  console.log(plan ? `${todo} page(s) of ${planStores.length} store(s) to capture again, ${opts.parallel} store(s) at a time -> ${opts.out}/` : `${todo} store(s) to capture, ${opts.parallel} at a time -> ${opts.out}/`);
 
   let claimed = 0;
   let finished = 0;
@@ -572,13 +650,36 @@ async function main(): Promise<void> {
     }
   };
 
+  const tally: Record<PageResult['status'], number> = { captured: 0, partial: 0, failed: 0, skipped: 0 };
+  const retakeWorker = async () => {
+    while (!isStopping()) {
+      const store = planStores.shift();
+      if (!store) return;
+      for (const p of store.pages) {
+        if (isStopping()) break;
+        let r: PageResult;
+        try {
+          r = await retakePage(ctx, p, plan!.madeAt);
+        } catch (e) {
+          r = { url: p.url, host: p.host, slug: '', type: p.pageType, status: 'failed', reason: `worker error: ${(e as Error).message.split('\n')[0]}`, blocks: 0, ms: {}, site: null, links: [], finalUrl: null, emptyText: null, lines: [] };
+        }
+        tally[r.status]++;
+        finished++;
+        console.log(`[${finished}/${todo}] ${p.url} · try ${p.attempt} (${recipeWords(p.recipe)}) · ${r.status} · ${r.blocks} blocks${r.reason ? ' · ' + r.reason.slice(0, 120) : ''}`);
+        for (const line of r.lines.filter((l) => / recipe: /.test(l))) console.log(line);
+      }
+      // As at the end of a store in a crawl: a cart a product page filled is emptied before the next store.
+      if (opts.moments.includes('add-to-cart')) await emptyPending(await getBrowser(), opts.out, { host: store.host }).catch(() => null);
+    }
+  };
+
   try {
     await getBrowser();
     // A crash or a kill can leave a filled cart behind: empty those first.
     const leftover = await emptyPending(await getBrowser(), opts.out);
     if (leftover.emptied.length) console.log(`cart: emptied ${leftover.emptied.length} cart(s) an earlier run left`);
     if (leftover.failed.length) console.error(`CART NOT EMPTIED from an earlier run: ${leftover.failed.join(', ')}`);
-    await Promise.all(Array.from({ length: opts.parallel }, worker));
+    await Promise.all(Array.from({ length: opts.parallel }, plan ? retakeWorker : worker));
     // Carts still waiting for Shopify's rate limit: tried as each falls due, before the browser closes. On a stop
     // request only the ones due now; the rest are the next run's first job.
     if (waitingCarts(opts.out).length) {
@@ -592,6 +693,13 @@ async function main(): Promise<void> {
   }
 
   await buildIndex(opts.out).catch(() => 0);
+  if (plan) {
+    console.log(`\nRetakes: ${tally.captured} captured, ${tally.partial} in part, ${tally.failed} failed, ${tally.skipped} skipped, of ${todo} page(s) -> ${opts.out}/`);
+    if (stopping) console.log('Stopped on request. Run the same command to carry on: the pages it captured stay as they are.');
+    console.log("Then the images and the import, as after any crawl. Each retake closes when its page's new capture is imported, and the decision in Incoming says whether it worked.");
+    q.close();
+    return;
+  }
   console.log('\n' + (await report(q, opts, true)));
   if (stopping) console.log('Stopped on request. Run `npm run crawl` to carry on from here.');
   const cartDir = path.join(opts.out, '_carts');

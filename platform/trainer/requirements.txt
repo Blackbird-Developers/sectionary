@@ -1,0 +1,8 @@
+# Blimp's trainer (docs/AI.md). SageMaker installs these on top of AWS's PyTorch training image (PyTorch 2.10,
+# Python 3.13, CUDA 13) before job.py runs. Pinned, so every version is trained with the same code.
+# On a machine of our own, install PyTorch with CUDA first (pytorch.org), then these.
+transformers==5.25.1
+peft==0.22.0
+accelerate==1.16.0
+# Only for --four-bit.
+bitsandbytes==0.50.2

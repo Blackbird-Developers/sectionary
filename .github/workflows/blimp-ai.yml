@@ -1,0 +1,142 @@
+name: Blimp AI
+run-name: npm run ai -- ${{ inputs.command }}
+
+# Runs one `npm run ai` command (docs/AI.md) in AWS and shows what it prints: Actions -> Blimp AI -> Run
+# workflow, then type the command as it goes after `npm run ai --`, for example `export` or
+# `rules 5f0c1a2b3c4d --by ana`. It runs as the blimp-ai task in the sectionary cluster. The model's files stay
+# in S3 and training runs in SageMaker, so nothing of the model is ever on anyone's computer.
+#
+# It builds this commit's image (platform/Dockerfile) unless ECR has it already, registers
+# ops/aws/blimp-ai-task.json with that image and the databases' secret's ARN, runs the task once, prints its log as
+# it comes, and fails when the command does. Cancelling the run stops the task too. Only main's code runs: the
+# deploy role it signs in as trusts main and nothing else. No AWS keys are stored in GitHub, it signs in through
+# OIDC. Off until the repository variable AI_SUBNETS is set (docs/AI.md, What Ben sets up in AWS).
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "The command, as after `npm run ai --`: export, rules <snapshot> --by <you>, history, ..."
+        required: true
+        default: list
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  run:
+    name: npm run ai -- ${{ inputs.command }}
+    if: vars.AI_SUBNETS != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
+      CLUSTER: sectionary
+      REPOSITORY: blimp-ai
+      LOG_GROUP: /ecs/blimp-ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: This commit's image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/blimp-ai:${{ github.sha }}
+        run: |
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "ECR has $IMAGE already."
+          else
+            docker build -f platform/Dockerfile -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Register the task definition with it
+        id: task
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          # The two databases' addresses are in Secrets Manager, sectionary/ai: DATABASE_URL, the app's (Supabase), and
+          # AI_DATABASE_URL, the model's own (RDS). ECS wants the secret's full ARN, which ends in a suffix AWS picked,
+          # so it is looked up here: the ARN only, never the values. Each secret in the task is that key of it.
+          secret=$(aws secretsmanager describe-secret --secret-id sectionary/ai --query ARN --output text)
+          jq --arg image "$IMAGE" --arg secret "$secret" \
+            '.containerDefinitions[0].image = $image | .containerDefinitions[0].secrets |= map(.valueFrom = "\($secret):\(.name)::")' \
+            ops/aws/blimp-ai-task.json > "$RUNNER_TEMP/task.json"
+          arn=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task.json" \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "Registered $arn"
+          echo "arn=$arn" >> "$GITHUB_OUTPUT"
+
+      - name: npm run ai -- ${{ inputs.command }}
+        env:
+          COMMAND: ${{ inputs.command }}
+          TASK_DEFINITION: ${{ steps.task.outputs.arn }}
+          SUBNETS: ${{ vars.AI_SUBNETS }}
+          SECURITY_GROUP: ${{ vars.AI_SECURITY_GROUP }}
+        run: |
+          # The command's words, split as a shell splits them; a pasted "npm run ai --" in front is dropped.
+          words=$(python3 - <<'EOF'
+          import json, os, shlex
+          words = shlex.split(os.environ["COMMAND"])
+          if words[:3] == ["npm", "run", "ai"]:
+              words = words[4:] if words[3:4] == ["--"] else words[3:]
+          print(json.dumps(words or ["list"]))
+          EOF
+          )
+          overrides=$(jq -n --argjson command "$words" '{containerOverrides: [{name: "blimp-ai", command: $command}]}')
+          started=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$TASK_DEFINITION" --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SECURITY_GROUP],assignPublicIp=ENABLED}" \
+            --overrides "$overrides" --started-by "github-run-$GITHUB_RUN_ID" --output json)
+          task=$(jq -r '.tasks[0].taskArn // empty' <<<"$started")
+          if [ -z "$task" ]; then
+            echo "::error::ECS did not start the task: $(jq -c .failures <<<"$started")"
+            exit 1
+          fi
+          echo "$task" > "$RUNNER_TEMP/task-arn"
+          id=${task##*/}
+          stream="ai/blimp-ai/$id"
+          echo "Task $id: https://$AWS_REGION.console.aws.amazon.com/ecs/v2/clusters/$CLUSTER/tasks/$id"
+
+          # What the command prints, as it comes. CloudWatch Logs pages forward until its token stays the same;
+          # until the task has started there is no log stream yet.
+          token=""
+          more() {
+            local page next
+            while :; do
+              page=$(aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "$stream" --start-from-head \
+                --no-paginate ${token:+--next-token "$token"} --output json 2>/dev/null) || return 0
+              jq -r '.events[].message' <<<"$page"
+              next=$(jq -r .nextForwardToken <<<"$page")
+              [ "$next" = "$token" ] && return 0
+              token=$next
+            done
+          }
+          while :; do
+            status=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" --query 'tasks[0].lastStatus' --output text)
+            more
+            [ "$status" = STOPPED ] && break
+            sleep 10
+          done
+          sleep 10
+          more  # the last lines reach CloudWatch a moment after the task stops
+
+          read -r code reason <<<"$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" \
+            --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text)"
+          if [ "$code" != 0 ]; then
+            echo "::error::The command failed (exit code $code): $reason"
+            exit 1
+          fi
+
+      - name: Stop the task, as the run was cancelled
+        if: cancelled()
+        run: |
+          if [ -s "$RUNNER_TEMP/task-arn" ]; then
+            aws ecs stop-task --cluster "$CLUSTER" --task "$(cat "$RUNNER_TEMP/task-arn")" --reason "Its GitHub run was cancelled" >/dev/null
+            echo "Stopped the task."
+          fi

@@ -317,6 +317,11 @@ export type Similar = { source: McpBlock; basis: "embedding" | "section"; items:
  * one, the same kind of section (block type, else the theme's section name)
  * scored like the block viewer's "See similar" (lib/block-detail.ts): same
  * colour family, same page type, same platform, similar shape.
+ *
+ * Never a block reviewers hid from the wall (blocks.wall_hidden, migration
+ * 0019): a blank capture, a sliver or a block judged of no value is not
+ * recommended, the same as the wall and search leave it out. The source block
+ * itself may be hidden: it was asked for by id.
  */
 export async function similarBlocks(id: string, limit: number, origin: string): Promise<Similar | null> {
   if (!UUID.test(id)) return null;
@@ -331,7 +336,7 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
     const rows = await sql`SELECT id FROM (
         SELECT DISTINCT ON (s.host) b.id, (b.embedding <=> (SELECT embedding FROM blocks WHERE id=${id})) * (1 - ${SIMILAR_LIFT(sql)}) AS d
         FROM ${blockJoins(sql)}
-        WHERE ${LIVE(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host} AND b.embedding IS NOT NULL
+        WHERE ${LIVE(sql)} AND NOT b.wall_hidden AND b.viewport=${me.viewport} AND s.host<>${me.host} AND b.embedding IS NOT NULL
         ORDER BY s.host, d) t
       ORDER BY d LIMIT ${limit}`;
     return { source, basis: "embedding", items: await byIds(sql, rows.map((r) => String(r.id)), origin, false) };
@@ -340,7 +345,7 @@ export async function similarBlocks(id: string, limit: number, origin: string): 
   const section = String(me.block_type ?? me.type_hint).replace(/-part$/, "");
   const rows = await sql`SELECT b.id, s.host, s.platform, p.type AS page_type, b.background, b.width, b.height, s.design_tier, b.staff_pick
     FROM ${blockJoins(sql)}
-    WHERE ${LIVE(sql)} AND b.viewport=${me.viewport} AND s.host<>${me.host}
+    WHERE ${LIVE(sql)} AND NOT b.wall_hidden AND b.viewport=${me.viewport} AND s.host<>${me.host}
       AND regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '')=${section}
     ORDER BY b.id LIMIT 500`;
   const bucket = bucketFor(String(me.background));

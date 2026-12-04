@@ -32,7 +32,7 @@ export default async function LessonsPage() {
           {lessons
             ? `From ${lessons.stats.decisions} review decisions by ${lessons.stats.people.join(", ") || "nobody"}. It has read ${lessons.learnedFrom} of them so far, for $${lessons.runs.reduce((s, r) => s + r.usd, 0).toFixed(2)} in all.`
             : "Nothing learned yet."}{" "}
-          It learns once a day from what the team flags, and never reviews a block itself. The fixes it proposes wait for a person to approve them.
+          It learns once a day from what the team flags, hides, retakes, rejects and keeps, and from whether retakes worked. It never reviews a block itself. The fixes it proposes wait for a person to approve them.
         </p>
       </header>
       {lessons ? <LessonsBody lessons={lessons} /> : null}
@@ -105,6 +105,9 @@ function LessonsBody({ lessons: l }: { lessons: Lessons }) {
           <li>By how the page was cut: {counts(s.problemsByStrategy)}.</li>
           <li>By block type: {counts(s.problemsBySection)}.</li>
           <li>Stores with the most problems: {counts(s.problemsByStore)}.</li>
+          <li>Retakes: {counts(s.retakeOutcomes ?? [])}. Did not work, by issue: {counts(s.failedRetakesByIssue ?? [])}.</li>
+          <li>Parts marked: {counts(s.markedParts ?? [])}.</li>
+          <li>Store verdicts: {counts(s.siteVerdicts ?? [])}. Pages decided in Incoming: {counts(s.incoming ?? [])}.</li>
         </ul>
       </Section>
     </>

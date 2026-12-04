@@ -252,6 +252,17 @@ export function regionLine(r: ReviewRegion, key: Pick<CaptureKey, "viewport" | "
   return `${what}: ${key.viewport}, ${px(key.top + r.y * key.height)} to ${px(key.top + (r.y + r.h) * key.height)}px down the page, ${pct(r.x)} to ${pct(r.x + r.w)} across${r.note ? `. ${r.note}` : ""}`;
 }
 
+/**
+ * A review's marked parts in words (regionLine), placed on the page by where its block sat (its
+ * capture_key). Parts with no place to give (a malformed row) are left out. For whoever runs a
+ * retake (npm run retakes) and for the review learner (server/learner-run.ts).
+ */
+export function markedLines(regions: unknown, key: Partial<CaptureKey> | null): string[] {
+  if (!Array.isArray(regions) || !key || typeof key.top !== "number" || typeof key.height !== "number") return [];
+  const at = { viewport: key.viewport ?? "desktop", top: key.top, height: key.height };
+  return (regions as ReviewRegion[]).filter((r) => r && [r.x, r.y, r.w, r.h].every((n) => typeof n === "number")).map((r) => regionLine(r, at));
+}
+
 // ---------------------------------------------------------------- rules that flag a capture's suspects
 //
 // Three faults a rule can see without a person (block-review brief, section 7): a blank capture, a
@@ -446,6 +457,10 @@ export type ReviewRecord = {
   hid: number;
   /** The parts of the block the reviewer marked; empty when the review is of the whole block. */
   regions: ReviewRegion[];
+  /** A page retake's try at its page (migration 0030): 1, then 2 after one that did not work; null until it is planned. */
+  attempt: number | null;
+  /** What that try tells the crawler to do differently, in words (lib/recipes.ts, recipeLine); null until it is planned. */
+  recipe: string | null;
   createdAt: string;
 };
 
@@ -524,6 +539,9 @@ export function placeAfterRecapture(was: Placed[], now: Placed[]): Map<string, {
 
 export const STATUS_LABEL: Record<ReviewStatus, string> = { open: "Open", applied: "Done", rejected: "Not done", needs_person: "Needs a person" };
 export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake page", retag: "Correct type" };
+/** What opening a page retake did, in a sentence: one whose page's tries ran out waits for a person, not the crawler (lib/recipes.ts). */
+export const retakeOpened = (retake: Pick<ReviewRecord, "status">) =>
+  retake.status === "needs_person" ? "A page retake was opened. It waits for a person: this page's earlier retakes did not fix it." : "A page retake was opened.";
 
 // ---------------------------------------------------------------- reviews of a whole site
 //

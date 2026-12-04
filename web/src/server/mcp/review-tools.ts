@@ -10,6 +10,7 @@ import { suggestDesignTier } from "@/server/design-ratings";
 import { DesignError } from "@/server/design-store";
 import { DESIGN_TIERS, STRENGTH_VALUES } from "@/lib/design-rating";
 import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
+import { RETAKE_RULES } from "@/lib/recipes";
 
 // The review tools (block-review brief, section 5): an agent reads the reviews people and other
 // agents left, acts on the plain ones and writes back what it did, so the reviewer sees the answer
@@ -210,7 +211,9 @@ export function registerReviewTools(
             ORDER BY r.created_at DESC LIMIT 10`).map(toItem)
         : [];
       const waiting = review.status === "open" || review.status === "needs_person";
-      const decisions = !waiting ? []
+      // A page its retakes did not fix waits for a person (the retake rules, lib/recipes.ts): nothing for an agent to decide.
+      const forPerson = review.action === "retake" && review.status === "needs_person" && review.resolved_by === RETAKE_RULES;
+      const decisions = !waiting || forPerson ? []
         : review.action === "retake" ? ["keep (no retake needed)", "needs_person"]
         : review.reviewer.label === RULES_REVIEWER ? ["keep", "retake", "retag", "needs_person (a capture rule's flag is hidden only by a person)"]
         : [review.agent_may_hide ? "hide" : `hide (only after you set issue to one of: ${mayHide}; otherwise a person decides)`, "keep", "retake", "retag", "needs_person"];
@@ -219,7 +222,8 @@ export function registerReviewTools(
           block ? `Block: ${block.block_type ?? `${block.type_hint} (untagged)`} · ${block.size.width}×${block.size.height} · ${review.hidden ? "hidden from the wall" : "on the wall"}\nImage: ${block.image_url ?? "none"}${block.text ? `\nText: ${block.text}` : ""}` : "Block: gone (its capture was deleted).",
           page ? `On its page: ${page.position} of ${page.of}. Above: ${page.above ? `${page.above.block_type ?? page.above.type_hint} ${page.above.size.height}px` : "nothing"}. Below: ${page.below ? `${page.below.block_type ?? page.below.type_hint} ${page.below.size.height}px` : "nothing"}.` : "",
           earlier.length ? `Earlier reviews:\n${earlier.map(line).join("\n")}` : "No earlier review of this block.",
-          waiting ? `You may: ${decisions.join("; ")}.` : "Already decided: nothing to do."].filter(Boolean).join("\n"));
+          forPerson ? "Waits for a person: this page's retakes did not fix it, and a person decides whether it gets another try. Nothing to do."
+            : waiting ? `You may: ${decisions.join("; ")}.` : "Already decided: nothing to do."].filter(Boolean).join("\n"));
     },
   );
 
@@ -231,7 +235,7 @@ export function registerReviewTools(
         "Staff only. Decide a review that is waiting, and say what you did: the reviewer reads `note` under their reviews. " +
         "hide: take the block off the wall (it stays on its page). An agent may hide only when the issue is one of: " + mayHide + "; pass `issue` if the reviewer gave another and you are sure. " +
         "A flag made by '" + RULES_REVIEWER + "' is never yours to hide. Hiding a blank block also opens a page retake by itself. A hidden block stays on its page and in its store's flow: the answer says so when it is on a flow page. " +
-        "keep: nothing is wrong; the flag closes. retake: the page was captured wrongly; queues it for the crawler. " +
+        "keep: nothing is wrong; the flag closes. retake: the page was captured wrongly; queues it for the crawler (a page whose retakes did not fix it twice waits for a person instead, and only a person sends it back). " +
         "retag: set the block's type (and style tags) from blimp_list_taxonomy; left out, the type the reviewer proposed. The type is then kept from the tagger. " +
         "needs_person: you are not sure, or the fix is not yours to make; say why. " +
         "Never guess: a wrong hide takes good content off the wall. Every decision here can be reversed by a person in the review queue.",

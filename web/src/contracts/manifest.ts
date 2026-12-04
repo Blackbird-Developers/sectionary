@@ -134,6 +134,86 @@ export type ManifestBlock = {
   clip?: ManifestClip;
 };
 
+/**
+ * How the crawler made this capture (additive, docs/CONTRACTS.md): which crawler, and the options that
+ * change what a capture looks like. The importer keeps it on the capture (captures.settings, migration
+ * 0029), so a review of the page can be read beside how the page was captured, and the review learner
+ * can tell a cause that a crawler change fixed from one that stayed.
+ */
+export type ManifestCapture = {
+  /** The crawler's name and version, as its user agent gives them: "SectionaryBot/0.8". */
+  crawler: string;
+  /** Its commit (git, short), from CRAWLER_COMMIT or the checkout it ran from; null when neither says. */
+  commit: string | null;
+  /** The crawler's own option names (CaptureOptions in src/capture-page.ts) and their values for this page. */
+  options: Record<string, string | number | boolean | string[] | null>;
+  /** The recipe the crawler was given for this page (a page retake's, or the store's). Absent when it had none. */
+  recipe?: CaptureRecipe;
+};
+
+// ---------------------------------------------------------------------------
+// Recipes and retake plans (additive, docs/CONTRACTS.md "Recipes and retake plans").
+//
+// What the crawler is told to do differently for a store or a page, in files it reads (it has no
+// database): npm run retakes (platform) writes the pages to capture again, each with its recipe
+// (npm run crawl -- --retakes FILE); npm run recipes writes every store's recipe for an ordinary crawl
+// (npm run crawl -- --recipes FILE). The capture records the recipe it was made with (ManifestCapture).
+// Every field of a recipe is optional, and an empty recipe changes nothing about a capture.
+// ---------------------------------------------------------------------------
+
+/** The ways the crawler cuts a page into blocks (collectBlocks in src/page-script.ts). */
+export type CutWay = "shopify-sections" | "semantic" | "flow";
+
+/** A place on one page where people marked a popup or a banner over a block. */
+export type HidePoint = {
+  viewport: Viewport;
+  /** Across the page, as a fraction of its width (0 to 1). */
+  x: number;
+  /** Down the page, in CSS pixels at that viewport. */
+  y: number;
+};
+
+export type CaptureRecipe = {
+  /** Wait this much longer (ms, at most 20,000) once the page has loaded, before anything is closed or scrolled, and half as much again after scrolling. */
+  settleMs?: number;
+  /** "slow": scroll down in smaller steps with longer pauses, then once more, so content that loads late comes in. */
+  scroll?: "slow";
+  /** Wait up to this long (ms, at most 20,000; 3,000 without a recipe) for each block's pictures before its shot. */
+  imageWaitMs?: number;
+  /** Close popups and look for what floats over the page again before every block's shot, not only once. */
+  recheckOverlays?: boolean;
+  /** CSS selectors of elements to hide, as a person wrote them for a store (npm run recipes -- --set). Instructions to the crawler, never read from a store. */
+  hide?: string[];
+  /** For one page only: where people marked a popup or a banner. The crawler hides the layer floating there (a popup, a dialog, a pinned bar), never the page's own content. */
+  hideAt?: HidePoint[];
+  /** Cut the page this way when it finds blocks there; the usual choice otherwise. */
+  cut?: CutWay;
+  /** The thinnest block in CSS pixels (80 without a recipe): thinner strips are left out. */
+  minHeight?: number;
+};
+
+/** One page to capture again, and how: what npm run retakes hands the crawler for a page retake. */
+export type RetakePlanPage = {
+  host: string;
+  url: string;
+  /** home, product…: the page's type as its last capture had it. */
+  pageType: string;
+  /** The store's platform when known ("shopify"), for the robots lane the crawler queues it in. */
+  platform: string | null;
+  /** Which try at the page this is: 1, then 2 after one that did not work. */
+  attempt: number;
+  /** Why, in words: what is wrong and what this try does about it. */
+  why: string;
+  recipe: CaptureRecipe;
+  /** The page retakes (block_reviews ids) this try answers. */
+  retakes: string[];
+};
+
+export type RetakePlan = { version: 1; madeAt: string; pages: RetakePlanPage[] };
+
+/** Every store's recipe, for an ordinary crawl. pageType null: every page of the store; set, that type on top. */
+export type RecipeBook = { version: 1; madeAt: string; recipes: { host: string; pageType: string | null; recipe: CaptureRecipe }[] };
+
 export type Manifest = {
   site: ManifestSite;
   page: ManifestPage;
@@ -143,6 +223,8 @@ export type Manifest = {
   pageStyles?: Partial<Record<Viewport, PageStyles>>;
   /** What the store did when the crawler used it. Absent when moments were not asked for. */
   moments?: ManifestMoment[];
+  /** How the crawler made the capture. Absent on manifests written before it existed. */
+  capture?: ManifestCapture;
 };
 
 // ---------------------------------------------------------------------------

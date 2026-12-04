@@ -12,15 +12,29 @@
 //   - questions     where the team's decisions disagree, for a person to settle
 // The learner never reviews a block itself: it learns from the team's decisions only.
 //
+// The decisions come from three places (server/learner-run.ts, loadDecisions):
+//   - block reviews (block_reviews, migration 22), with the parts a reviewer marked (migration 25)
+//     and, for a page retake, whether it worked (migration 29: the capture that answered it was
+//     approved, or rejected or retaken again);
+//   - page decisions in Incoming (captures.review_status, migration 26): a rejection, with its reason
+//     (a retake there is already a block review);
+//   - site reviews (site_reviews, migration 25): a verdict on a whole store, or a flag on it or a page.
+// Each says how its page was captured when the crawler recorded it (captures.settings, migration 29).
+//
 // It runs once a day in the app (server/learner-daily.ts), or when a person runs npm run learn
 // (server/learner-run.ts does the work for both). The lessons live in learner_runs (migration 24),
 // staff read them at /review/lessons. A run only ever adds to what was learned: a cause the model
 // leaves out of its answer is kept as it was.
 
+/** Where a decision was made: a block review, a page decision in Incoming, or a site review. */
+export type Source = "block" | "capture" | "site";
+
 /** One person's decision, with what is known about the block and its capture. */
 export interface Decision {
-  /** block_reviews.id */
+  /** block_reviews.id; for a page decision captures.id, for a site review site_reviews.id. */
   id: string;
+  /** Where it was made. Absent: a block review. */
+  source?: Source;
   /** When the review last changed (an undo changes it again, and the learner reads it again). */
   at: string;
   /** Who decided: the part of their email before the @. */
@@ -51,6 +65,16 @@ export interface Decision {
   /** The block's screenshot, and its 600px thumbnail: the model is shown the thumbnail. */
   imageKey: string | null;
   thumbKey: string | null;
+  /** The parts of the block the reviewer marked, a line each (markedLines in lib/review-rules.ts): what it is, what is wrong, where. */
+  marked?: string[];
+  /** A page retake's outcome (migration 29): the capture that answered it was approved ('worked'), or rejected or retaken again ('failed'). */
+  outcome?: "worked" | "failed" | null;
+  /** Why that capture was turned down, as the reviewer wrote it. */
+  outcomeNote?: string | null;
+  /** A site review's verdict: valuable, problem or not-valuable. */
+  verdict?: string | null;
+  /** How the crawler captured the page, in a few words (settingsLine). */
+  settings?: string | null;
 }
 
 /** USD per million tokens, standard rate (https://claude.com/pricing). LEARN_PRICE_INPUT / LEARN_PRICE_OUTPUT override. */
@@ -72,21 +96,46 @@ export const costOf = (u: { input_tokens: number; output_tokens: number; cache_c
 export const estimateUsd = (textChars: number, images: { width: number; height: number }[], p: Price, outputTokens = 6_000) =>
   ((Math.ceil(textChars / 3) + images.reduce((n, i) => n + Math.ceil((i.width * i.height) / 750), 0)) * p.input + outputTokens * p.output) / 1e6;
 
-/** The short id a lesson cites: the first 8 characters of the review's id. */
-export const ref = (id: string) => `r:${id.slice(0, 8)}`;
+const PREFIX: Record<Source, string> = { block: "r", capture: "c", site: "s" };
+/** The short id a lesson cites: r: a block review, c: a page decision in Incoming, s: a site review; then the first 8 characters of its id. */
+export const ref = (id: string, source: Source = "block") => `${PREFIX[source]}:${id.slice(0, 8)}`;
+export const refOf = (d: Pick<Decision, "id" | "source">) => ref(d.id, d.source ?? "block");
+/** An id a lesson may cite. */
+const CITE = /^[rcs]:[0-9a-f]{8}$/;
+
+const VERDICTS: Record<string, string> = {
+  valuable: "valuable (worth having in the library)",
+  problem: "worth having, but with something wrong",
+  "not-valuable": "not valuable (nothing a user would learn from)",
+};
+
+/** What became of a page retake once the crawler answered it. */
+function retakeResult(d: Decision): string {
+  if (d.outcome === "worked") return ", and it worked: the new capture was approved";
+  if (d.outcome === "failed") return ", and it did not work: the new capture was turned down";
+  return "";
+}
 
 /** The decision in a few words, the way a person would say it. */
 export function meaning(d: Decision): string {
+  const undone = d.status === "rejected";
+  if (d.source === "capture") return "rejected the page's new capture in Incoming (it is never shown)";
+  if (d.source === "site") {
+    const what = d.scope === "page" ? "a page of the store" : "the store";
+    const verdict = d.verdict ? VERDICTS[d.verdict] ?? d.verdict : null;
+    if (d.kind === "on-ai") return undone ? `dismissed an AI's flag of ${what}` : verdict ? `judged the store ${verdict}, on an AI's flag` : `looked at an AI's flag of ${what} and left it ${d.status}`;
+    if (verdict) return undone ? `judged the store ${verdict}, then took that back` : `judged the store ${verdict}`;
+    return undone ? `flagged ${what}, then dismissed the flag` : `flagged ${what}`;
+  }
   if (d.kind === "on-ai") {
     if (d.status === "rejected") return `overturned an AI ${d.action} (brought it back)`;
-    if (d.status === "applied") return `confirmed an AI ${d.action}`;
+    if (d.status === "applied") return `confirmed an AI ${d.action}${d.action === "retake" ? retakeResult(d) : ""}`;
     return `looked at an AI ${d.action} and left it ${d.status}`;
   }
-  const undone = d.status === "rejected";
   switch (d.action) {
     case "keep": return undone ? "kept it, then took that back" : "kept it";
     case "hide": return undone ? "hid it, then brought it back" : d.scope === "section" ? "hid every copy of this section in the store" : "hid it from the wall";
-    case "retake": return undone ? "asked for a page retake, then cancelled it" : d.status === "open" ? "asked for a page retake (waiting)" : "asked for a page retake";
+    case "retake": return undone ? "asked for a page retake, then cancelled it" : d.status === "open" ? "asked for a page retake (waiting)" : `asked for a page retake${retakeResult(d)}`;
     case "retag": {
       const fix = `corrected the type ${d.previousType ?? "?"} to ${d.proposedType ?? "?"}`;
       return undone ? `${fix}, then undid it` : fix;
@@ -95,23 +144,51 @@ export function meaning(d: Decision): string {
   }
 }
 
-/** A decision that says something is wrong with the block, and still stands. */
-export const isProblem = (d: Decision) => d.action !== "keep" && d.status !== "rejected" && !(d.kind === "on-ai" && d.status === "rejected");
+/** A decision that says something is wrong (with a block, a page or a store), and still stands. A store judged valuable is not one. */
+export function isProblem(d: Decision): boolean {
+  if (d.status === "rejected") return false;
+  if (d.action === "keep") return false;
+  if (d.action === "verdict") return d.verdict !== "valuable";
+  return true;
+}
+
+/**
+ * How the crawler captured a page (captures.settings, migration 29: the manifest's `capture`), in a
+ * few words: which crawler, its commit, and the options that were switched on. Numbers are left out:
+ * they are the same on nearly every capture. Null when the crawler did not record it.
+ */
+export function settingsLine(settings: unknown): string | null {
+  if (!settings || typeof settings !== "object") return null;
+  const { crawler, commit, options } = settings as { crawler?: unknown; commit?: unknown; options?: unknown };
+  const who = [typeof crawler === "string" && crawler ? crawler : null, typeof commit === "string" && commit ? `(${commit})` : null].filter(Boolean).join(" ");
+  const on = Object.entries(options && typeof options === "object" ? options : {}).flatMap(([k, v]) =>
+    v === true ? [k] : Array.isArray(v) && v.length ? [`${k} ${v.join("+")}`] : k === "only" && typeof v === "string" && v ? [`${v} only`] : []);
+  const line = [who ? `crawler ${who}` : null, on.length ? `with ${on.join(", ")}` : null].filter(Boolean).join(" ");
+  return line || null;
+}
 
 const path = (url: string) => { try { const u = new URL(url); return u.pathname + u.search; } catch { return url; } };
 
 /** The text the model reads for one decision (the screenshot goes beside it). */
 export function describe(d: Decision): string {
+  const source = d.source ?? "block";
   const share = d.pageHeight && d.height ? ` (${Math.round((d.height / d.pageHeight) * 100)}% of a ${d.pageHeight}px page)` : "";
   const place = d.top != null && d.height != null ? `${d.top}px from the top, ${d.height}px tall${share}` : "position not recorded";
-  return [
-    `${ref(d.id)} · ${d.by} ${meaning(d)}${d.issue ? ` · issue: ${d.issue}` : ""}`,
-    d.comment ? `  comment: "${d.comment}"` : null,
+  const lines: (string | null)[] = [
+    `${refOf(d)} · ${d.by} ${meaning(d)}${d.issue ? ` · issue: ${d.issue}` : ""}`,
+    d.comment ? `  ${source === "capture" ? "why" : "comment"}: "${d.comment}"` : null,
     d.note && d.note !== d.comment ? `  note: "${d.note}"` : null,
-    `  store ${d.host}, ${d.pageType ?? "?"} page ${path(d.url)}, ${d.viewport}`,
-    `  block type ${d.blockType ?? "?"}, ${place}`,
-    `  cut by: ${d.strategy ?? "?"}${d.capturedAt ? ` · captured ${d.capturedAt.slice(0, 10)}` : ""}${d.thumbKey ? "" : " · no screenshot"}`,
-  ].filter(Boolean).join("\n");
+    d.outcome === "failed" && d.outcomeNote ? `  why the new capture was turned down: "${d.outcomeNote}"` : null,
+    ...(d.marked ?? []).map((m) => `  marked: ${m}`),
+  ];
+  if (source === "site") {
+    lines.push(d.url ? `  store ${d.host}, page ${path(d.url)}` : `  store ${d.host}, the whole site`);
+  } else {
+    lines.push(`  store ${d.host}, ${d.pageType ?? "?"} page ${path(d.url)}${d.viewport ? `, ${d.viewport}` : ""}`);
+    if (source === "block") lines.push(`  block type ${d.blockType ?? "?"}, ${place}`);
+    lines.push(`  cut by: ${d.strategy ?? "?"}${d.capturedAt ? ` · captured ${d.capturedAt.slice(0, 10)}` : ""}${d.settings ? ` · ${d.settings}` : ""}${d.thumbKey ? "" : " · no screenshot"}`);
+  }
+  return lines.filter(Boolean).join("\n");
 }
 
 // ---------------------------------------------------------------- numbers
@@ -135,6 +212,17 @@ export interface Stats {
   problemsByViewport: Count[];
   problemsByStrategy: Count[];
   typeFixes: [string, string, number][];
+  // From migration 29 on. Optional: lessons saved before then lack them until the next run.
+  /** Page retakes by what became of them: worked, did not work, no outcome yet, waiting for the crawler or for a person, cancelled. */
+  retakeOutcomes?: Count[];
+  /** The issues of retakes that did not work: recapturing the same way does not fix these. */
+  failedRetakesByIssue?: Count[];
+  /** What reviewers marked on blocks: "<part>, <what is wrong with it>". */
+  markedParts?: Count[];
+  /** Verdicts on whole stores: valuable, problem, not-valuable. */
+  siteVerdicts?: Count[];
+  /** Page decisions people made in Incoming (approved, rejected, retake), counted in the database: approvals carry no reason, so the model is not sent them. */
+  incoming?: Count[];
 }
 
 function tally(values: (string | null | undefined)[], top = Infinity): Count[] {
@@ -143,9 +231,18 @@ function tally(values: (string | null | undefined)[], top = Infinity): Count[] {
   return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, top);
 }
 
+/** What became of a page retake, in a word or two. */
+const fate = (d: Decision) =>
+  d.status === "rejected" ? "cancelled" : d.status === "open" ? "waiting for the crawler" : d.status === "needs_person" ? "waiting for a person"
+    : d.outcome === "worked" ? "worked" : d.outcome === "failed" ? "did not work" : "no outcome yet";
+/** A marked part's line up to its colon: "Button, cut off". */
+const partOf = (line: string) => (line.includes(":") ? line.slice(0, line.indexOf(":")) : line);
+
 /** Counts over every decision, recomputed each run (it costs nothing). */
 export function summarize(all: Decision[]): Stats {
   const problems = all.filter(isProblem);
+  const retakes = all.filter((d) => d.action === "retake");
+  const standing = all.filter((d) => d.status !== "rejected");
   const times = all.map((d) => d.at).sort();
   const fixes = new Map<string, number>();
   for (const d of all) {
@@ -171,6 +268,10 @@ export function summarize(all: Decision[]): Stats {
     problemsByStrategy: tally(problems.map((d) => d.strategy)),
     typeFixes: [...fixes].map(([k, n]) => { const [from, to] = k.split("\u0000"); return [from, to, n] as [string, string, number]; })
       .sort((a, b) => b[2] - a[2] || a[0].localeCompare(b[0])),
+    retakeOutcomes: tally(retakes.map(fate)),
+    failedRetakesByIssue: tally(retakes.filter((d) => d.status !== "rejected" && d.outcome === "failed").map((d) => d.issue ?? "none given")),
+    markedParts: tally(standing.flatMap((d) => (d.marked ?? []).map(partOf)), 15),
+    siteVerdicts: tally(standing.filter((d) => d.action === "verdict").map((d) => d.verdict)),
   };
 }
 
@@ -240,6 +341,14 @@ export const LEARN_SYSTEM = `You are the learning half of Blimp's block review. 
 
 Staff review blocks by hand in the app. For each block they can keep it, hide it from the wall (it stays on its page), ask for a page retake (the harvester captures the page again), or correct its type. They pick an issue from: ${ISSUE_LIST}, and may add a comment. They can undo a decision, which is a signal too: it means the first call was wrong.
 
+They can mark parts of a block too: a box around what they mean, saying what it is (a button, a popup, a price), what is wrong with it (blank, cut off, overlay, broken) and where it sits on the page. Marked parts are the most precise evidence you get.
+
+Whole pages are decided as well. A new capture waits in Incoming until staff approve it, reject it or send it for a retake, and a rejection or a retake always says why. Once the crawler has answered a page retake, it says whether it worked: the new capture was approved (it worked) or turned down again (it did not, and you are told why). A retake that did not work means capturing the page the same way again does not fix that cause, which makes a harvester change for it all the more valuable.
+
+Staff also review whole stores: a verdict (valuable: worth having in the library; problem: worth having, but something is wrong; not valuable: nothing a user would learn from), or a flag on the store or one of its pages. What the team keeps and the stores it calls valuable are what it wants more of: learn from them as well as from what it turns down.
+
+When known, a decision says how its page was captured: the crawler's commit and the options it ran with. A cause that stops after a crawler change was most likely fixed by it.
+
 You do not review blocks. The team does. Your job is to learn from what the team did, so that its knowledge is kept and used:
 1. Causes: why blocks come out bad. Look at the screenshots, the positions and the way the page was cut, and say what the harvester most likely did wrong (a popup or consent banner it did not hide, images that had not loaded yet, a lazy section it did not scroll to, a page cut in the wrong place, a whole page saved as one block, a sliver of padding saved as a block). Retakes are expensive: the harvester recaptures a whole store, not one page. So the most valuable thing you can find is a cause that a change to the harvester would stop for every store. Propose that change concretely (what to detect, what to hide or wait for, what to stop cutting), and say where it goes: harvester, tagger, review-app, or none.
 2. Store notes: what a retake of a particular store should do differently, when the decisions show something specific to it.
@@ -250,7 +359,7 @@ You do not review blocks. The team does. Your job is to learn from what the team
 You get the lessons learned so far and a batch of new decisions, each with its screenshot. Answer with the complete updated lists:
 - Keep every existing cause, rule and tagger fix unless the new decisions show it was wrong; reuse its id. Rewrite one when the new evidence sharpens it.
 - new_cases is how many decisions of THIS batch the entry explains (0 if none).
-- examples are the r:xxxxxxxx ids of decisions that show it, at most 5, newest first.
+- examples are the ids of decisions that show it (r:, c: or s: and 8 characters, as given), at most 5, newest first.
 - Base everything on the evidence. A cause seen once is low confidence. Do not invent stores, numbers or decisions.
 - A decision that was undone, or a test, can be ignored when it carries no signal.
 - Write plainly and briefly, for the team: no jargon they would not use, and no em dashes.`;
@@ -330,8 +439,8 @@ const sameText = (a: string, b: string) => a.trim().toLowerCase() === b.trim().t
  * is kept as it was, so nothing learned is lost to one answer. Counts add up over runs.
  */
 export function mergeAnswer(prev: Lessons, a: Answer, batch: Decision[], now: string): Lessons {
-  const known = new Set(batch.map((d) => ref(d.id)));
-  const cite = (ids: string[]) => ids.filter((id) => /^r:[0-9a-f]{8}$/.test(id));
+  const known = new Set(batch.map(refOf));
+  const cite = (ids: string[]) => ids.filter((id) => CITE.test(id));
   const clampNew = (n: number) => Math.max(0, Math.min(Math.round(Number(n) || 0), batch.length));
 
   const causes = new Map(prev.causes.map((c) => [c.id, c]));
@@ -450,6 +559,9 @@ export function renderMarkdown(l: Lessons): string {
     `- By block type: ${counts(s.problemsBySection)}.`,
     `- Stores with the most problems: ${counts(s.problemsByStore)}.`,
     `- Stores waiting for or given retakes: ${counts(s.retakesByStore)}.`,
+    `- Retakes: ${counts(s.retakeOutcomes ?? [])}. Did not work, by issue: ${counts(s.failedRetakesByIssue ?? [])}.`,
+    `- Parts marked: ${counts(s.markedParts ?? [])}.`,
+    `- Store verdicts: ${counts(s.siteVerdicts ?? [])}. Pages decided in Incoming: ${counts(s.incoming ?? [])}.`,
     `- Type corrections: ${s.typeFixes.length ? s.typeFixes.map(([f, t, n]) => `${f} to ${t} ${n}`).join(", ") : "none"}.`,
     "");
 
