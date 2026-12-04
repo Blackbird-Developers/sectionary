@@ -3,7 +3,8 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { BlockFilters } from "@/server/blocks";
 import { BLOCK_TYPES, INDUSTRIES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import { decodeCursor, encodeCursor, MAX_ITEMS, PAGE_TYPES, unknownValue, withoutSource } from "@/server/mcp/shape";
-import { appName, findBlocks, findStores, getBlock, getStore, isTypeHint, libraryTaxonomy, similarBlocks, STYLE_NOTE, type McpBlock } from "@/server/mcp/data";
+import { appName, benchmarkExamples, findBlocks, findStores, getBlock, getStore, isTypeHint, libraryTaxonomy, similarBlocks, STYLE_NOTE, type McpBlock } from "@/server/mcp/data";
+import { DESIGN_TIER_NOTE, STRENGTH_VALUES } from "@/lib/design-rating";
 import { benchmarks, PAGE_STYLE_NOTE, pageProfile, storeDesign, storeFlow } from "@/server/design";
 import { CATEGORICAL_BENCHMARKS, MIN_BENCHMARK_N, NUMERIC_BENCHMARKS } from "@/contracts/design";
 import type { McpTier } from "@/server/plans";
@@ -33,6 +34,7 @@ const blockItem = z.object({
   counts: z.object({ buttons: z.number(), images: z.number(), videos: z.number() }),
   has_price: z.boolean().nullable(), has_reviews: z.boolean().nullable(), background: z.string().nullable(),
   thumbnail_url: z.string().nullable(), captured_at: z.string(), tagger_version: z.string().nullable(), blimp_url: z.string(),
+  design_tier: z.union([z.literal(3), z.literal(4)]).nullable(), design_strengths: z.array(z.string()), staff_pick: z.boolean(),
   tag_note: z.string().optional(),
   image_url: z.string().nullable().optional(), text: z.string().nullable().optional(), patterns: z.array(z.string()).optional(),
   theme: z.string().nullable().optional(), apps: z.array(z.string()).optional(),
@@ -42,6 +44,7 @@ const blockItem = z.object({
 const storeItem = z.object({
   host: z.string(), brand: z.string(), industry: z.string().nullable(), country: z.string().nullable(), platform: z.string().nullable(),
   theme: z.string().nullable(), builder: z.string().nullable(), apps: z.array(z.string()), currency: z.string().nullable(), rank: z.number().nullable(),
+  design_tier: z.union([z.literal(3), z.literal(4)]).nullable(), design_strengths: z.array(z.string()),
 });
 
 const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), total: z.number(), has_more: z.boolean(), cursor: z.string().nullable() });
@@ -56,8 +59,16 @@ const ok = (structured: Record<string, unknown>, text: string): Result => {
   return { content: [{ type: "text", text }], structuredContent: clean };
 };
 
+const praise = (tier: 3 | 4 | null) => (tier === 4 ? " · rated exceptional by Blimp's team" : tier === 3 ? " · rated strong by Blimp's team" : "");
 const line = (b: McpBlock) =>
-  `- ${b.id} · ${b.store} · ${b.page_type} · ${b.viewport} · ${b.block_type ?? `${b.type_hint} (untagged)`}${b.headline ? ` · "${b.headline}"` : ""}`;
+  `- ${b.id} · ${b.store} · ${b.page_type} · ${b.viewport} · ${b.block_type ?? `${b.type_hint} (untagged)`}${b.headline ? ` · "${b.headline}"` : ""}` +
+  `${b.staff_pick ? " · staff pick" : ""}${praise(b.design_tier)}`;
+
+/** The design filters both search tools take: tiers 3 and 4 only, since lower tiers are never shown. */
+const minDesignTier = z.union([z.literal(3), z.literal(4)]).optional()
+  .describe("Only stores the team rated at least this: 3 Strong, 4 Exceptional");
+const strengthInput = z.enum(STRENGTH_VALUES as [string, ...string[]]).optional()
+  .describe("Only stores the team rated strong or better and said do this well");
 
 const lower = (v: string | undefined) => v?.trim().toLowerCase() || undefined;
 const noApp = (app: string) => `No store in the library runs '${app}'. App names are as detected, e.g. 'Klaviyo', 'Yotpo'; blimp_get_store lists a store's apps.`;
@@ -103,12 +114,15 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         "Call blimp_list_taxonomy first to learn the valid block types, page types and industries. " +
         "Search with blimp_search_blocks, then open the few worth it with blimp_get_block. " +
         "For a store's design system use blimp_get_store_design; for one page, blimp_get_page_profile; for what is typical, blimp_get_benchmark. " +
-        "Facts are measured from public pages; fields that were not collected are null, never guessed." +
+        "Facts are measured from public pages; fields that were not collected are null, never guessed. " +
+        "Results come best-rated first: staff picks and stores the team rated highest lead, then the rest. " + DESIGN_TIER_NOTE +
+        " When asked for examples to follow (benchmark, similar, inspiration), prefer tier 4 and 3 stores and staff picks." +
         (free ? ` This account is on the Free plan: only blimp_list_taxonomy answers; the other tools need Pro (${origin}/account).` : "") +
         (access.staff
           ? " This key belongs to Blimp staff, so the review tools are on: blimp_list_reviews for what is waiting, blimp_get_review before deciding one, " +
             "blimp_resolve_review to decide it and say what you did, blimp_review_summary to find faults that repeat, blimp_review_examples for how people decided before " +
-            "(read some first: they show what the team hides and keeps, and the parts of a block a person marked). When unsure, resolve as needs_person; never guess a hide."
+            "(read some first: they show what the team hides and keeps, and the parts of a block a person marked). When unsure, resolve as needs_person; never guess a hide. " +
+            "blimp_suggest_design_tier proposes a store's design tier for a person to confirm: a suggestion is never a rating and changes no order."
           : ""),
     },
   );
@@ -172,7 +186,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
       title: "Search blocks",
       description:
         "Find website sections across stores. `query` is plain language (\"subscription picker with savings badge\"); filters narrow it. " +
-        "Without a query, lists blocks matching the filters. One block per section type per store and viewport. " +
+        "Without a query, lists blocks matching the filters, staff picks and best-rated stores first. One block per section type per store and viewport. " +
         "Returns at most 20; page on with `cursor`. `detail: \"full\"` adds the block's text (400 characters), image URL, tagger patterns, and its measured outline and style (null for captures without design metadata).",
       inputSchema: z.object({
         query: z.string().max(200).optional().describe("Plain-language description of the section wanted"),
@@ -187,6 +201,9 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         has_reviews: z.boolean().optional(),
         has_video: z.boolean().optional(),
         store: z.string().optional().describe("A store's host, e.g. 'myzoobox.com'"),
+        min_design_tier: minDesignTier,
+        strength: strengthInput,
+        staff_picks_only: z.boolean().optional().describe("Only blocks the team picked as standouts"),
         limit: z.number().int().min(1).max(MAX_ITEMS).default(8),
         cursor: z.string().optional(),
         detail: z.enum(["concise", "full"]).default("concise"),
@@ -219,6 +236,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
 
       const found = await findBlocks({
         query: a.query, filters, tags: { styleTags: styleTag ? [styleTag] : undefined, hasPrice: a.has_price, hasReviews: a.has_reviews },
+        design: { minTier: a.min_design_tier, strength: a.strength, staffPicksOnly: a.staff_picks_only },
         limit: a.limit, offset, full: a.detail === "full", origin,
       });
       const cursor = found.hasMore ? encodeCursor(offset + found.items.length) : null;
@@ -265,13 +283,16 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
     "blimp_search_stores",
     {
       title: "Search stores",
-      description: "Find stores in the library by name or domain words, industry, platform, country (ISO code) or an app they run. Most-visited stores first. At most 20; page on with `cursor`.",
+      description: "Find stores in the library by name or domain words, industry, platform, country (ISO code), an app they run, or the team's design rating. " +
+        "Best-rated first (design_tier 4, then 3), then the most visited. At most 20; page on with `cursor`.",
       inputSchema: z.object({
         query: z.string().max(100).optional(),
         industry: z.string().optional(),
         platform: z.string().optional(),
         country: z.string().length(2).optional().describe("ISO 3166 code, e.g. 'US', 'GB'"),
         app: z.string().optional(),
+        min_design_tier: minDesignTier,
+        strength: strengthInput,
         limit: z.number().int().min(1).max(MAX_ITEMS).default(10),
         cursor: z.string().optional(),
       }),
@@ -286,11 +307,11 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
       if (offset === null) return fail("That cursor is not one this server gave out. Repeat the search without it.");
       const app = a.app ? await appName(a.app) : undefined;
       if (app === null) return fail(noApp(a.app!));
-      const found = await findStores({ query: a.query, industry, platform: lower(a.platform), country: a.country, app, limit: a.limit, offset });
+      const found = await findStores({ query: a.query, industry, platform: lower(a.platform), country: a.country, app, minTier: a.min_design_tier, strength: a.strength, limit: a.limit, offset });
       const cursor = found.hasMore ? encodeCursor(offset + found.items.length) : null;
       return ok({ items: found.items, total: found.total, has_more: found.hasMore, cursor },
         [found.items.length ? `${found.total} stores; showing ${offset + 1}-${offset + found.items.length}.` : "No stores match.",
-          ...found.items.map((s) => `- ${s.host} · ${s.brand} · ${s.industry ?? "?"} · ${s.platform ?? "unknown platform"}${s.theme ? ` (${s.theme})` : ""}`),
+          ...found.items.map((s) => `- ${s.host} · ${s.brand} · ${s.industry ?? "?"} · ${s.platform ?? "unknown platform"}${s.theme ? ` (${s.theme})` : ""}${praise(s.design_tier)}`),
           cursor ? `More: pass cursor "${cursor}".` : ""].filter(Boolean).join("\n"));
     },
   );
@@ -313,7 +334,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
     async ({ host }) => {
       const store = await getStore(host, origin);
       if (!store) return fail(`No store '${host}' in the library. Find stores with blimp_search_stores.`);
-      return ok(store, `${store.brand} (${store.host}) · ${store.industry ?? "?"} · ${store.platform ?? "unknown platform"}${store.theme ? ` · theme ${store.theme}` : ""}\n` +
+      return ok(store, `${store.brand} (${store.host}) · ${store.industry ?? "?"} · ${store.platform ?? "unknown platform"}${store.theme ? ` · theme ${store.theme}` : ""}${praise(store.design_tier)}\n` +
         `Apps: ${store.apps.join(", ") || "none detected"}\n` +
         `Pages: ${store.pages.map((p) => `${p.type} (${p.blocks} blocks, ${p.captured_at.slice(0, 10)})`).join("; ") || "none"}\n` +
         `Design: ${store.design ?? `null (${store.design_note})`}`);
@@ -441,6 +462,8 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         items: z.array(z.object({ metric: z.string(), n: z.number(), p25: z.number().nullable(), p50: z.number().nullable(), p75: z.number().nullable(),
           shares: z.record(z.string(), z.number()).nullable(), meaning: z.string(), computed_at: z.string() })),
         not_published: z.array(z.string()),
+        examples: z.array(z.object({ host: z.string(), brand: z.string(), page_url: z.string(), design_tier: z.union([z.literal(3), z.literal(4)]).nullable(),
+          design_strengths: z.array(z.string()), blimp_url: z.string() })),
         note: z.string().optional(),
       }),
       annotations: READ_ONLY,
@@ -460,7 +483,10 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         (m.startsWith("block:") ? `share of stores with a ${m.slice(6)} block on the page (shares.present) and its median position (p50, 1 = top)` : m);
       const items = rows.map((r) => ({ metric: r.metric, n: r.n, p25: r.p25, p50: r.p50, p75: r.p75, shares: r.shares, meaning: meaning(r.metric), computed_at: r.computedAt }));
       const notPublished = (metrics ?? []).filter((m) => !rows.some((r) => r.metric === m));
-      const base = { industry, page_type: pageType, viewport: a.viewport, stores, items, not_published: notPublished };
+      // A few stores to look at beside the numbers: the team's best-rated first. The numbers themselves count every store alike.
+      const examples = await benchmarkExamples(industry, pageType, origin);
+      const base = { industry, page_type: pageType, viewport: a.viewport, stores, items, not_published: notPublished, examples };
+      const seeAlso = examples.length ? `Examples to look at: ${examples.map((e) => `${e.host}${praise(e.design_tier)}`).join("; ")}.` : "";
 
       if (!items.length) {
         const why = stores < MIN_BENCHMARK_N
@@ -473,7 +499,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         ? `${i.metric}: ${Object.entries(i.shares).map(([v, s]) => `${v} ${Math.round(s * 100)}%`).join(", ")} (n=${i.n})`
         : `${i.metric}: median ${i.p50}, middle half ${i.p25}–${i.p75}${i.shares ? `, on ${Math.round((i.shares.present ?? 0) * 100)}% of stores` : ""} (n=${i.n})`;
       const note = notPublished.length ? `Not published (fewer than ${MIN_BENCHMARK_N} stores measured): ${notPublished.join(", ")}.` : undefined;
-      return ok({ ...base, ...(note ? { note } : {}) }, [`${where}, ${stores} stores with that page:`, ...items.map(fmt), note ?? ""].filter(Boolean).join("\n"));
+      return ok({ ...base, ...(note ? { note } : {}) }, [`${where}, ${stores} stores with that page:`, ...items.map(fmt), note ?? "", seeAlso].filter(Boolean).join("\n"));
     },
   );
 
@@ -483,7 +509,7 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
       title: "Find similar blocks",
       description:
         "Blocks like this one from other stores, one per store, same viewport. Nearest by meaning when the block has a search vector; otherwise " +
-        "the same kind of section, ranked by colour family, page type, platform and shape. `basis` says which.",
+        "the same kind of section, ranked by colour family, page type, platform and shape. `basis` says which. Among near equals, staff picks and the team's best-rated stores come first.",
       inputSchema: z.object({ id: z.string().describe("A block id from blimp_search_blocks"), limit: z.number().int().min(1).max(MAX_ITEMS).default(8) }),
       outputSchema: z.object({ source: blockItem, basis: z.enum(["embedding", "section"]), items: z.array(blockItem) }),
       annotations: READ_ONLY,

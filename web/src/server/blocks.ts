@@ -13,7 +13,7 @@ type Sql = ReturnType<typeof database>;
  */
 export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type, p.url AS page_url, p.title AS page_title,
   b.viewport, b.type_hint, b.block_type, b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.image_slices,
-  s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip`;
+  s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip, b.staff_pick, s.design_tier`;
 
 /** blocks.clip (migration 0015) as the importer stores it; Block.clip is its contract shape. */
 type StoredClip = { kind: string; url: string; width: number; height: number; durationMs: number; rect?: { x: number; y: number; width: number; height: number } };
@@ -55,6 +55,9 @@ export function toBlock(r: Record<string, unknown>): Block & { thumb?: string; s
     apps: (r.apps as string[]) ?? [], buttons: r.buttons as number, images: r.images as number, videos: r.videos as number, text: r.text as string,
     ...(r.block_type ? { blockType: r.block_type as string } : {}),
     ...(r.thumbnail_key ? { thumb: r.thumbnail_key as string } : {}),
+    // Praise only (migration 0028): a staff pick, and a store rated Exceptional. A lower tier is never sent.
+    ...(r.staff_pick === true ? { staffPick: true as const } : {}),
+    ...(r.design_tier === 4 ? { exceptionalStore: true as const } : {}),
     ...(slices.length > 1 ? { slices: [...slices].sort((x, y) => x.index - y.index).map((x) => ({ src: x.src, w: x.width, h: x.height })) } : {}),
     ...(clip?.url
       ? { clip: { kind: clip.kind, src: clip.url, w: clip.width, h: clip.height, ms: clip.durationMs, ...(clip.rect ? { rect: { x: clip.rect.x, y: clip.rect.y, w: clip.rect.width, h: clip.rect.height } } : {}) } }

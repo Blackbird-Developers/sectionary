@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
 export default async function ReviewPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const user = await currentUser();
   if (!user?.isStaff) notFound();
-  // /review?tab=sites opens on the sites: where the flag on a site's page links to.
+  // /review?tab=sites opens on the sites: where the flag on a site's page links to. ?tab=design on the design ratings.
   const { tab } = await searchParams;
-  return <ReviewQueue initialTab={tab === "sites" ? "sites" : tab === "mine" ? "mine" : "queue"} />;
+  return <ReviewQueue initialTab={tab === "sites" ? "sites" : tab === "design" ? "design" : tab === "mine" ? "mine" : "queue"} />;
 }

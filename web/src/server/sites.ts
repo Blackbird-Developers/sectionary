@@ -2,6 +2,7 @@ import type { Store } from "@/contracts/store";
 import type { SiteProfile } from "@/contracts/api";
 import { database, pgArray } from "@/server/db";
 import { flowOrder, type FlowOrder } from "@/lib/flows";
+import { publicTier } from "@/lib/design-rating";
 
 type Sql = ReturnType<typeof database>;
 
@@ -14,8 +15,16 @@ export function toStore(r: Record<string, unknown>, n = 1): Store {
     industry: r.industry as string, industryScore: r.industry_score as number, apps: r.apps as string[],
     collections: null, rank: r.rank as number | null, mentions: r.mentions as number, sources: r.sources as string[],
     validatedAt: (r.validated_at as Date | null)?.toISOString?.() ?? null,
+    ...(publicTier(r.design_tier as number | null) ? { designTier: publicTier(r.design_tier as number | null)! } : {}),
   };
 }
+
+/**
+ * The order the design rating puts stores in (migration 0028, lib/design-rating.ts tierOrder): 4, 3,
+ * not rated yet, 2, 1. Over a `sites` row under `alias`. Sort by it, then by what the list sorted by before.
+ */
+export const TIER_ORDER = (sql: Sql, alias = "sites") =>
+  sql`(CASE ${sql(alias)}.design_tier WHEN 4 THEN 1 WHEN 3 THEN 2 WHEN 2 THEN 4 WHEN 1 THEN 5 ELSE 3 END)`;
 
 /**
  * A full-page shot as the site can load it: the thumbnail the image pipeline
@@ -72,13 +81,14 @@ export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
   const kept = globalThis.sectionaryFlowOrder;
   if (kept && Date.now() - kept.at < FLOW_ORDER_MS) return kept.order;
   const order = (async () => {
-    const rows = await sql`SELECT s.id, s.host, s.brand, s.rank, string_agg(DISTINCT p.type, ',') FILTER (WHERE c.shown) AS shown
+    const rows = await sql`SELECT s.id, s.host, s.brand, s.rank, s.design_tier, string_agg(DISTINCT p.type, ',') FILTER (WHERE c.shown) AS shown
       FROM sites s JOIN pages p ON p.site_id=s.id
       JOIN LATERAL (SELECT coalesce(NULLIF(desktop->'image'->>'thumbnail',''), NULLIF(mobile->'image'->>'thumbnail','')) IS NOT NULL AS shown
         FROM captures WHERE id=p.live_capture_id) c ON true
       GROUP BY s.id`;
     return flowOrder(rows.map((r) => ({
       id: r.id as string, host: r.host as string, brand: (r.brand as string | null) ?? (r.host as string), rank: r.rank as number | null,
+      tier: (r.design_tier as number | null) ?? null,
       shown: ((r.shown as string | null) ?? "").split(",").filter(Boolean),
     })));
   })();

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Bookmark, Check, Share } from "lucide-react";
+import { Award, Bookmark, Check, Share, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { blurOf, labelFor, thumbOf, type Block } from "@/lib/blocks";
@@ -179,6 +179,8 @@ export function BlockCard({
         <StoreIcon host={block.host} brand={block.host} size={32} fill />
       </Link>
       <ShareControl block={block} kind={kind} className={cn("top-2 right-2", REVEAL)} />
+      {/* Praise only, with the other controls (the wall is only screenshots at rest): the team's pick, or a store rated Exceptional. */}
+      <PraiseMark block={block} className={cn("absolute bottom-3 left-12 z-20", REVEAL)} />
       {/* Staff only, and unlike the controls it shows at rest: this block has a review waiting. */}
       <FlagMarker blockId={block.id} className="absolute top-2 left-2 z-20" />
       <div className={cn("absolute right-2 bottom-2 z-20 flex items-center gap-1.5", REVEAL)}>
@@ -286,5 +288,27 @@ export function BlockCardSkeleton({ ratio, mobile, fill }: { ratio: number; mobi
     <div className={cn("overflow-hidden rounded-lg border bg-card", mobile && !fill && "mx-auto max-w-[300px]")} aria-hidden>
       <div className="shimmer w-full bg-muted" style={{ aspectRatio: `1 / ${ratio}` }} />
     </div>
+  );
+}
+
+/**
+ * The public marks of the design rating (design quality ranking brief, section 6): a staff pick, or a
+ * block from a store the team rated Exceptional. Nothing for anything else: lower tiers are never sent.
+ */
+export function PraiseMark({ block, className }: { block: Pick<Block, "staffPick" | "exceptionalStore">; className?: string }) {
+  if (!block.staffPick && !block.exceptionalStore) return null;
+  const pick = Boolean(block.staffPick);
+  return (
+    <Link
+      href="/design-ratings"
+      title={pick ? "Picked by Blimp's team as a standout" : "From a store rated exceptional by Blimp's team"}
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full bg-white px-2 py-1 text-[11px] font-medium text-neutral-900 shadow-[0_1px_2px_rgb(0_0_0/0.12),0_4px_12px_rgb(0_0_0/0.12)] outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        className,
+      )}
+    >
+      {pick ? <Star aria-hidden className="size-3 fill-current" /> : <Award aria-hidden className="size-3" />}
+      {pick ? "Staff pick" : "Exceptional store"}
+    </Link>
   );
 }
