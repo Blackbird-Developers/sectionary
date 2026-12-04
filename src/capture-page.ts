@@ -6,11 +6,13 @@ import type { Browser, BrowserContext, Page } from 'playwright';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { collectBlocks, collectLinks, detectSite, detectWall, hidePinned, pageMeta, restorePinned, type BlockInfo, type SiteInfo, type PageMeta } from './page-script.js';
+import { execFileSync } from 'node:child_process';
+import { collectBlocks, collectLinks, detectSite, detectWall, hideFloatingAt, hidePinned, pageMeta, restorePinned, type BlockInfo, type SiteInfo, type PageMeta } from './page-script.js';
 import { measureStyles, STYLE_THRESHOLDS, type BlockStyleC, type OutlineNodeC, type PageStylesC, type StyleResult } from './style-script.js';
-import { Politeness, botUserAgent, DESKTOP_BASE_UA, MOBILE_BASE_UA, type Lane } from './polite.js';
+import { Politeness, botUserAgent, BOT_NAME, BOT_VERSION, DESKTOP_BASE_UA, MOBILE_BASE_UA, type Lane } from './polite.js';
 import { isEmptyCartBlock } from './empty-cart.js';
-import type { ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
+import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
+import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, recordClips, recordSliderClips, type RawClip } from './clips.js';
 import { encodeClip } from './clip-encode.js';
 import { TIME_WARP_SCRIPT, setPageRate } from './time-warp.js';
@@ -80,9 +82,54 @@ export type CaptureOptions = {
    * opened (src/interact-clips.ts), each closed again; quick views and filter panels become new blocks. Off by default.
    */
   interact?: boolean;
+  /**
+   * What to do differently on this page (src/recipe.ts; chosen by the platform, web/src/lib/recipes.ts): a page
+   * retake's recipe (npm run crawl -- --retakes FILE), or its store's (--recipes FILE). Wait longer, scroll slower,
+   * wait longer for pictures, look for popups again before every block, hide elements or what floats at marked
+   * places, cut the page another way, leave out thinner strips. None, the default, changes nothing.
+   */
+  recipe?: CaptureRecipe;
 };
 
 export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false };
+
+/** How a page was captured, as the manifest records it (contract: ManifestCapture in web/src/contracts/manifest.ts). */
+export type CaptureSettings = { crawler: string; commit: string | null; options: Record<string, string | number | boolean | string[] | null>; recipe?: CaptureRecipe };
+
+let commitRead: string | null | undefined;
+/** The crawler's commit: CRAWLER_COMMIT when set (a copy deployed without git), else the checkout's short HEAD, else null. Read once a process. */
+export function crawlerCommit(): string | null {
+  if (commitRead !== undefined) return commitRead;
+  const given = process.env.CRAWLER_COMMIT?.trim();
+  if (given) return (commitRead = given.slice(0, 40));
+  try {
+    commitRead = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: import.meta.dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000 }).trim() || null;
+  } catch {
+    commitRead = null;
+  }
+  return commitRead;
+}
+
+/**
+ * What the manifest says about how this page was captured: the crawler, its commit, and the options
+ * that change what a capture looks like, as they were for this page (after any were switched off for
+ * it, like moments on someone else's store). Not where files go, the robots lane or a cart's cookies.
+ * The review learner reads them beside each decision (captures.settings, migration 0029). An option
+ * added to CaptureOptions that changes the capture belongs here too.
+ */
+export function captureSettings(opts: CaptureOptions): CaptureSettings {
+  return {
+    crawler: `${BOT_NAME}/${BOT_VERSION}`,
+    commit: crawlerCommit(),
+    options: {
+      only: opts.only, maxBlocks: opts.maxBlocks, minHeight: opts.minHeight, quality: opts.quality, viewportTimeoutMs: opts.viewportTimeoutMs,
+      moments: [...opts.moments], momentsCartScope: opts.momentsCartScope,
+      styles: opts.styles ?? false, clips: opts.clips ?? false, sliders: opts.sliders ?? false, product: opts.product ?? false, play: opts.play ?? false, interact: opts.interact ?? false,
+    },
+    // Only when there was one: a capture made as always says nothing new.
+    ...(isEmpty(opts.recipe) ? {} : { recipe: structuredClone(opts.recipe) }),
+  };
+}
 
 /** At most this many clips per page and viewport (the clips test: 4). */
 const CLIPS_PER_PAGE = 4;
@@ -150,7 +197,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[] }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[] }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -323,6 +370,32 @@ async function autoScroll(page: Page): Promise<void> {
     .catch(() => {});
 }
 
+/**
+ * A recipe's slow scroll (scroll: 'slow'): half a screen at a time with longer pauses, a rest at the bottom,
+ * then once more at the usual pace, so pictures and sections that load late are in. The page's height is
+ * read again at every step (a listing grows as it scrolls). Both passes together stop at `budgetMs`.
+ */
+async function slowScroll(page: Page, budgetMs: number): Promise<void> {
+  await page
+    .evaluate(async (budget) => {
+      const started = Date.now();
+      const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+      const pass = async (share: number, pause: number, until: number) => {
+        const step = Math.max(200, Math.floor(window.innerHeight * share));
+        for (let y = 0; y < Math.min(document.documentElement.scrollHeight, 60000) && Date.now() - started < until; y += step) {
+          window.scrollTo(0, y);
+          await wait(pause);
+        }
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await wait(1200);
+      };
+      await pass(0.5, 450, budget * 0.65);
+      await pass(0.8, 200, budget - 1500);
+      window.scrollTo(0, 0);
+    }, budgetMs)
+    .catch(() => {});
+}
+
 async function captureViewportInner(context: BrowserContext, url: string, vp: ViewportName, pageDir: string, opts: CaptureOptions, polite: Politeness, fill: { origin: string | null } | null = null): Promise<ViewportResult> {
   // tsx/esbuild wraps inner functions in a __name() helper that only exists in
   // Node. Functions we ship into the page via page.evaluate still contain the
@@ -346,6 +419,9 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
     // With clips, motion stays on until they are recorded (after the blocks are found); otherwise it goes now.
     await page.addStyleTag({ content: (opts.clips ? '' : ZERO_MOTION_CSS) + HIDE_CONSENT_CSS }).catch(() => {});
+    // The store's elements a person said to hide (a recipe's `hide`): style rules, so they stay hidden when they come late.
+    const recipe = opts.recipe;
+    if (recipe?.hide?.length) await page.addStyleTag({ content: hideRules(recipe.hide) }).catch(() => {});
     await page.waitForTimeout(1200);
     // A wall instead of the store (human check, access denied, geo-block),
     // usually served as 200 OK. Some browser checks clear by themselves within
@@ -356,6 +432,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       wall = await page.evaluate(detectWall).catch(() => null);
     }
     if (wall) return { ok: false, status, error: `wall:${wall.kind}: "${wall.text}"`, ms: Date.now() - t0 };
+    // A recipe's longer wait, before anything is closed or scrolled: what loads late gets the time to arrive.
+    if (recipe?.settleMs) await page.waitForTimeout(recipe.settleMs);
     const kind = pageType(new URL(url));
     // Hook A: the first-visit popup can only be caught before dismissOverlays closes it.
     const mctx: MomentContext = { vp, pageDir, quality: opts.quality, pageType: kind, kinds: opts.moments, dismiss: (p: Page) => dismissOverlays(p, false) };
@@ -363,9 +441,18 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     if (fill) mctx.cart = { context, analyticsHosts: ANALYTICS_HOSTS(), pace: () => polite.waitFor(url, opts.lane), onFill: (origin) => (fill.origin = origin) };
     const popup: MomentResult | null = opts.moments.length ? await runPopupWatch(page, mctx) : null;
     await dismissOverlays(page);
-    await autoScroll(page);
+    if (recipe?.scroll === 'slow') await slowScroll(page, SLOW_SCROLL_MS);
+    else await autoScroll(page);
     await page.waitForTimeout(600);
+    if (recipe?.settleMs) await page.waitForTimeout(Math.round(recipe.settleMs / 2));
     await dismissOverlays(page);
+    // Where people marked a popup or a banner over a block of an earlier capture: what floats there now is hidden.
+    const recipeNotes: string[] = [];
+    const places = recipe?.hideAt?.filter((p) => p.viewport === vp) ?? [];
+    if (places.length) {
+      const hid = await page.evaluate(hideFloatingAt, { points: places.map((p) => ({ x: p.x, y: p.y })) }).catch(() => [] as string[]);
+      recipeNotes.push(hid.length ? `hid ${hid.join('; ')}` : `nothing floated at the ${places.length} marked place(s)`);
+    }
     // A video the browser cannot decode shows an error message where the hero
     // should be. Show its poster picture instead, or nothing.
     await page
@@ -392,7 +479,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     mctx.platform = site.platform;
     const meta = await page.evaluate(pageMeta);
     const links = opts.wantLinks ? await page.evaluate(collectLinks, 400).catch(() => [] as string[]) : [];
-    const collected = await page.evaluate(collectBlocks, { minHeight: opts.minHeight, maxBlocks: opts.maxBlocks });
+    const collected = await page.evaluate(collectBlocks, { minHeight: recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: recipe?.cut ?? null });
+    if (recipe?.cut) recipeNotes.push(collected.strategy.replace(/\+refine$/, '') === recipe.cut ? `cut by ${recipe.cut}` : `${recipe.cut} found too little, cut by ${collected.strategy}`);
     // "Your cart is empty" is a state, not a cart design (src/empty-cart.ts). Before the block files are named.
     for (const b of collected.blocks) if (isEmptyCartBlock(kind, b.typeHint, b.text)) b.typeHint = 'empty-cart';
     // Design metadata, while every block still carries its data-secref and nothing is hidden yet.
@@ -450,6 +538,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     const written = async () => (await stat(fullPath).catch(() => null))?.size || 0;
     // The full-page picture without what floats over it (chat bubbles, discount
     // tabs, dialogs and their backdrops). A header pinned to the top stays.
+    if (recipe?.recheckOverlays) await dismissOverlays(page, false);
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
     try {
       // Always clipped to the viewport's width: a full-page shot is as wide as the
@@ -481,30 +570,39 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     await page.evaluate(() => window.scrollTo(0, Math.min(document.documentElement.scrollHeight / 2, 3000))).catch(() => {});
     await page.waitForTimeout(250);
     let rescan = true;
+    // A recipe's picture wait: longer for each block, at most IMAGE_WAIT_TOTAL_MS for the viewport in all.
+    let pictureBudget = IMAGE_WAIT_TOTAL_MS;
     for (const b of collected.blocks) {
       const file = `blocks/${vp[0]}-${String(b.index).padStart(2, '0')}-${slugify(b.typeHint)}.jpg`;
       const loc = page.locator(`[data-secref="${b.ref}"]`).first();
       try {
+        // A recipe that looks for popups again: one that opened since the last block is closed, and what is pinned is looked for anew.
+        if (recipe?.recheckOverlays && !rescan) await dismissOverlays(page, false);
         // A block's picture shows the block and nothing pinned on top of it. A sticky header still gets its own shot.
-        await page.evaluate(hidePinned, { ref: b.ref, rescan }).catch(() => 0);
+        await page.evaluate(hidePinned, { ref: b.ref, rescan: rescan || Boolean(recipe?.recheckOverlays) }).catch(() => 0);
         rescan = false;
         await loc.scrollIntoViewIfNeeded({ timeout: 10_000 });
         // Lazy pictures start loading only now that the block is on screen. Give them a moment, otherwise
-        // the shot shows empty frames and spinners (shop.swatch.com: six of nine blocks were blank).
+        // the shot shows empty frames and spinners (shop.swatch.com: six of nine blocks were blank). A recipe's
+        // picture wait is longer, and a picture counts only once it has pixels: a placeholder is complete too.
+        const strict = Boolean(recipe?.imageWaitMs);
+        const waitMs = strict ? Math.max(3000, Math.min(recipe!.imageWaitMs!, pictureBudget)) : 3000;
+        const waited = Date.now();
         await page
           .waitForFunction(
-            (ref) => {
+            ({ ref, strict }) => {
               const el = document.querySelector(`[data-secref="${ref}"]`);
               if (!el) return true;
               return Array.from(el.querySelectorAll('img')).every((img) => {
                 const r = img.getBoundingClientRect();
-                return r.width < 40 || r.height < 40 || img.complete;
+                return r.width < 40 || r.height < 40 || (img.complete && (!strict || img.naturalWidth > 2));
               });
             },
-            b.ref,
-            { timeout: 3000 },
+            { ref: b.ref, strict },
+            { timeout: waitMs },
           )
           .catch(() => {});
+        if (strict) pictureBudget = Math.max(0, pictureBudget - (Date.now() - waited));
         await page.waitForTimeout(120);
         await loc.screenshot({ path: path.join(pageDir, file), type: 'jpeg', quality: opts.quality, animations: 'disabled', timeout: 30_000 });
         // Too tall for a JPEG comes out as an empty file rather than an error.
@@ -591,7 +689,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -636,7 +734,9 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
       (opts.clips && opts.sliders ? SLIDER_THRESHOLDS.pageMs + SLIDER_THRESHOLDS.candidateMs : 0) +
       (opts.clips && opts.product ? PRODUCT_THRESHOLDS.pageMs + PRODUCT_THRESHOLDS.candidateMs : 0) +
       (opts.clips && opts.play ? PLAY_THRESHOLDS.pageMs + PLAY_THRESHOLDS.candidateMs : 0) +
-      (opts.clips && opts.interact ? INTERACT_THRESHOLDS.pageMs + INTERACT_THRESHOLDS.candidateMs : 0);
+      (opts.clips && opts.interact ? INTERACT_THRESHOLDS.pageMs + INTERACT_THRESHOLDS.candidateMs : 0) +
+      // A recipe's waits, its slow scroll and its picture waits (src/recipe.ts).
+      recipeExtraMs(opts.recipe);
     timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);
   });
   let r: ViewportResult;
@@ -719,7 +819,8 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     blocks: CapturedBlock[];
     moments?: CrawlerMoment[];
     pageStyles?: Partial<Record<ViewportName, PageStylesC>>;
-  } = { site: { host, origin: u.origin }, page: { url, type, slug, capturedAt: new Date().toISOString() }, viewports: {}, blocks: [] };
+    capture: CaptureSettings;
+  } = { site: { host, origin: u.origin }, page: { url, type, slug, capturedAt: new Date().toISOString() }, viewports: {}, blocks: [], capture: captureSettings(opts) };
   // Present whenever moments were asked for, even if the store did nothing; absent otherwise, as before.
   if (opts.moments.length) manifest.moments = [];
   // Filling a cart (src/cart-session.ts): decided once per product page.
@@ -774,6 +875,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     const themeName = r.site.theme && (r.site.theme as { name?: string }).name;
     const stylesNote = r.pageStyles ? ` · styles ${r.pageStyles.ms}ms${r.pageStyles.partial ? ' (partial)' : ''}` : r.stylesError ? ` · styles failed: ${r.stylesError}` : '';
     result.lines.push(`  ${vp}: ${r.site.platform}${themeName ? ' / ' + themeName : ''} · ${okBlocks}/${r.blocks.length} blocks (${r.strategy}) · ${(r.ms / 1000).toFixed(1)}s${stylesNote}`);
+    if (r.recipeNotes?.length) result.lines.push(`  ${vp} recipe: ${r.recipeNotes.join(', ')}`);
     if (r.pageStyles) {
       const styleBytes = fitStyleMetadata(r.pageStyles, r.blocks);
       (manifest.pageStyles ||= {})[vp] = r.pageStyles;

@@ -1,0 +1,39 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TheModelsFilesInS3",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject"],
+      "Resource": "arn:aws:s3:::blimp-ai-eu/blimp/*"
+    },
+    {
+      "Sid": "ListTheBucketSoAMissingFileIsNotFoundRatherThanRefused",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::blimp-ai-eu"
+    },
+    {
+      "Sid": "StartFollowAndStopTrainingJobs",
+      "Effect": "Allow",
+      "Action": ["sagemaker:CreateTrainingJob", "sagemaker:DescribeTrainingJob", "sagemaker:StopTrainingJob", "sagemaker:AddTags"],
+      "Resource": "arn:aws:sagemaker:eu-west-1:944851228389:training-job/blimp-*"
+    },
+    {
+      "Sid": "PassOnlyTheTrainingRoleAndOnlyToSageMaker",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::944851228389:role/blimp-sagemaker",
+      "Condition": { "StringEquals": { "iam:PassedToService": "sagemaker.amazonaws.com" } }
+    },
+    {
+      "Sid": "ReadTheTrainingJobsLogs",
+      "Effect": "Allow",
+      "Action": ["logs:GetLogEvents", "logs:DescribeLogStreams"],
+      "Resource": [
+        "arn:aws:logs:eu-west-1:944851228389:log-group:/aws/sagemaker/TrainingJobs",
+        "arn:aws:logs:eu-west-1:944851228389:log-group:/aws/sagemaker/TrainingJobs:*"
+      ]
+    }
+  ]
+}

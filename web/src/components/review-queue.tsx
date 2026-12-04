@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import {
-  ACTION_LABEL, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, RULE_LIMITS, SCREEN_HEIGHT, STATUS_LABEL,
+  ACTION_LABEL, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, SCREEN_HEIGHT, STATUS_LABEL,
   type Issue, type ReviewRecord, type ReviewRegion, type SiteReviewRecord,
 } from "@/lib/review-rules";
 import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
@@ -71,7 +71,7 @@ const PILES: { key: QueueSource; label: string; about: string; empty: string }[]
   },
   {
     key: "retakes", label: "Retakes waiting",
-    about: "Pages asked to be captured again. It goes up when you press Retake page, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it.",
+    about: "Pages asked to be captured again. It goes up when you press Retake page, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it. A page whose retakes did not fix it twice waits here for a person: R gives it one more try, K closes it.",
     empty: "No page retakes are waiting.",
   },
 ];
@@ -126,6 +126,10 @@ export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
         </Link>
         <Link href="/review/lessons" className="mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           What the learner has learned
+        </Link>
+        {/* Blimp's own model, version by version (docs/AI.md): read from its database in AWS. */}
+        <Link href="/review/model" className="mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          Blimp&apos;s model
         </Link>
       </div>
       {tab === "queue" ? <Queue /> : tab === "sites" ? <SiteQueue /> : tab === "design" ? <DesignRateQueue /> : <MyReviews />}
@@ -239,7 +243,7 @@ function Queue() {
     // The entry keeps what the server wrote: the review as decided (with its marked parts) and the retake it opened.
     setEntries((all) => all.map((e) => (keyOfEntry(e) === key ? { ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now } : e)));
     if (now) setKnownType(blockId, now.type);
-    setFlagged(blockId, out.review.status === "open" || Boolean(out.retake));
+    setFlagged(blockId, out.review.status === "open" || out.review.status === "needs_person" || Boolean(out.retake));
     setLast(key);
     setNotice(null);
     refreshCounts(600);
@@ -255,7 +259,7 @@ function Queue() {
       // Its review is waiting again (or withdrawn), and the retake that went with it is closed: shown as it now stands.
       patch(keyOfEntry(target), { result: undefined, hidden: out.hidden, reviews: withReviews(target.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...target.result.before });
       if (target.result.before) setKnownType(target.block.id, target.result.before.type);
-      setFlagged(target.block.id, out.review.status === "open");
+      setFlagged(target.block.id, out.review.status === "open" || out.review.status === "needs_person");
       setAt(entries.indexOf(target));
       setLast(null);
       setNotice("Undone.");
@@ -403,7 +407,9 @@ const TILE_WIDTH = 250;
 function whyOf(e: Entry): string {
   const waiting = e.reviews.find((r) => r.id === e.reviewId);
   if (waiting) {
-    const what = waiting.action === "retake" ? "Retake waiting" : waiting.action === "retag" && waiting.proposedType ? `Type → ${labelFor(waiting.proposedType)}` : waiting.status === "needs_person" ? "Needs a person" : "Flagged";
+    const what = waiting.action === "retake"
+      ? waiting.status === "needs_person" ? "Retake: needs a person" : waiting.attempt ? `Retake waiting, try ${waiting.attempt}` : "Retake waiting"
+      : waiting.action === "retag" && waiting.proposedType ? `Type → ${labelFor(waiting.proposedType)}` : waiting.status === "needs_person" ? "Needs a person" : "Flagged";
     return [what, waiting.issue ? issueLabel(waiting.issue) : waiting.action === "hide" ? "no reason given" : null, waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
   }
   if (e.hidden) return `Hidden${e.hiddenReason ? ` · ${e.hiddenReason.replace(/^review: /, "")}` : ""}`;
@@ -574,10 +580,12 @@ function Decision({
       const chosen = issue ?? (waiting && isIssue(waiting.issue) ? waiting.issue : null);
       const note = comment.trim() || undefined;
       const decideIt = waiting && !(waiting.action === "retake" && kind === "hide");
-      if (waiting?.action === "retake" && kind === "retake") return setHint("This page is already waiting for a retake.");
+      // A retake waiting for a person goes back to the crawler for one more try; one waiting for the crawler is on its way already.
+      const sendBack = waiting?.action === "retake" && waiting.status === "needs_person" && kind === "retake";
+      if (waiting?.action === "retake" && kind === "retake" && !sendBack) return setHint("This page is already waiting for a retake.");
       // An agent's own issue label stands for a hide of its flag; anything a person starts needs one from the list.
-      if (kind !== "keep" && !chosen && !(decideIt && kind === "hide" && waiting?.issue)) return setHint("Say what is wrong first: 1 to 9.");
-      if (chosen === "other" && !note && !waiting?.comment && kind !== "keep") return setHint('"Other" needs a comment: press C.');
+      if (kind !== "keep" && !sendBack && !chosen && !(decideIt && kind === "hide" && waiting?.issue)) return setHint("Say what is wrong first: 1 to 9.");
+      if (chosen === "other" && !note && !waiting?.comment && kind !== "keep" && !sendBack) return setHint('"Other" needs a comment: press C.');
       const confirmed = confirm && kind === "hide" ? confirm.codes : undefined;
       setBusy(true);
       setHint(null);
@@ -813,7 +821,7 @@ function Decision({
               <Check /> {entry.hidden ? "Bring back" : "Keep"} <Kbd>K</Kbd>
             </Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")}>
-              <RotateCcw /> Retake page <Kbd>R</Kbd>
+              <RotateCcw /> {waiting?.action === "retake" && waiting.status === "needs_person" ? "One more try" : "Retake page"} <Kbd>R</Kbd>
             </Button>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setRetagging(true)}>
               <Tag /> Correct type <Kbd>T</Kbd>
@@ -829,10 +837,11 @@ function Decision({
 }
 
 const textOf = (out: ReviewOutcome) => {
-  const base = out.review.status === "open" ? (out.review.action === "retake" ? "Page retake requested." : "Left open.") : (out.review.resolutionNote ?? "Done.");
+  // An open retake with a note was sent back to the crawler by a person: the note says so, with its try.
+  const base = out.review.status === "open" ? (out.review.action === "retake" ? (out.review.resolutionNote ?? "Page retake requested.") : "Left open.") : (out.review.resolutionNote ?? "Done.");
   // A hide on a flow page says so: the block is off the wall and still in the store's flow.
   const flow = out.review.checks.find((c) => c.code === "flow-step")?.message;
-  return [base, out.retake && out.review.action !== "retake" ? "A page retake was opened." : null, flow].filter(Boolean).join(" ");
+  return [base, out.retake && out.review.action !== "retake" ? retakeOpened(out.retake) : null, flow].filter(Boolean).join(" ");
 };
 
 /**
@@ -1143,6 +1152,7 @@ function MyReviews() {
               </span>
             </p>
             {r.comment && <p className="truncate text-muted-foreground">“{r.comment}”</p>}
+            {r.action === "retake" && r.attempt != null && <p className="text-pretty text-muted-foreground">Try {r.attempt}: {r.recipe ?? "nothing different"}.</p>}
             <p className="text-pretty text-muted-foreground">
               {r.resolutionNote ?? (r.action === "retake" ? "Waiting for the crawler." : "Waiting for a decision.")}
               {r.resolvedBy && r.resolvedBy !== r.reviewer.label ? ` (${r.resolvedBy})` : ""}

@@ -165,6 +165,62 @@ When images move to object storage (SEC-9) the key layout will be
 `sites/<host>/<capturedAt>/<viewport>/<nn>-<type>.webp` and the manifest gains
 an optional `assetBase`. That is an additive change.
 
+### How a page was captured (additive)
+
+`capture` (`ManifestCapture`) on the manifest says how the crawler took the
+page: `crawler` (name and version, as in its user agent), `commit` (its git
+commit, short, or `CRAWLER_COMMIT` when the copy that ran has no git; null
+when neither says) and `options`, the crawler's own option names and their
+values for this page, after any were switched off for it (moments on someone
+else's store, say). Where files went, the robots lane and a cart's cookies are
+not in it. Manifests written before it lack it, and readers treat it as
+missing. The importer keeps it as `captures.settings` (migration 0029), and the
+review learner reads it beside each decision on the capture, so a cause that a
+crawler change fixed can be told from one that stayed. `CONTRACT_VERSION`
+stays 1.
+
+`capture.recipe` (optional) is the recipe the crawler was given for the page,
+a page retake's or its store's (below). It is absent when the crawler had
+none, so a capture made as always says nothing new.
+
+### Recipes and retake plans (additive)
+
+A recipe (`CaptureRecipe`) says what the crawler does differently for a store
+or a page. Every field is optional, and an empty recipe changes nothing:
+
+| Field | What the crawler does |
+|---|---|
+| `settleMs` | waits this much longer (ms, at most 20,000) after the page loads, and half as much again after scrolling |
+| `scroll: "slow"` | scrolls down in smaller steps with longer pauses, twice |
+| `imageWaitMs` | waits up to this long (ms, at most 20,000) for each block's pictures |
+| `recheckOverlays` | closes popups and looks for floating layers again before every block's shot |
+| `hide` | hides these CSS selectors (at most 20, each at most 200 characters, with no `{`, `}`, `;`, `<`, `@` or comments) |
+| `hideAt` | one page only: places (`HidePoint`: viewport, `x` as a fraction of the width, `y` in CSS pixels) where people marked a popup or a banner; the layer floating there is hidden, never the page's own content |
+| `cut` | cuts the page this way (`CutWay`: `shopify-sections`, `semantic` or `flow`) when that finds blocks, the usual choice otherwise |
+| `minHeight` | the thinnest block in CSS pixels (40 to 400; 80 without a recipe) |
+
+The crawler has no database, so recipes reach it in two files, both
+`{ version: 1, madeAt, … }`:
+
+- A retake plan (`RetakePlan`), written by `npm run retakes -- --plan FILE`
+  (platform) and read by `npm run crawl -- --retakes FILE`. Its `pages`
+  (`RetakePlanPage`) are captured one by one, not store by store: `host`,
+  `url`, `pageType`, `platform`, `attempt` (1 for the first try at the page,
+  then 2 after one that did not work), `why` in words, the `recipe`, and the
+  page retakes (`block_reviews` ids) the try answers. The platform records
+  each try and its recipe on those retakes (`block_reviews.attempt` and
+  `.recipe`, migration 0030).
+- A recipe book (`RecipeBook`), written by `npm run recipes -- --out FILE` and
+  read by `npm run crawl -- --recipes FILE`: each store's recipe for every page
+  (`pageType` null) and per page type, the page type's on top. It never holds
+  `hideAt`: places belong to one page's retake.
+
+The crawler checks both files field by field against these limits and leaves
+out what does not check out (src/recipe.ts); it reads nothing of the platform
+but these types. A store's recipes are kept in `capture_recipes` (migration
+0030): set by a person (`npm run recipes -- --set`), or kept from a retake
+that worked, when its capture is approved. `CONTRACT_VERSION` stays 1.
+
 ## Items
 
 `Block` and `Store` are what the web app renders. Today they come from

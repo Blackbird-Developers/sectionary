@@ -52,7 +52,11 @@ export type PageMeta = {
 };
 
 /** Find the visual "blocks" (sections) of the page and tag them with data-secref. */
-export function collectBlocks(opts: { minHeight: number; maxBlocks: number }): CollectResult {
+/**
+ * `prefer`: a way a retake's recipe asks for (src/recipe.ts, CaptureRecipe.cut). It wins when it finds blocks at
+ * all (two or more, covering a third of the page); otherwise the usual choice stands.
+ */
+export function collectBlocks(opts: { minHeight: number; maxBlocks: number; prefer?: string | null }): CollectResult {
   // The page's layout width, not innerWidth: on a phone, anything sticking out to the right (a marquee) makes
   // the browser zoom out and innerWidth grow to the overflow's width (vegamour.com, 3 Dec 2026: about 2,000px on
   // a 390px phone), so every block failed "at least half the screen wide" and mobile came out with no blocks.
@@ -325,7 +329,8 @@ export function collectBlocks(opts: { minHeight: number; maxBlocks: number }): C
 
   // The first way that covers most of the page wins (a store's own section
   // markers beat tags, tags beat raw flow); if none does, the best cover wins.
-  const best = cuts.find((c) => c.score >= 0.6 && c.chosen.length >= 3) || [...cuts].sort((a, b) => b.score - a.score || b.chosen.length - a.chosen.length)[0];
+  const asked = opts.prefer ? cuts.find((c) => c.name.replace(/\+refine$/, '') === opts.prefer && c.chosen.length >= 2 && c.score >= 0.33) : undefined;
+  const best = asked || cuts.find((c) => c.score >= 0.6 && c.chosen.length >= 3) || [...cuts].sort((a, b) => b.score - a.score || b.chosen.length - a.chosen.length)[0];
   const strategy = best.name;
   const chosen = [...best.chosen];
 
@@ -715,4 +720,51 @@ export function pageMeta(): PageMeta {
     lang: document.documentElement.lang || null,
     h1: h1 ? (h1.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) : null,
   };
+}
+
+/**
+ * A recipe's places (CaptureRecipe.hideAt, src/recipe.ts): where people marked a popup or a banner over a
+ * block on an earlier capture. At each, the layer floating there now is hidden: the outermost element
+ * around the point that is pinned to the screen (fixed), a dialog, or laid over the page (absolute, in
+ * front, and either large or named like a popup). Never the page's own flow, never a wrapper of the whole
+ * page, never a header with its menu: with nothing floating there, nothing is hidden. Returns what it hid.
+ */
+export function hideFloatingAt(arg: { points: { x: number; y: number }[] }): string[] {
+  const hid: string[] = [];
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const docH = document.documentElement.scrollHeight;
+  const POPUP = /popup|modal|overlay|dialog|newsletter|klaviyo|privy|attentive|justuno|optin|opt-in|signup|sign-up|subscribe|promo|cookie|consent|banner|toast|drawer|chat|lightbox|interstitial/i;
+  const named = (el: Element) => POPUP.test(`${el.id} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('aria-label') || ''}`);
+  const floating = (el: Element) => {
+    const cs = getComputedStyle(el);
+    if (cs.position === 'fixed') return true;
+    if (el.tagName === 'DIALOG' || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'alertdialog' || el.getAttribute('aria-modal') === 'true') return true;
+    if (cs.position !== 'absolute' || !(parseInt(cs.zIndex, 10) >= 10)) return false;
+    const r = el.getBoundingClientRect();
+    return named(el) || r.width * r.height >= vw * vh * 0.25;
+  };
+  const describe = (el: Element) => {
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+    return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${cls.length ? `.${cls.join('.')}` : ''}`;
+  };
+  for (const p of arg.points) {
+    window.scrollTo(0, Math.max(0, p.y - vh / 2));
+    const x = Math.min(vw - 1, Math.max(0, p.x * vw));
+    const y = p.y - window.scrollY;
+    if (y < 0 || y >= vh) continue;
+    for (const hit of document.elementsFromPoint(x, y)) {
+      let layer: Element | null = null;
+      for (let el: Element | null = hit; el && el !== document.body && el !== document.documentElement; el = el.parentElement) if (floating(el)) layer = el;
+      if (!layer) continue;
+      const r = layer.getBoundingClientRect();
+      if (getComputedStyle(layer).position !== 'fixed' && r.height > docH * 0.8) continue;
+      if (r.top <= 120 && r.height < vh * 0.3 && r.width >= vw * 0.9 && layer.querySelectorAll('a').length > 4) continue;
+      (layer as HTMLElement).style.setProperty('display', 'none', 'important');
+      hid.push(`${describe(layer)} at ${Math.round(p.x * 100)}% across, ${Math.round(p.y)}px down`);
+      break;
+    }
+  }
+  window.scrollTo(0, 0);
+  return hid;
 }

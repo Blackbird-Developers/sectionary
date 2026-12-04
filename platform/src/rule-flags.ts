@@ -187,7 +187,7 @@ export async function flagSuspects(tx: Tx, suspects: Suspect[], o: { hide?: bool
             (SELECT h.id FROM block_reviews h WHERE h.block_id = b.id AND h.reviewer_label = ${RULES_REVIEWER} AND h.action = 'hide' AND h.status = 'applied' ORDER BY h.created_at DESC LIMIT 1),
             'agent', ${RULES_REVIEWER}, 'retake', a.issue, 'Opened automatically: a block the rules hid as ' || a.issue || ' usually means the page was captured wrongly.', 'open'
           FROM unnest(${uuidArray(faults.map((m) => m.block_id))}::uuid[], ${textArray(faults.map((m) => m.issue))}::text[]) AS a(id, issue) JOIN ${BLOCK} ON b.id = a.id
-          WHERE NOT EXISTS (SELECT 1 FROM block_reviews k WHERE k.action = 'retake' AND k.status = 'open' AND k.capture_key->>'host' = s.host AND k.capture_key->>'url' = p.url)
+          WHERE NOT EXISTS (SELECT 1 FROM block_reviews k WHERE k.action = 'retake' AND k.status IN ('open', 'needs_person') AND k.capture_key->>'host' = s.host AND k.capture_key->>'url' = p.url)
           ORDER BY s.host, p.url, b.block_index`)).count;
       }
     }

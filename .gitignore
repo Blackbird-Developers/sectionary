@@ -19,6 +19,7 @@ web/public/sample/*
 
 # Platform (Lane B)
 platform/node_modules/
+__pycache__/
 platform/.env
 platform/.env.*
 !platform/.env.example

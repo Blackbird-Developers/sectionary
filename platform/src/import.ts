@@ -301,9 +301,11 @@ try {
         pageId: page.id, capturedAt: new Date(manifest.page.capturedAt),
         desktop: viewportWithImage(manifest.viewports.desktop, images), mobile: viewportWithImage(manifest.viewports.mobile, images),
         pageStyles: pageStylesWithBuckets(manifest.pageStyles), reviewStatus: "pending", importRun, incoming,
+        // How the crawler took it (migration 0029); absent from manifests written before the crawler recorded it.
+        settings: manifest.capture ?? null,
       }).onConflictDoUpdate({ target: [captures.pageId, captures.capturedAt], set: {
         desktop: viewportWithImage(manifest.viewports.desktop, images), mobile: viewportWithImage(manifest.viewports.mobile, images),
-        pageStyles: pageStylesWithBuckets(manifest.pageStyles), incoming, updatedAt: new Date(),
+        pageStyles: pageStylesWithBuckets(manifest.pageStyles), settings: manifest.capture ?? null, incoming, updatedAt: new Date(),
       }}).returning({ id: captures.id, reviewStatus: captures.reviewStatus });
       if (capture.reviewStatus === "pending") waiting++;
       // A replay of the capture that is live (the image pipeline ran again, say) may bring corrected facts: they were approved with it.
@@ -319,6 +321,8 @@ try {
       // A page retake a reviewer asked for (migration 0022) is answered by a capture made after it
       // was asked: it closes here, saying so, and the reviewer sees that under "My reviews".
       // One that carries marked parts says so: whoever asked knows to look at them in the new capture.
+      // One waiting for a person (its page's retakes did not fix it, migration 0030) is answered the same way: the new
+      // capture's decision in Incoming says whether it worked.
       if (hasReviews) {
         const again = `Captured again on ${manifest.page.capturedAt.slice(0, 10)}. The new capture waits in Incoming for approval.`;
         const closed = await tx.execute(sql`UPDATE block_reviews SET status = 'applied', resolved_by = 'import', resolved_at = now(),
@@ -326,7 +330,7 @@ try {
               ? sql`${again}::text || CASE jsonb_array_length(regions) WHEN 0 THEN '' WHEN 1 THEN ' One part was marked: check it in the new capture.'
                   ELSE ' ' || jsonb_array_length(regions) || ' parts were marked: check them in the new capture.' END`
               : sql`${again}`}, updated_at = now()
-          WHERE action = 'retake' AND status = 'open' AND capture_key->>'host' = ${manifest.site.host.toLowerCase()} AND capture_key->>'url' = ${manifest.page.url}
+          WHERE action = 'retake' AND status IN ('open', 'needs_person') AND capture_key->>'host' = ${manifest.site.host.toLowerCase()} AND capture_key->>'url' = ${manifest.page.url}
             AND created_at < ${manifest.page.capturedAt}::timestamptz`);
         retakesClosed += closed.count;
       }

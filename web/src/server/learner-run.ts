@@ -13,9 +13,10 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { Sql } from "postgres";
 import {
-  LEARN_SCHEMA, LEARN_SYSTEM, chunk, costOf, describe, emptyLessons, estimateUsd, isAnswer, lessonsForPrompt, mergeAnswer, priceOf, summarize, unread,
-  type Decision, type Lessons,
+  LEARN_SCHEMA, LEARN_SYSTEM, chunk, costOf, describe, emptyLessons, estimateUsd, isAnswer, lessonsForPrompt, mergeAnswer, priceOf, settingsLine, summarize, unread,
+  type Count, type Decision, type Lessons,
 } from "../lib/learner.ts";
+import { markedLines, type CaptureKey } from "../lib/review-rules.ts";
 
 /** Decisions per request. */
 export const GROUP = 40;
@@ -48,23 +49,61 @@ export interface LearnOptions {
 
 export interface LearnResult { runId: string | null; status: "done" | "skipped" | "failed" | "dry-run"; read: number; usd: number; message: string; lessons: Lessons }
 
-/** Every decision a person made: their own reviews, and AI reviews a person decided. Oldest change first. */
+/** A page decision in Incoming made by a person: not migration 26's own approval of what was live, nor the importer giving way to a newer capture. */
+const BY_PEOPLE = (sql: Sql) => sql`c.reviewed_at IS NOT NULL AND c.reviewed_by IS NOT NULL AND c.reviewed_by NOT IN ('migration 26', 'import')`;
+
+/**
+ * Every decision a person made, oldest change first:
+ *   - their block reviews, and AI reviews a person decided, with the parts they marked and, for a
+ *     page retake, whether it worked (migration 29);
+ *   - the pages they rejected in Incoming, with why (a retake there is a block review already, and an
+ *     approval carries no reason: incomingCounts counts those);
+ *   - their site reviews: a verdict on a store, or a flag on it or one of its pages (a hide or retake
+ *     of a site is written as block reviews, read in the first query).
+ * Each says how its capture was made, when the crawler recorded it (captures.settings).
+ */
 export async function loadDecisions(sql: Sql): Promise<Decision[]> {
   const rows = await sql`
     SELECT r.id, r.updated_at, r.reviewer_kind, r.reviewer_label, r.resolved_by, r.action, r.status, r.issue, r.comment,
-      r.resolution_note, r.scope, r.capture_key, r.previous_type, r.proposed_type, r.block_id,
+      r.resolution_note, r.scope, r.capture_key, r.previous_type, r.proposed_type, r.block_id, r.regions, r.outcome,
+      an.review_note AS answer_note,
       b.image_key, b.thumbnail_key, b.block_type, b.type_hint, b.top, b.height, b.viewport,
-      p.type AS page_type, c.captured_at, c.desktop->>'strategy' AS d_strategy, c.mobile->>'strategy' AS m_strategy,
+      p.type AS page_type, c.captured_at, c.settings, c.desktop->>'strategy' AS d_strategy, c.mobile->>'strategy' AS m_strategy,
       c.desktop->>'fullHeight' AS d_full, c.mobile->>'fullHeight' AS m_full
     FROM block_reviews r
     LEFT JOIN blocks b ON b.id = r.block_id
     LEFT JOIN captures c ON c.id = b.capture_id
     LEFT JOIN pages p ON p.id = c.page_id
+    LEFT JOIN captures an ON an.id = r.answer_capture_id
     WHERE r.reviewer_kind = 'person' OR r.resolved_by_id IS NOT NULL
     ORDER BY r.updated_at, r.id`;
+  const rejected = await sql`
+    SELECT c.id, c.reviewed_at, c.reviewed_by, c.review_note, c.captured_at, c.settings, coalesce(c.incoming->'page'->>'type', p.type) AS page_type,
+      p.url, s.host, c.desktop->>'strategy' AS d_strategy, c.desktop->>'fullHeight' AS d_full
+    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+    WHERE c.review_status = 'rejected' AND ${BY_PEOPLE(sql)}`;
+  const sites = await sql`
+    SELECT id, updated_at, reviewer_kind, reviewer_label, resolved_by, verdict, issue, comment, resolution_note, status, host, page_url
+    FROM site_reviews WHERE (reviewer_kind = 'person' OR resolved_by_id IS NOT NULL) AND action IS NULL`;
   const num = (v: unknown) => (v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v));
   const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v == null ? null : new Date(String(v)).toISOString());
-  return rows.map((r) => {
+  const nobody = { pageType: null, viewport: "", blockType: null, top: null, height: null, previousType: null, proposedType: null, blockId: null, imageKey: null, thumbKey: null };
+  const pages = rejected.map((r): Decision => ({
+    ...nobody, id: r.id, source: "capture", at: iso(r.reviewed_at)!, by: String(r.reviewed_by).split("@")[0], kind: "own",
+    action: "reject", status: "applied", issue: null, comment: r.review_note ?? null, note: null, scope: "page",
+    host: String(r.host), url: String(r.url), pageType: r.page_type ?? null, pageHeight: num(r.d_full), strategy: r.d_strategy ?? null,
+    capturedAt: iso(r.captured_at), settings: settingsLine(r.settings),
+  }));
+  const stores = sites.map((r): Decision => {
+    const person = r.reviewer_kind === "person" ? String(r.reviewer_label) : String(r.resolved_by ?? "someone");
+    return {
+      ...nobody, id: r.id, source: "site", at: iso(r.updated_at)!, by: person.split("@")[0], kind: r.reviewer_kind === "person" ? "own" : "on-ai",
+      action: r.verdict ? "verdict" : "flag", status: r.status, issue: r.issue ?? null, comment: r.comment ?? null, note: r.resolution_note ?? null,
+      scope: r.page_url ? "page" : "site", host: String(r.host), url: r.page_url ?? "", pageHeight: null, strategy: null, capturedAt: null,
+      verdict: r.verdict ?? null,
+    };
+  });
+  const blocks = rows.map((r) => {
     const key = (r.capture_key ?? {}) as Record<string, unknown>;
     const viewport = (r.viewport as string | null) ?? String(key.viewport ?? "desktop");
     const mobile = viewport === "mobile";
@@ -78,9 +117,22 @@ export async function loadDecisions(sql: Sql): Promise<Decision[]> {
       pageHeight: num(mobile ? r.m_full : r.d_full), strategy: (mobile ? r.m_strategy : r.d_strategy) ?? null,
       capturedAt: iso(r.captured_at), previousType: r.previous_type, proposedType: r.proposed_type, blockId: r.block_id,
       imageKey: r.image_key ?? null, thumbKey: r.thumbnail_key ?? null,
+      marked: markedLines(r.regions, key as Partial<CaptureKey>),
+      outcome: r.outcome === "worked" || r.outcome === "failed" ? r.outcome : null,
+      outcomeNote: r.outcome === "failed" ? ((r.answer_note as string | null) ?? null) : null,
+      settings: settingsLine(r.settings),
     };
     return decision;
   });
+  return [...blocks, ...pages, ...stores].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+}
+
+/** The page decisions people made in Incoming, by decision: approvals are counted here and never sent to the model (they carry no reason). */
+export async function incomingCounts(sql: Sql): Promise<Count[]> {
+  const rows = await sql`SELECT c.review_status AS status, count(*)::int AS n FROM captures c
+    WHERE c.review_status IN ('approved', 'rejected', 'retake') AND ${BY_PEOPLE(sql)}
+    GROUP BY c.review_status ORDER BY n DESC, c.review_status`;
+  return rows.map((r): Count => [String(r.status), Number(r.n)]);
 }
 
 /** The current lessons: the newest finished run's. Null before the first run. */
@@ -191,7 +243,7 @@ export async function runLearner(sql: Sql, o: LearnOptions): Promise<LearnResult
 
   const all = await loadDecisions(sql);
   const now = new Date().toISOString();
-  let lessons: Lessons = { ...((!o.fresh && (await latestLessons(sql))) || emptyLessons(now)), stats: summarize(all) };
+  let lessons: Lessons = { ...((!o.fresh && (await latestLessons(sql))) || emptyLessons(now)), stats: { ...summarize(all), incoming: await incomingCounts(sql) } };
   // A decision changed in the last minute waits for the next run, so one still being saved when this
   // run reads is never stepped over by the run's high-water mark.
   const settled = new Date(Date.now() - SETTLE_MS).toISOString();

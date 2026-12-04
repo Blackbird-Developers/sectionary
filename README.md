@@ -18,6 +18,7 @@ Live preview: https://sectionary-pink.vercel.app
 | The name question | [docs/NAMES.md](docs/NAMES.md) |
 | Sign-in, plans and Paddle billing | [docs/AUTH-AND-BILLING.md](docs/AUTH-AND-BILLING.md) |
 | Infrastructure accounts and the crawler VPS | [docs/OPS.md](docs/OPS.md) |
+| Blimp's own model: its training data, scores, versions and rollback | [docs/AI.md](docs/AI.md) |
 
 Work is tracked on the private Next Level space **SEC**. Three lanes: Capture
 (`src/`, Ben), Platform (`platform/` and the API routes, Buna), Web (`web/`,
