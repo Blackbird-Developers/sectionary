@@ -41,7 +41,7 @@
 // crawls running at once, which is what gets an IP throttled.
 import { chromium, type Browser } from 'playwright';
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Queue, type SeedRow, type StoreRow, type StoreStatus } from './queue.js';
 import { parseCsv } from './csv.js';
@@ -53,6 +53,7 @@ import { chooseFromLinks, discoverShopify } from './discover.js';
 import { buildIndex } from './build-index.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
 import { readBook, readPlan, recipeFor, recipeWords } from './recipe.js';
+import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import type { CaptureRecipe, RetakePlanPage } from '../web/src/contracts/manifest.js';
 
 installFetchCrashGuard();
@@ -179,38 +180,6 @@ async function setAsidePage(out: string, host: string, slug: string): Promise<bo
   const to = path.join(dest, slug);
   await rename(from, existsSync(to) ? `${to}-${Date.now()}` : to);
   return true;
-}
-
-function takeLock(file: string, force: boolean): void {
-  if (existsSync(file)) {
-    let held: { pid: number; startedAt: string } | null = null;
-    try {
-      held = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; startedAt: string };
-    } catch {
-      /* unreadable lock: take over */
-    }
-    if (held) {
-      let alive = true;
-      try {
-        process.kill(held.pid, 0); // signal 0 only asks "does this process exist?"
-      } catch {
-        alive = false;
-      }
-      if (alive && !force) {
-        console.error(`Another crawl is running (pid ${held.pid}, started ${held.startedAt}). Two crawls from one IP get both throttled.\nIf that process is really gone, run again with --force.`);
-        process.exit(1);
-      }
-      console.log(alive ? `--force: ignoring the lock held by pid ${held.pid}.` : `The last run (pid ${held.pid}) ended without cleaning up. Taking over.`);
-    }
-  }
-  writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
-}
-function dropLock(file: string): void {
-  try {
-    unlinkSync(file);
-  } catch {
-    /* already gone */
-  }
 }
 
 // ---- Report -------------------------------------------------------------------
@@ -531,6 +500,9 @@ async function main(): Promise<void> {
   }
 
   takeLock(lock, opts.force);
+  // Crawls on other machines that share this folder see by its touches that this one runs (src/crawl-lock.ts).
+  const touching = setInterval(() => touchLock(lock), LOCK_TOUCH_MS);
+  touching.unref();
   dropLock(stopFile); // a stop request left over from an earlier run
   // A store started over keeps nothing of its last capture in the output: its
   // page plan can differ this time, and leftover page folders would be imported
@@ -540,8 +512,10 @@ async function main(): Promise<void> {
     if (moved) console.log(`Moved the old captures of ${moved} store(s) to ${archiveRoot(opts.out)}.`);
   }
   // Chromium's scratch profile goes next to the captures, not on the system
-  // drive. A killed run leaves one behind, so the folder is cleared first.
-  const tmp = path.resolve(opts.out, '.tmp');
+  // drive, or where CRAWL_TMP says (in AWS the task's own disk, as the captures
+  // are on a network file system). A killed run leaves one behind, so the
+  // folder is cleared first.
+  const tmp = path.resolve(process.env.CRAWL_TMP || path.join(opts.out, '.tmp'));
   await rm(tmp, { recursive: true, force: true }).catch(() => {});
   await mkdir(tmp, { recursive: true });
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = tmp;
@@ -688,6 +662,7 @@ async function main(): Promise<void> {
     }
   } finally {
     await (browser as Browser | null)?.close().catch(() => {});
+    clearInterval(touching);
     dropLock(lock);
     dropLock(stopFile);
   }

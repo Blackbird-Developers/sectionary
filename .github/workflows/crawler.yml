@@ -1,0 +1,265 @@
+name: Crawler
+run-name: "crawler: ${{ inputs.command || 'image check' }}"
+
+# Runs the crawler's commands (Lane A) in AWS, so that no computer has to: Actions -> Crawler -> Run workflow, then type
+# the command as it goes after `npm run` on a computer, for example `crawl --report`,
+# `crawl --seed seeds/stores.validated.csv --limit 50` or `import ../data`. Commands joined by && run one after another.
+# docs/CRAWLER-AWS.md lists them, and says what is kept between runs and what differs from a computer.
+#
+# It builds this commit's image (ops/crawler/Dockerfile) unless ECR has it already, registers
+# ops/aws/crawler-task.json with that image, the secret's ARN and the crawler's file system, runs the task once, and
+# prints its log as it comes. A run fails when its command does. Cancelling the run stops the task the way Ctrl+C stops a
+# crawl: the pages in flight finish first (ECS waits two minutes at most). GitHub ends a job after six hours, so after
+# five hours and forty minutes the run stops following and the task carries on by itself: `crawl --report` says how it
+# is doing, and `crawl --stop` stops it. Only main's code runs: the deploy role it signs in as trusts main and nothing
+# else, through OIDC, with no AWS keys in GitHub. Off until the repository variable CRAWLER_SUBNETS is set
+# (docs/CRAWLER-AWS.md, Setting it up).
+#
+# On a pull request that changes what goes into the image, the job `image` checks it before it reaches main, without
+# AWS: the crawler's tests that concern AWS, then the image built as a run would build it, and its commands started on
+# an empty /mnt/crawler, with no settings and no secrets. It touches no store, no bucket and no database.
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "The command, as after `npm run`: crawl --report, crawl, crawl --stop, image-process data, import ../data, ..."
+        required: true
+        default: crawl --report
+  pull_request:
+    # What the image is built from (ops/crawler/Dockerfile.dockerignore), and how it is run.
+    paths:
+      - .github/workflows/crawler.yml
+      - ops/crawler/**
+      - ops/aws/crawler-*
+      - ops/hello-capture.ts
+      - package.json
+      - package-lock.json
+      - tsconfig.json
+      - src/**
+      - scripts/**
+      - config/**
+      - seeds/**
+      - platform/package.json
+      - platform/package-lock.json
+      - platform/tsconfig.json
+      - platform/src/**
+      - web/src/contracts/**
+      - web/src/lib/**
+      - web/src/server/**
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    name: "crawler: ${{ inputs.command }}"
+    if: github.event_name == 'workflow_dispatch' && vars.CRAWLER_SUBNETS != ''
+    permissions:
+      id-token: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
+      CLUSTER: sectionary
+      REPOSITORY: sectionary-crawler
+      CONTAINER: crawler
+      LOG_GROUP: /ecs/sectionary-crawler
+      FOLLOW_MINUTES: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          # Long enough to follow a crawl for as long as GitHub lets a job run: ops/aws/crawler-setup.sh lets the deploy
+          # role's sessions last six hours.
+          role-duration-seconds: 21600
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: This commit's image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.REPOSITORY }}:${{ github.sha }}
+        run: |
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$GITHUB_SHA" >/dev/null 2>&1; then
+            echo "ECR has $IMAGE already."
+          else
+            # The manifests name the commit they were captured by, as a checkout's git rev-parse --short HEAD would:
+            # the image has no git.
+            docker build -f ops/crawler/Dockerfile --build-arg CRAWLER_COMMIT="$(git rev-parse --short HEAD)" -t "$IMAGE" .
+            docker push "$IMAGE"
+          fi
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Register the task definition with it
+        id: task
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          EFS: ${{ vars.CRAWLER_EFS }}
+          ACCESS_POINT: ${{ vars.CRAWLER_EFS_ACCESS_POINT }}
+        run: |
+          # The secret sectionary/crawler holds DATABASE_URL, the database the importer writes to, and FIRECRAWL_API_KEY,
+          # the harvester's. ECS wants its full ARN, which ends in a suffix AWS picked, so it is looked up here: the ARN
+          # only, never the values. Each secret in the task is that key of it.
+          secret=$(aws secretsmanager describe-secret --secret-id sectionary/crawler --query ARN --output text)
+          jq --arg image "$IMAGE" --arg secret "$secret" --arg efs "$EFS" --arg ap "$ACCESS_POINT" '
+            .containerDefinitions[0].image = $image
+            | .containerDefinitions[0].secrets |= map(.valueFrom = "\($secret):\(.name)::")
+            | .volumes[0].efsVolumeConfiguration.fileSystemId = $efs
+            | .volumes[0].efsVolumeConfiguration.authorizationConfig.accessPointId = $ap' \
+            ops/aws/crawler-task.json > "$RUNNER_TEMP/task.json"
+          arn=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/task.json" \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "Registered $arn"
+          echo "arn=$arn" >> "$GITHUB_OUTPUT"
+
+      - name: "crawler: ${{ inputs.command }}"
+        env:
+          COMMAND: ${{ inputs.command }}
+          TASK_DEFINITION: ${{ steps.task.outputs.arn }}
+          SUBNETS: ${{ vars.CRAWLER_SUBNETS }}
+          SECURITY_GROUP: ${{ vars.CRAWLER_SECURITY_GROUP }}
+        run: |
+          # The command's words, split as a shell splits them, with && and the like as words of their own. The task's
+          # ops/crawler/run.ts takes it from there: it drops a pasted "npm run", runs commands joined by && one after
+          # another, and refuses anything else a shell would do.
+          words=$(python3 - <<'EOF'
+          import json, os, shlex
+          lexer = shlex.shlex(os.environ["COMMAND"], posix=True, punctuation_chars=True)
+          lexer.whitespace_split = True
+          print(json.dumps(list(lexer) or ["crawl", "--report"]))
+          EOF
+          )
+          overrides=$(jq -n --arg name "$CONTAINER" --argjson command "$words" '{containerOverrides: [{name: $name, command: $command}]}')
+          started=$(aws ecs run-task --cluster "$CLUSTER" --task-definition "$TASK_DEFINITION" --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SECURITY_GROUP],assignPublicIp=ENABLED}" \
+            --overrides "$overrides" --started-by "github-run-$GITHUB_RUN_ID" --output json)
+          task=$(jq -r '.tasks[0].taskArn // empty' <<<"$started")
+          if [ -z "$task" ]; then
+            echo "::error::ECS did not start the task: $(jq -c .failures <<<"$started")"
+            exit 1
+          fi
+          echo "$task" > "$RUNNER_TEMP/task-arn"
+          id=${task##*/}
+          stream="crawler/$CONTAINER/$id"
+          echo "Task $id: https://$AWS_REGION.console.aws.amazon.com/ecs/v2/clusters/$CLUSTER/tasks/$id"
+
+          # What the command prints, as it comes. CloudWatch Logs pages forward until its token stays the same;
+          # until the task has started there is no log stream yet.
+          token=""
+          more() {
+            local page next
+            while :; do
+              page=$(aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "$stream" --start-from-head \
+                --no-paginate ${token:+--next-token "$token"} --output json 2>/dev/null) || return 0
+              jq -r '.events[].message' <<<"$page"
+              next=$(jq -r .nextForwardToken <<<"$page")
+              [ "$next" = "$token" ] && return 0
+              token=$next
+            done
+          }
+          deadline=$(( $(date +%s) + FOLLOW_MINUTES * 60 ))
+          while :; do
+            status=$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" --query 'tasks[0].lastStatus' --output text)
+            more
+            [ "$status" = STOPPED ] && break
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::notice::The task carries on after $FOLLOW_MINUTES minutes, as long as this run follows it. crawl --report says how it is doing, crawl --stop stops it, and its whole log is in CloudWatch: $LOG_GROUP, stream $stream."
+              exit 0
+            fi
+            sleep 10
+          done
+          sleep 10
+          more  # the last lines reach CloudWatch a moment after the task stops
+
+          read -r code reason <<<"$(aws ecs describe-tasks --cluster "$CLUSTER" --tasks "$task" \
+            --query 'tasks[0].[containers[0].exitCode, stoppedReason]' --output text)"
+          if [ "$code" != 0 ]; then
+            echo "::error::The command failed (exit code $code): $reason"
+            exit 1
+          fi
+
+      - name: Stop the task, as the run was cancelled
+        if: cancelled()
+        run: |
+          if [ -s "$RUNNER_TEMP/task-arn" ]; then
+            aws ecs stop-task --cluster "$CLUSTER" --task "$(cat "$RUNNER_TEMP/task-arn")" --reason "Its GitHub run was cancelled" >/dev/null
+            echo "Asked the task to stop, as Ctrl+C would: a crawl finishes the pages in flight first, for two minutes at most."
+          fi
+
+  image:
+    name: "Crawler image: it builds, and its commands start"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: crawler-image-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      # CI type-checks the crawler but does not run its tests, most of which need a browser. These need none, and
+      # src/crawler-image.test.ts says whether the image holds every file the commands import.
+      - name: The crawler's tests that concern AWS
+        run: npx tsx --test src/crawler-image.test.ts src/crawl-lock.test.ts src/s3-settings.test.ts src/queue.test.ts
+
+      - name: Build the image, as a run would
+        run: docker build -f ops/crawler/Dockerfile --build-arg CRAWLER_COMMIT="$(git rev-parse --short HEAD)" -t crawler .
+
+      - name: Start its commands
+        run: |
+          # Each command starts as the task starts it, through ops/crawler/run.ts, in a container of its own: on an empty
+          # /mnt/crawler, as on the first run in AWS, and with no settings or secrets.
+          failed=0
+          # start works|stops <command...>: starts the command, which should work, or stop at the settings it lacks here;
+          # what it printed is kept in $out.
+          start() {
+            local want=$1 got; shift
+            echo "::group::$*"
+            if out=$(docker run --rm crawler "$@" 2>&1); then got=works; else got=stops; fi
+            echo "$out"
+            echo "::endgroup::"
+            if [ "$got" != "$want" ]; then
+              if [ "$want" = works ]; then echo "::error::$* failed"; else echo "::error::$* worked without its settings"; fi
+              failed=1
+            fi
+          }
+          # printed <text>: the last command printed it.
+          printed() { grep -qF -- "$1" <<<"$out" || { echo "::error::Not printed: $1"; failed=1; }; }
+
+          # A command pasted from a computer, and a second one after &&. The queue is made on /mnt/crawler, with the
+          # journal a network file system needs, and this commit's seed lists are brought in.
+          start works npm run crawl -- --report '&&' crawl --stop
+          printed "seeds/stores.validated.csv: copied from this commit."
+          printed "Stores in the queue: 0"
+          printed "No crawl is running here."
+          # Chromium starts, with what it needs from Debian. No network: the wall cases are set as the page's content.
+          start works wall-check
+          printed "wall cases pass"
+
+          # These stop at the settings they lack here, with their own message. By then all they import has loaded: a file
+          # or package missing from the image would have stopped them sooner.
+          start stops image-process data
+          printed "No manifest.json files found under"
+          start stops hello-capture
+          printed "FAIL  missing settings: S3_ENDPOINT"
+          for command in import retakes recipes; do
+            start stops "$command"
+            printed "DATABASE_URL is required"
+          done
+
+          # The clips' encoder.
+          echo "::group::ffmpeg -version"
+          out=$(docker run --rm --entrypoint ffmpeg crawler -version 2>&1) || failed=1
+          echo "$out"
+          echo "::endgroup::"
+          printed "ffmpeg version"
+          exit $failed

@@ -1,0 +1,166 @@
+# The crawler in AWS
+
+The crawler (Lane A: `npm run crawl` and the commands around it) runs in AWS, so
+no computer has to stay on for it. The code and the commands are the same as on
+a computer. Only two things change: where the commands run, and where the files
+are kept.
+
+## Running a command
+
+**Actions → Crawler → Run workflow** on GitHub, then type the command as it goes
+after `npm run` on a computer. The workflow (`.github/workflows/crawler.yml`)
+does three things:
+
+1. It builds the image of the commit (`ops/crawler/Dockerfile`), unless ECR
+   already has it.
+2. It starts the `sectionary-crawler` task in the `sectionary` cluster with your
+   command.
+3. It prints the command's output as it comes, and fails when the command fails.
+
+| What | Type this |
+|---|---|
+| How the crawl is going (safe while one runs) | `crawl --report` |
+| Carry on with what is queued | `crawl` |
+| Queue the top 50 stores and capture them | `crawl --seed seeds/stores.validated.csv --limit 50` |
+| Ask a running crawl to stop cleanly | `crawl --stop` |
+| Failed and partial stores again | `crawl --retry-failed` |
+| Start some stores over | `crawl --hosts a.com,b.com --recapture` |
+| The images, to S3 | `image-process data` |
+| The import, into the database | `import ../data` |
+| Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
+| A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
+| The smoke test: capture example.com, upload it, read it back | `hello-capture` |
+
+- **Pasted commands work.** You can paste `npm run` and the `--` after the name,
+  so `npm run crawl -- --report` works too.
+- **`&&` joins commands.** The next one starts only when the one before has
+  worked. Nothing else a shell does (`;`, `|`, `>`) is accepted.
+- **Each command runs in its own folder,** as on a computer:
+  - the crawler's commands run in the repository;
+  - `import`, `retakes` and `recipes` run in `platform/`.
+
+  So write paths as you would there (`import ../data`), and leave out `cd`.
+- **`RULE_HIDES=on` is a flag here.** That setting of the importer's
+  `platform/.env` becomes `import ../data --rule-hides`.
+
+**Long runs.** A GitHub run follows the task for 5 hours 40 minutes at most.
+After that the run ends green with a note, and the task carries on by itself:
+
+- `crawl --report` shows how it is going;
+- `crawl --stop` stops it;
+- its whole log stays in CloudWatch (`/ecs/sectionary-crawler`) for 30 days.
+
+**Cancelling a run** while it follows the task stops the task, the way Ctrl+C
+stops a crawl. The pages in flight finish first. ECS waits two minutes at most,
+then ends the task, and the stores still running go back in line at the next
+start.
+
+## What is kept between runs
+
+One EFS file system, `sectionary-crawler`, is mounted at `/mnt/crawler`. It
+holds what a computer keeps on its disk, in the same places:
+
+- **`data/`**: the captures, the queue (`data/queue.sqlite`), the log and the
+  report.
+- **`data-archive/`**: captures that were replaced.
+- **`seeds/`**: the seed lists. Each run brings in this commit's lists, the way
+  `git pull` would:
+  - a list the crawler has not changed takes the commit's version;
+  - a list the crawler changed in AWS (harvest, validate and prune-seeds write
+    there) is kept, and the log says so.
+
+  A list changed in AWS does not reach git by itself.
+- **`retakes.json` and `recipes.json`**: the two plans. They are kept under
+  these two names only, in the repository and in `platform/` alike. A plan with
+  another name is lost when its run ends.
+
+Everything else in the task starts fresh each run.
+
+The file system starts empty. What a computer has crawled so far stays on that
+computer, together with its queue. To carry on from that queue, its `data/`
+folder would have to be copied over once; nothing does that yet.
+
+## What differs from a computer
+
+- **The IP address is AWS's,** and a new one each run. Some stores show a wall
+  to a data centre more often than to a home connection. Those pages fail with
+  their reason (`wall:...`), as they do on a computer.
+- **Still one crawl at a time.** Tasks share the queue, so `data/crawl.lock` now
+  records which machine holds it.
+  - A running crawl touches the lock every 30 seconds.
+  - A lock nobody has touched for 3 minutes is taken over.
+  - `--force` works as before.
+- **No viewer and no `--headed`:** there is no screen. Look at captures in the
+  app, after the import.
+- **Linux fonts.** Chromium has the fonts Playwright installs on Debian, not the
+  ones Windows has. Stores that use their own web fonts look the same. Text in
+  system fonts may look slightly different.
+- **No S3 keys.** The task uploads with its own role, `sectionary-crawler-task`.
+  That role may write to `sectionary-blocks-eu` and nothing else. The `S3_*`
+  settings are in the task definition.
+- **The network file system needs two settings,** both already in the image:
+  - `CRAWL_TMP` puts Chromium's scratch files on the task's own disk.
+  - `QUEUE_JOURNAL_MODE=DELETE` makes the queue use SQLite's older journal,
+    which works on a network file system. WAL does not.
+- **The user agent carries the bot page,** https://www.getblimp.ai/bot
+  (`SECTIONARY_BOT_URL`).
+
+## Settings and secrets
+
+- **The task definition,** `ops/aws/crawler-task.json`: 2 vCPU, 8 GB, the S3
+  settings and the bot page.
+- **The secret `sectionary/crawler`** holds two values:
+  - `DATABASE_URL`: the database that `import`, `retakes` and `recipes` use.
+    This is the `postgres` login, the same one `platform/.env` has. The web
+    app's `sectionary_app` may not write captures, so it will not do.
+  - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
+- **The image** is `ops/crawler/Dockerfile`, and
+  `ops/crawler/Dockerfile.dockerignore` says what goes into it.
+  `src/crawler-image.test.ts` checks that it holds every file the commands
+  import.
+- **A pull request that changes what goes into the image** checks it before
+  it reaches `main`. The workflow's `image` job runs the tests above, builds
+  the image as a run would, and starts its commands on an empty
+  `/mnt/crawler`. It uses no AWS, no secret and no database.
+- **The command** is read by `ops/crawler/run.ts`.
+
+## Setting it up (once)
+
+Do this in AWS CloudShell, in eu-west-1, signed in as someone who may create
+roles, security groups and file systems.
+
+1. **Check first.** Upload `ops/aws/crawler-setup.sh` and run
+   `bash crawler-setup.sh --check`. It says what is there and what it would
+   make, and changes nothing.
+2. **Make what is missing.** Run `bash crawler-setup.sh`.
+   - It asks for `DATABASE_URL` and the Firecrawl key. Neither is shown, and
+     both are kept only in the secret.
+   - It makes the ECR repository, the log group, the two roles, the two
+     security groups, the EFS file system (with its mount targets and access
+     point) and the secret.
+   - On the deploy role it adds `sectionary-crawler-github-policy` and lets
+     sessions last six hours, so a run can follow a long crawl.
+   - It may be run again at any time.
+3. **Set the GitHub variables.** In GitHub → Settings → Secrets and variables →
+   Actions → Variables, add the four the script prints: `CRAWLER_SUBNETS`,
+   `CRAWLER_SECURITY_GROUP`, `CRAWLER_EFS` and `CRAWLER_EFS_ACCESS_POINT`. The
+   workflow stays off until `CRAWLER_SUBNETS` is set.
+4. **Run the smoke test.** The first run is `hello-capture`. It prints
+   `PASS <url>` when Chromium, the upload and CloudFront all work. It touches no
+   store and no database.
+
+## Cost
+
+- **Fargate** bills only while a task runs. 2 vCPU and 8 GB cost about 12 cents
+  an hour, or about 3 dollars for a whole day of crawling.
+- **EFS** costs about 33 cents a GB a month for files in use. Files untouched
+  for 30 days move to Infrequent Access, which costs far less, and move back the
+  first time they are read. Reading and writing cost a few cents a GB.
+- **The rest is small:** ECR keeps the last 10 images, about 1.5 GB each, and
+  the logs are kept 30 days.
+
+## Who runs it
+
+Only Lane A runs the crawler against third-party stores (CONTRIBUTING.md). That
+does not change: in AWS the crawler still runs from one place, and starting the
+workflow is Lane A's job. Once it runs here, no computer crawls.

@@ -43,6 +43,12 @@ The setup user `claude-mcp-user` has `sectionary-setup` (inline) and
 2,048-character limit): [ops/aws/](../ops/aws/). It cannot read secret values
 or create roles, by design.
 
+The crawler has pieces of its own too: the `sectionary-crawler` task with its
+workflow (Actions → Crawler), an EFS file system for what it keeps, two roles
+and a secret. [CRAWLER-AWS.md](CRAWLER-AWS.md) lists them, the policies are in
+[ops/aws/](../ops/aws/) (`crawler-*.json`), and `ops/aws/crawler-setup.sh` makes
+them.
+
 Blimp's own model has pieces of its own, still to be set up: an S3 bucket, the
 role SageMaker trains as, a Postgres database of its own (RDS, `blimp-ai`), and
 the `blimp-ai` task that runs `npm run ai`, with its workflow (Actions → Blimp AI),

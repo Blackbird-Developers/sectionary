@@ -11,7 +11,9 @@
 // Settings come from the environment: the S3_* values of .env.example. On the
 // VPS they live outside the repo in /etc/sectionary/sectionary.env (see
 // ops/vps-setup.sh); SECTIONARY_ENV points somewhere else, and a repo .env is
-// the fallback on a PC. Nothing secret is printed.
+// the fallback on a PC. In the crawler's task in AWS (docs/CRAWLER-AWS.md) they
+// are the task's, and it uploads with its role, without keys
+// (src/s3-settings.ts). Nothing secret is printed.
 
 import { existsSync } from "node:fs";
 import { hostname } from "node:os";
@@ -19,6 +21,7 @@ import { resolve } from "node:path";
 import { PutObjectCommand, S3Client, type ObjectCannedACL } from "@aws-sdk/client-s3";
 import { chromium } from "playwright";
 import sharp from "sharp";
+import { missingS3Settings, s3ClientConfig } from "../src/s3-settings.js";
 
 for (const file of [process.env.SECTIONARY_ENV, "/etc/sectionary/sectionary.env", resolve(import.meta.dirname, "../.env")]) {
   if (file && existsSync(file)) {
@@ -28,7 +31,7 @@ for (const file of [process.env.SECTIONARY_ENV, "/etc/sectionary/sectionary.env"
   }
 }
 
-const missing = ["S3_ENDPOINT", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY", "S3_PUBLIC_BASE_URL"].filter((k) => !process.env[k]);
+const missing = missingS3Settings();
 if (missing.length) {
   console.error(`FAIL  missing settings: ${missing.join(", ")}`);
   process.exit(1);
@@ -51,12 +54,7 @@ const webp = await sharp(png).webp({ quality: 80 }).toBuffer();
 step(`screenshot ${png.length} bytes, WebP ${webp.length} bytes`);
 
 const key = `hello/${hostname().replace(/[^a-z0-9-]/gi, "-").toLowerCase()}-${new Date().toISOString().replace(/[:.]/g, "-")}.webp`;
-const s3 = new S3Client({
-  region: process.env.S3_REGION || "auto",
-  endpoint: process.env.S3_ENDPOINT,
-  credentials: { accessKeyId: process.env.S3_ACCESS_KEY_ID!, secretAccessKey: process.env.S3_SECRET_ACCESS_KEY! },
-  forcePathStyle: process.env.S3_FORCE_PATH_STYLE === "true",
-});
+const s3 = new S3Client(s3ClientConfig());
 step(`uploading to bucket ${process.env.S3_BUCKET} as ${key}`);
 await s3.send(new PutObjectCommand({
   Bucket: process.env.S3_BUCKET, Key: key, Body: webp, ContentType: "image/webp",

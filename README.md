@@ -84,7 +84,9 @@ in `%LOCALAPPDATA%\ms-playwright`. Secrets go in `.env` (git-ignored):
 
 ## The crawl worker
 
-`npm run crawl` is the unattended capture run. The queue is one file,
+`npm run crawl` is the unattended capture run. It runs in AWS too, from
+GitHub, with the same commands and nothing on a computer:
+[docs/CRAWLER-AWS.md](docs/CRAWLER-AWS.md). The queue is one file,
 `data/queue.sqlite` (the SQLite built into Node, nothing to install), so the
 capture lane needs no database server.
 
