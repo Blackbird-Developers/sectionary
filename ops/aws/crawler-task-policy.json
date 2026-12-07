@@ -6,6 +6,12 @@
       "Effect": "Allow",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::sectionary-blocks-eu/*"
+    },
+    {
+      "Sid": "ReadWhatIsHandedOver",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::sectionary-crawler-handover-944851228389/*"
     }
   ]
 }

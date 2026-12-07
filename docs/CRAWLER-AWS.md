@@ -20,6 +20,7 @@ does three things:
 | What | Type this |
 |---|---|
 | How the crawl is going (safe while one runs) | `crawl --report` |
+| Once, before the first crawl: the computer's queue, from the hand-over bucket (Carrying a computer's queue over) | `queue-copy-in` |
 | Carry on with what is queued | `crawl` |
 | Queue the top 50 stores and capture them (read the warning below the table first) | `crawl --seed seeds/stores.validated.csv --limit 50` |
 | Ask a running crawl to stop cleanly | `crawl --stop` |
@@ -36,8 +37,11 @@ does three things:
 > **Before the first `crawl --seed` in AWS:** the queue there starts empty
 > (What is kept between runs). It knows nothing of the stores a computer has
 > already captured, so seeding it captures those stores again, and their pages
-> fill Incoming as new captures. Carry the computer's queue over first, or seed
-> only stores Blimp does not have yet, with `--hosts`.
+> fill Incoming as new captures. Carry the computer's queue over first
+> (Carrying a computer's queue over), or seed only stores Blimp does not have
+> yet, with `--hosts`. Until the queue has stores, `crawl --seed` without
+> `--hosts` stops and says so. `--empty-queue-ok` lets it fill an empty queue
+> on purpose.
 
 - **Pasted commands work.** You can paste `npm run` and the `--` after the name,
   so `npm run crawl -- --report` works too.
@@ -88,10 +92,46 @@ holds what a computer keeps on its disk, in the same places:
 Everything else in the task starts fresh each run.
 
 The file system starts empty. What a computer has crawled so far stays on that
-computer, together with its queue. To carry on from that queue, its `data/`
-folder (or at least `data/queue.sqlite`) would have to be copied over once;
-nothing does that yet. Until it is, a `crawl --seed` in AWS captures again the
-stores the computer already captured (see the warning under Running a command).
+computer, together with its queue. To carry on from that queue, it is copied
+in once (Carrying a computer's queue over, below). Until it is, a
+`crawl --seed` in AWS would capture again the stores the computer already
+captured, so it stops unless `--hosts` names the stores (see the warning under
+Running a command).
+
+## Carrying a computer's queue over (once)
+
+Only the queue moves: `data/queue.sqlite`, the one file that says which stores
+are done, which failed and which wait. The captures stay on the computer.
+
+1. **On the computer, finish with it.**
+   - Stop every crawl there.
+   - Import what it captured: `npm run image-process -- data`, then
+     `npm run import -- ../data` in `platform/`. The queue in AWS counts those
+     stores as done, so nothing captures them again.
+   - Check that `data/queue.sqlite` holds all its changes. No
+     `queue.sqlite-wal` with anything in it should be beside it. If one is, run
+     `npm run crawl -- --report` once: closing the queue folds the changes in.
+2. **Hand the file over.** Upload `data/queue.sqlite` to the S3 bucket
+   `sectionary-crawler-handover-944851228389`, as `queue.sqlite`. Use the S3
+   console (the bucket, then Upload), or CloudShell: Actions, then Upload file,
+   then
+   `aws s3 cp queue.sqlite s3://sectionary-crawler-handover-944851228389/queue.sqlite`.
+   The bucket is private, and it deletes what is put in it after 7 days.
+3. **Run `queue-copy-in`** from the workflow. Here is what it does:
+   - It takes the crawl lock, so no crawl starts meanwhile.
+   - It fetches the file to the task's own disk and checks it there: SQLite's
+     integrity check, and the queue's tables.
+   - It switches the file from WAL, the journal a computer keeps, to DELETE,
+     the journal a network file system needs.
+   - It puts the file in place in one step.
+   - It never replaces a queue that has stores, unless `--replace` says so. It
+     does replace an empty one, as `crawl --report` leaves on a new file
+     system.
+   - It prints the file's sha256. In PowerShell,
+     `Get-FileHash data\queue.sqlite` on the computer should print the same.
+4. **Compare.** `crawl --report` in AWS shows the same numbers as
+   `npm run crawl -- --report` on the computer. From then on the crawl runs
+   here, and the computer no longer crawls.
 
 ## What differs from a computer
 
@@ -109,7 +149,8 @@ stores the computer already captured (see the warning under Running a command).
   ones Windows has. Stores that use their own web fonts look the same. Text in
   system fonts may look slightly different.
 - **No S3 keys.** The task uploads with its own role, `sectionary-crawler-task`.
-  That role may write to `sectionary-blocks-eu` and nothing else. The `S3_*`
+  That role may write to `sectionary-blocks-eu` and read what is handed over in
+  `sectionary-crawler-handover-944851228389`, and nothing else. The `S3_*`
   settings are in the task definition.
 - **The network file system needs two settings,** both already in the image:
   - `CRAWL_TMP` puts Chromium's scratch files on the task's own disk.
@@ -121,7 +162,7 @@ stores the computer already captured (see the warning under Running a command).
 ## Settings and secrets
 
 - **The task definition,** `ops/aws/crawler-task.json`: 2 vCPU, 8 GB, the S3
-  settings and the bot page.
+  settings, the bot page, and the hand-over bucket (`CRAWLER_HANDOVER`).
 - **The secret `sectionary/crawler`** holds two values:
   - `DATABASE_URL`: the database that `import`, `retakes` and `recipes` use.
     This is the `postgres` login, the same one `platform/.env` has. The web
@@ -150,7 +191,7 @@ roles, security groups and file systems.
      both are kept only in the secret.
    - It makes the ECR repository, the log group, the two roles, the two
      security groups, the EFS file system (with its mount targets and access
-     point) and the secret.
+     point), the hand-over bucket and the secret.
    - On the deploy role it adds `sectionary-crawler-github-policy` and lets
      sessions last six hours, so a run can follow a long crawl.
    - It may be run again at any time.
@@ -161,6 +202,7 @@ roles, security groups and file systems.
 4. **Run the smoke test.** The first run is `hello-capture`. It prints
    `PASS <url>` when Chromium, the upload and CloudFront all work. It touches no
    store and no database.
+5. **Carry the computer's queue over** before the first crawl (above).
 
 ## Cost
 
