@@ -1,0 +1,31 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartARetakeRun",
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": [
+        "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler",
+        "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler:*"
+      ],
+      "Condition": { "ArnEquals": { "ecs:cluster": "arn:aws:ecs:eu-west-1:944851228389:cluster/sectionary" } }
+    },
+    {
+      "Sid": "FollowIt",
+      "Effect": "Allow",
+      "Action": "ecs:DescribeTasks",
+      "Resource": "arn:aws:ecs:eu-west-1:944851228389:task/sectionary/*"
+    },
+    {
+      "Sid": "PassOnlyTheTwoCrawlerRoles",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::944851228389:role/sectionary-crawler-task",
+        "arn:aws:iam::944851228389:role/sectionary-crawler-execution"
+      ],
+      "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
+    }
+  ]
+}

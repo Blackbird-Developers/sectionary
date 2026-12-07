@@ -187,7 +187,7 @@ test('a pull request that changes what goes into the image builds it as a run wo
   assert.match(workflow, /^ {4}if: github\.event_name == 'pull_request'\r?$/m);
   for (const start of [
     "start works npm run crawl -- --report '&&' crawl --stop", 'start works wall-check', 'start stops image-process data', 'start stops hello-capture',
-    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report; do',
+    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report retake-run retake-dispatch; do',
   ]) {
     assert.ok(workflow.includes(start), `the pull request check has: ${start}`);
   }
@@ -196,7 +196,7 @@ test('a pull request that changes what goes into the image builds it as a run wo
 
 test('the setup script writes the policies that are in ops/aws/', async () => {
   const setup = await read('ops/aws/crawler-setup.sh');
-  for (const kind of ['execution', 'task', 'github']) {
+  for (const kind of ['execution', 'task', 'github', 'dispatch']) {
     const embedded = setup.match(new RegExp(`cat > "\\$DIR/sectionary-crawler-${kind}-policy\\.json" <<'JSON'\\r?\\n([\\s\\S]*?)\\r?\\nJSON\\r?\\n`));
     assert.ok(embedded, `the setup script has the ${kind} policy`);
     assert.deepEqual(JSON.parse(embedded[1]), JSON.parse(await read(`ops/aws/crawler-${kind}-policy.json`)), `the ${kind} policy differs from ops/aws/crawler-${kind}-policy.json`);
@@ -210,7 +210,7 @@ test('run.ts reads a command as npm run does, and refuses what needs a shell', (
   assert.deepEqual(steps('import ../data --rule-hides'), [{ name: 'import', args: ['../data', '--rule-hides'], folder: 'platform' }]);
   assert.deepEqual(steps('retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data').map((s) => [s.name, s.folder]),
     [['retakes', 'platform'], ['crawl', 'root'], ['image-process', 'root'], ['import', 'platform']]);
-  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report\./);
+  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report, retake-run, retake-dispatch\./);
   assert.throws(() => steps('crawl &&'), /A command is missing next to &&/);
   assert.throws(() => steps('crawl ; rm -rf data'), /";" needs a shell/);
   assert.throws(() => steps('crawl --report > out.txt'), /">" needs a shell/);

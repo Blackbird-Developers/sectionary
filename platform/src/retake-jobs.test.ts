@@ -1,0 +1,165 @@
+// npm test: instant retakes (migration 35) against a real Postgres (PGlite, every migration applied): the job a retake
+// opens, a try again, a run's claim and end, a run that stops answering, and the dispatcher's look.
+import { after, before, beforeEach, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import postgres from "postgres";
+import { startLocalDb, type LocalDb } from "./local-db.js";
+import { look } from "./retake-dispatch.js";
+import { capturedAtIn, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
+import {
+  captureAt, claimQueued, finishJob, finishRun, heartbeat, liveRun, openRun, queuedCount, requestRetake, retakeStatus, setJobs,
+} from "../../web/src/server/retake-jobs.ts";
+import { pageKey } from "../../web/src/lib/retake-progress.ts";
+
+let local: LocalDb;
+let sql: postgres.Sql;
+const HOST = "nativepet.com";
+const URL1 = "https://nativepet.com/products/x";
+const URL2 = "https://nativepet.com/";
+
+const retake = (url: string, status = "open") => sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status)
+  VALUES (${sql.json({ host: HOST, url, viewport: "desktop" })}, 'page', 'person', 'Ben', 'retake', 'blank', ${status}) RETURNING id`;
+
+before(async () => {
+  local = await startLocalDb();
+  sql = postgres(local.url, { max: 1, prepare: false, onnotice: () => {} });
+});
+after(async () => { await sql.end(); await local.stop(); });
+beforeEach(async () => {
+  await sql`DELETE FROM retake_jobs`;
+  await sql`DELETE FROM retake_runs`;
+  await sql`DELETE FROM block_reviews`;
+});
+
+test("a retake that opens queues one job for its page, and a second retake of the page does not add another", async () => {
+  const [r] = await retake(URL1);
+  await retake(URL1);
+  const jobs = await sql`SELECT host, url, state, review_id FROM retake_jobs`;
+  assert.equal(jobs.length, 1);
+  assert.deepEqual({ ...jobs[0] }, { host: HOST, url: URL1, state: "queued", review_id: r.id });
+  assert.equal(await queuedCount(sql), 1);
+});
+
+test("a retake sent back for one more try queues a job; other reviews and closed retakes do not", async () => {
+  const [r] = await retake(URL1, "needs_person");
+  await sql`INSERT INTO block_reviews (capture_key, reviewer_kind, reviewer_label, action, status) VALUES (${sql.json({ host: HOST, url: URL2 })}, 'person', 'Ben', 'hide', 'open')`;
+  assert.equal(await queuedCount(sql), 0);
+  await sql`UPDATE block_reviews SET status = 'open' WHERE id = ${r.id}`;
+  assert.equal(await queuedCount(sql), 1);
+});
+
+test("try again queues a job only while the page's retake is open, and keeps an unfinished one", async () => {
+  assert.equal(await requestRetake(sql, HOST, URL1, null), null, "no retake waits");
+  await retake(URL1);
+  const [job] = await sql`SELECT id FROM retake_jobs`;
+  await finishJob(sql, job.id, { state: "failed", note: "The capture did not work: desktop: http-403" });
+  const again = await requestRetake(sql, HOST, URL1, null);
+  assert.ok(again && again !== job.id);
+  assert.equal(await requestRetake(sql, HOST, URL1, null), again, "the unfinished job is kept");
+});
+
+test("a run claims the queued jobs, moves them on and ends them; the status lists them with a typical time", async () => {
+  await retake(URL1);
+  await retake(URL2);
+  const run = await openRun(sql, "test");
+  assert.ok(run);
+  assert.equal(await openRun(sql, "second"), null, "one unfinished run at a time");
+  assert.ok(await heartbeat(sql, run!));
+  assert.equal((await liveRun(sql))?.status, "running");
+  const jobs = await claimQueued(sql, run!, 120);
+  assert.equal(jobs.length, 2);
+  assert.ok(jobs.every((j) => j.state === "starting" && j.etaAt));
+  assert.equal((await claimQueued(sql, run!, 120)).length, 0, "nothing is claimed twice");
+  await setJobs(sql, jobs.map((j) => j.id), { state: "capturing", etaSeconds: 90, attempt: 1, recipe: "scrolls slowly, twice" });
+  const [site] = await sql`INSERT INTO sites (host, origin) VALUES (${HOST}, 'https://nativepet.com') RETURNING id`;
+  const [page] = await sql`INSERT INTO pages (site_id, url, type, slug) VALUES (${site.id}, ${URL1}, 'product', 'products-x') RETURNING id`;
+  const at = "2026-12-07T20:00:00.000Z";
+  const [capture] = await sql`INSERT INTO captures (page_id, captured_at) VALUES (${page.id}, ${at}) RETURNING id`;
+  assert.equal(await captureAt(sql, HOST.toUpperCase(), URL1, at), capture.id);
+  const one = jobs.find((j) => j.url === URL1)!;
+  const two = jobs.find((j) => j.url === URL2)!;
+  await finishJob(sql, one.id, { state: "done", captureId: capture.id });
+  await finishJob(sql, two.id, { state: "failed", note: "The crawler skipped the page" });
+  await setJobs(sql, [one.id], { state: "importing" });
+  const status = await retakeStatus(sql);
+  const byUrl = new Map(status.jobs.map((j) => [j.url, j]));
+  assert.equal(byUrl.get(URL1)?.state, "done", "an ended job stays ended");
+  assert.equal(byUrl.get(URL1)?.captureId, capture.id);
+  assert.equal(byUrl.get(URL1)?.recipe, "scrolls slowly, twice");
+  assert.equal(byUrl.get(URL2)?.note, "The crawler skipped the page");
+  assert.equal(typeof status.typicalSeconds, "number");
+  await finishRun(sql, run!, "done");
+  assert.equal(await liveRun(sql), null);
+});
+
+test("the dispatcher starts one run for queued retakes, and closes a run that stopped answering", async () => {
+  const started: string[] = [];
+  const start = async (id: string) => { started.push(id); return `arn:task/${id}`; };
+  const state = async () => ({ stopped: false, reason: null });
+  assert.equal(await look(sql, start, state), "idle");
+  await retake(URL1);
+  assert.equal(await look(sql, start, state), "started");
+  assert.equal(await look(sql, start, state), "running");
+  assert.equal(started.length, 1);
+  const live = await liveRun(sql);
+  assert.equal(live?.taskArn, `arn:task/${started[0]}`);
+  const [job] = await sql`SELECT state, eta_at FROM retake_jobs`;
+  assert.equal(job.state, "queued");
+  assert.ok(job.eta_at, "the queued job has an estimate once the crawler is starting");
+  // The run claims the job, then stops answering.
+  await claimQueued(sql, live!.id, 100);
+  await sql`UPDATE retake_runs SET heartbeat_at = now() - interval '10 minutes'`;
+  assert.equal(await look(sql, start, state), "closed-stale");
+  const [ended] = await sql`SELECT state, note FROM retake_jobs`;
+  assert.equal(ended.state, "failed");
+  assert.match(ended.note, /stopped answering/);
+});
+
+test("a task that stops before it starts closes its run, saying why; a start that fails leaves the jobs queued with a note", async () => {
+  await retake(URL1);
+  const start = async (id: string) => `arn:task/${id}`;
+  assert.equal(await look(sql, start, async () => ({ stopped: true, reason: "CannotPullContainerError" })), "started");
+  await sql`UPDATE retake_runs SET started_at = now() - interval '1 minute'`;
+  assert.equal(await look(sql, start, async () => ({ stopped: true, reason: "CannotPullContainerError" })), "closed-stopped");
+  assert.match((await sql`SELECT note FROM retake_runs`)[0].note, /CannotPullContainerError/);
+  assert.equal(await look(sql, async () => { throw new Error("AccessDenied"); }, async () => ({ stopped: false, reason: null })), "start-failed");
+  const [job] = await sql`SELECT state, note FROM retake_jobs`;
+  assert.equal(job.state, "queued");
+  assert.match(job.note, /AccessDenied/);
+});
+
+test("the run's helpers: its folder and label, a page's log lines, its manifest and its part of a plan", () => {
+  const now = new Date("2026-12-07T20:01:02.345Z");
+  assert.equal(runLabel(now), "Retakes 2026-12-07");
+  assert.equal(roundFolder(now, "abcdef12-3456", 2), path.join("data", "retakes", "2026-12-07T20-01-02-abcdef12-2"));
+  assert.equal(failureNote({ action: "failed", reason: "desktop: http-403" }), "The capture did not work: desktop: http-403");
+  assert.equal(failureNote({ action: "skipped", reason: null }), "The crawler skipped the page");
+
+  const dir = mkdtempSync(path.join(tmpdir(), "retake-run-"));
+  const log = path.join(dir, "crawl-log.jsonl");
+  writeFileSync(log, `${JSON.stringify({ host: HOST, url: URL1, action: "captured" })}\n{"host":"${HOST}","url":"${URL2}","act`);
+  const first = readLog(log, 0);
+  assert.equal(first.lines.length, 1, "a half-written line waits");
+  writeFileSync(log, `${JSON.stringify({ host: HOST, url: URL1, action: "captured" })}\n${JSON.stringify({ host: HOST, url: URL2, action: "failed", reason: "x" })}\n`);
+  const second = readLog(log, first.offset);
+  assert.deepEqual(second.lines.map((l) => l.url), [URL2]);
+  assert.equal(readLog(log, second.offset).lines.length, 0);
+
+  mkdirSync(path.join(dir, HOST, "products-x"), { recursive: true });
+  writeFileSync(path.join(dir, HOST, "products-x", "manifest.json"), JSON.stringify({ page: { url: URL1, capturedAt: "2026-12-07T20:00:00.000Z" } }));
+  assert.equal(capturedAtIn(dir, HOST, URL1), "2026-12-07T20:00:00.000Z");
+  assert.equal(capturedAtIn(dir, HOST, URL2), null);
+
+  const plan = {
+    pages: [{ host: HOST, url: URL1 }, { host: "other.com", url: "https://other.com/" }],
+    people: [{ host: HOST, url: URL2, failed: 2, retakes: [] }],
+    cooling: [{ host: "x.com", failed: 3, until: "2026-12-14", pages: 1 }],
+  } as unknown as Parameters<typeof planFor>[0];
+  const mine = planFor(plan, new Set([pageKey(HOST, URL1), pageKey(HOST, URL2)]));
+  assert.deepEqual(mine.pages.map((p) => p.url), [URL1]);
+  assert.deepEqual(mine.people.map((p) => p.url), [URL2]);
+  assert.deepEqual(mine.cooling, []);
+});
