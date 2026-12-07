@@ -7,7 +7,7 @@ import postgres from "postgres";
 import sharp from "sharp";
 import { encode as blurhashEncode } from "blurhash";
 import { clipOf, type UploadedClip } from "./clips.js";
-import type { Manifest, ManifestBlock, PageStyles } from "../../web/src/contracts/manifest.js";
+import type { Manifest, ManifestAbVersion, ManifestBlock, PageStyles } from "../../web/src/contracts/manifest.js";
 import { bucketFor } from "../../web/src/lib/colour.js";
 import { blocks, captures, pages, sites, captureDiffs } from "./schema.js";
 import { refreshWall } from "./wall.js";
@@ -147,6 +147,17 @@ async function blockRow(captureId: string, block: ManifestBlock, manifestPath: s
   return { ...blockFields(captureId, block, clips), imageKey: iKey, thumbnailKey: tKey, blurhash, imageWidth, imageHeight, imageSlices: null };
 }
 
+/** A picture of one version of an A/B test (manifest abVersions): where it went, as blockRow finds a block's picture. */
+async function versionPicture(file: string, manifestPath: string, root: string, images: Record<string, UploadedImage>) {
+  const uploaded = images[file];
+  if (uploaded) {
+    return { imageKey: publicSrc(uploaded.webpKey ?? uploaded.slices[0].key), thumbnailKey: publicSrc(uploaded.thumbnailKey), width: uploaded.width, height: uploaded.height, blurhash: uploaded.blurhash };
+  }
+  const meta = await getImageMetadata(resolve(dirname(manifestPath), file));
+  const key = imageKey(manifestPath, root, file)!;
+  return { imageKey: key, thumbnailKey: thumbnailKey(key), width: meta?.width ?? null, height: meta?.height ?? null, blurhash: meta?.blurhash ?? null };
+}
+
 function blockFields(captureId: string, block: ManifestBlock, clips: Record<string, UploadedClip>) {
   return {
     captureId, ref: block.ref, blockIndex: block.index, viewport: block.viewport, typeHint: block.typeHint,
@@ -237,6 +248,9 @@ const [{ gate }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.
 if (!gate) { await client.end(); throw new Error("Migration 0026 (incoming approval) is not applied to this database: run `npm run db:migrate` first."); }
 // Reviews exist from migration 0022 on.
 const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_reviews') IS NOT NULL AS reviews`;
+// Pictures of each version of an A/B test exist from migration 0033 on.
+const [{ shots: hasVersionShots }] = await client`SELECT to_regclass('public.ab_version_shots') IS NOT NULL AS shots`;
+let versionShots = 0;
 // Marked parts exist from migration 0025 on.
 const [{ regions: hasRegions }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
   WHERE table_schema = 'public' AND table_name = 'block_reviews' AND column_name = 'regions') AS regions`;
@@ -343,6 +357,26 @@ try {
         });
       }
 
+      // Pictures of each version of an A/B test (manifest abVersions, src/ab-versions.ts), on the block they picture. They
+      // show exactly when the block's capture shows, and only through the view ab_version_shots_shown, which keeps the
+      // tests' display rules (migration 0033). A replay writes them again.
+      if (hasVersionShots) {
+        await tx.execute(sql`DELETE FROM ab_version_shots WHERE block_id IN (SELECT id FROM blocks WHERE capture_id = ${capture.id})`);
+        const host = manifest.site.host.trim().toLowerCase().replace(/^www\./, "");
+        for (const v of (manifest.abVersions ?? []) as ManifestAbVersion[]) {
+          const block = v.file ? manifest.blocks.find((b) => b.viewport === v.viewport && b.ref === v.ref) : undefined;
+          if (!v.file || !block) continue;
+          const [row] = await tx.select({ id: blocks.id }).from(blocks)
+            .where(and(eq(blocks.captureId, capture.id), eq(blocks.viewport, block.viewport), eq(blocks.blockIndex, block.index))).limit(1);
+          if (!row) continue;
+          const pic = await versionPicture(v.file, manifestPath, root, images);
+          await tx.execute(sql`INSERT INTO ab_version_shots (block_id, host, tool, experiment_tool_id, variation_tool_id, captured, image_key, thumbnail_key, image_width, image_height, blurhash, text)
+            VALUES (${row.id}, ${host}, ${v.tool}, ${v.experimentId}, ${v.variationId}, ${v.captured === true}, ${pic.imageKey}, ${pic.thumbnailKey}, ${pic.width}, ${pic.height}, ${pic.blurhash}, ${(v.text ?? "").slice(0, 400)})
+            ON CONFLICT (block_id, tool, experiment_tool_id, variation_tool_id) DO NOTHING`);
+          versionShots++;
+        }
+      }
+
       // What reviewers decided about the live capture follows its blocks to this one when this one is approved, not
       // here (web/src/server/recapture.ts): until then the live page and its reviews are untouched.
       if (hasReviews && !replay) {
@@ -435,7 +469,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.

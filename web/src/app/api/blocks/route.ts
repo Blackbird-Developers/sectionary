@@ -1,6 +1,7 @@
 import { apiError, database, PUBLIC_CACHE } from "@/server/db";
 import { cachedJson, keyOf } from "@/server/response-cache";
 import { blockColumns, facetCounts, readFilters, toBlock, wallJoins, wallWhere, withColours } from "@/server/blocks";
+import { withAbTests } from "@/server/ab-tests";
 import { refreshWallSoon } from "@/server/wall";
 import { searchBlocks } from "@/server/search";
 import { userForRequest } from "@/server/accounts";
@@ -11,13 +12,17 @@ import type { BlockFilters } from "@/server/blocks";
  * Free and signed-out viewers filter by Store and Block type only (with
  * PLAN_GATES=on): any other filter is dropped. Only a request that carries one
  * looks up the session, so the wall's ordinary pages stay CDN-cached for all.
+ * The A/B test filter says which blocks stores are testing, so like every A/B
+ * test answer it needs a plan with A/B tests.
  */
 async function allowedFilters(request: Request, f: BlockFilters): Promise<{ f: BlockFilters; personal: boolean }> {
   const extra = Object.keys(f).filter((k) => !FREE_FILTERS.has(k));
   if (!gatesOn() || extra.length === 0) return { f, personal: false };
-  if (can(accessOf(await userForRequest(request)), "filters")) return { f, personal: true };
+  const access = accessOf(await userForRequest(request));
   const kept: BlockFilters = {};
-  for (const k of Object.keys(f) as (keyof BlockFilters)[]) if (FREE_FILTERS.has(k)) (kept as Record<string, unknown>)[k] = f[k];
+  for (const k of Object.keys(f) as (keyof BlockFilters)[]) {
+    if (FREE_FILTERS.has(k) || can(access, k === "ab" ? "ab-tests" : "filters")) (kept as Record<string, unknown>)[k] = f[k];
+  }
   return { f: kept, personal: true };
 }
 const PRIVATE = { "Cache-Control": "private, no-store" };
@@ -60,13 +65,14 @@ export async function GET(request: Request) {
  * first page, for callers that only want the blocks (the viewer's "similar").
  */
 async function answer(url: URL, sql: ReturnType<typeof database>, filters: BlockFilters): Promise<{ body: unknown; headers?: Record<string, string> }> {
-  const f = await withColours(sql, filters);
   const q = url.searchParams.get("q")?.trim() || null;
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
   const offset = Math.max(0, Number(url.searchParams.get("cursor")) || 0);
   const mode = url.searchParams.get("facets");
   const first = offset === 0 && mode !== "0";
   const only = mode === "only";
+  // The A/B test filter's blocks, and its facet, only when it is set (server/ab-tests.ts).
+  const f = await withAbTests(sql, await withColours(sql, filters));
 
   if (q) {
     const { items, total, nextCursor, facets, nearMiss, search } = await searchBlocks(q, f, only ? 1 : limit, only ? 0 : offset, only || first);

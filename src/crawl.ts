@@ -25,6 +25,7 @@
 //   --product           with --clips: on product pages, record the photo gallery, the product options and the size guide
 //   --play              with --clips: press play on videos that wait for it, record them playing, pause them again
 //   --interact          with --clips: open an FAQ question, hover product cards, open a quick view and the filters, close them again
+//   --no-ab-versions    leave out the pictures of each version of a store's A/B test (src/ab-versions.ts), on by default
 //   --moments safe      also capture moments (popups, open menus, sticky buy bars; src/moments.ts), own sites only for now
 //   --moments all --moments-cart-scope own|optin|all   also fill one cart per store and photograph it (src/cart-session.ts);
 //                       all also needs MOMENTS_CART_ALL=I_HAVE_SIGN_OFF
@@ -84,6 +85,8 @@ type Options = {
   play: boolean;
   /** With clips: an FAQ question, product cards, a quick view and the filters are opened or hovered, then put back (stage 4). */
   interact: boolean;
+  /** Pictures of each version of an A/B test whose page holds every version (src/ab-versions.ts); --no-ab-versions turns them off. */
+  abVersions: boolean;
   out: string;
   db: string;
   moments: MomentKind[];
@@ -95,7 +98,7 @@ type Options = {
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
+  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seed') o.seed = argv[++i];
@@ -119,6 +122,7 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--product') o.product = true;
     else if (a === '--play') o.play = true;
     else if (a === '--interact') o.interact = true;
+    else if (a === '--no-ab-versions') o.abVersions = false;
     else if (a === '--moments-cart-scope') {
       const v = argv[++i];
       if (v !== 'own' && v !== 'optin' && v !== 'all') {
@@ -599,7 +603,7 @@ async function main(): Promise<void> {
   process.on('SIGINT', onStop);
   process.on('SIGTERM', onStop);
 
-  const ctx: Ctx = { q, polite, opts, capture: { ...DEFAULT_CAPTURE, out: opts.out, styles: opts.styles, clips: opts.clips, sliders: opts.sliders, product: opts.product, play: opts.play, interact: opts.interact, moments: opts.moments, momentsCartScope: opts.momentsCartScope }, browser: getBrowser, log, stopping: isStopping, recipes };
+  const ctx: Ctx = { q, polite, opts, capture: { ...DEFAULT_CAPTURE, out: opts.out, styles: opts.styles, clips: opts.clips, sliders: opts.sliders, product: opts.product, play: opts.play, interact: opts.interact, abVersions: opts.abVersions, moments: opts.moments, momentsCartScope: opts.momentsCartScope }, browser: getBrowser, log, stopping: isStopping, recipes };
   // Retakes: the plan's stores side by side, a store's pages one by one, as in a crawl.
   const planStores: { host: string; pages: RetakePlanPage[] }[] = [];
   for (const p of plan?.pages ?? []) {

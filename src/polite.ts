@@ -12,6 +12,7 @@ import robotsParserModule from 'robots-parser';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { hostListed, parseHostList } from './host-list.js';
 
 /**
  * One HTTP agent for every crawler request. Node's default caps response
@@ -38,7 +39,9 @@ export const BOT_NAME = 'SectionaryBot';
 // 0.5 (18 Nov 2026): records short clips of moving sections and moves slideshows to their next slide.
 // 0.6 (18 Nov 2026): on product pages, moves the photos, picks options and opens the size guide.
 // 0.7 (20 Nov 2026): presses play on videos that wait for it, records them and pauses them again.
-export const BOT_VERSION = '0.8';
+// 0.9 (4 Dec 2026): a daily A/B tests check (src/ab-pass.ts): the home page and the testing tool's configuration, two plain requests;
+// and, during a capture, a screenshot of each version of a test the page already holds (src/ab-versions.ts), with no request.
+export const BOT_VERSION = '0.9';
 /** Set SECTIONARY_BOT_URL once the /bot page exists on the real domain. */
 export const BOT_INFO_URL = process.env.SECTIONARY_BOT_URL || '';
 export const BOT_TOKEN = `${BOT_NAME}/${BOT_VERSION}${BOT_INFO_URL ? ` (+${BOT_INFO_URL})` : ''}`;
@@ -157,14 +160,9 @@ export function hostOf(url: string): string {
   return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
 }
 
-/** Parse a hosts file: one host per line, # comments, www. stripped. */
-export function parseHostList(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trim().toLowerCase())
-    .filter((l) => l && !l.startsWith('#'))
-    .map((l) => l.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, ''));
-}
+// Reading and matching host lists lives in src/host-list.ts, which has no dependencies, so the
+// platform can apply the block list with the same rules.
+export { parseHostList } from './host-list.js';
 
 export class Politeness {
   private readonly rules = new Map<string, Promise<Rule>>();
@@ -189,19 +187,12 @@ export class Politeness {
     return new Politeness({ blocklist: await load('blocklist.txt'), ownSites: await load('own-sites.txt') });
   }
 
-  private static matches(set: Set<string>, host: string): boolean {
-    const h = host.toLowerCase().replace(/^www\./, '');
-    const parts = h.split('.');
-    for (let i = 0; i < parts.length - 1; i++) if (set.has(parts.slice(i).join('.'))) return true;
-    return false;
-  }
-
   isBlocked(host: string): boolean {
-    return Politeness.matches(this.blocked, host);
+    return hostListed(this.blocked, host);
   }
 
   isOwn(host: string): boolean {
-    return Politeness.matches(this.own, host);
+    return hostListed(this.own, host);
   }
 
   /** robots.txt for the origin, fetched once per run. */

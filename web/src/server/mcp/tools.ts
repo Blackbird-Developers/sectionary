@@ -9,10 +9,15 @@ import { benchmarks, PAGE_STYLE_NOTE, pageProfile, storeDesign, storeFlow } from
 import { CATEGORICAL_BENCHMARKS, MIN_BENCHMARK_N, NUMERIC_BENCHMARKS } from "@/contracts/design";
 import type { McpTier } from "@/server/plans";
 import { registerReviewTools, REVIEW_TOOLS, type StaffKey } from "@/server/mcp/review-tools";
+import { findLibraryTests } from "@/server/ab-tests";
+import { ENDED_LISTED_DAYS, PAGE_KINDS, TEST_TYPES } from "@/lib/ab-tests";
+import { assetUrl } from "@/lib/data-source";
+import { abTestLine, mcpAbTests, OUTCOME_NOTE } from "@/server/mcp/ab-tests";
 
 // The Blimp MCP server (SEC-31, brief section 9). v1: taxonomy, block and
 // store search, one block, one store. v2: store design, page profile, flow,
-// benchmarks and similar blocks. All read-only. One fresh server per request
+// benchmarks and similar blocks. v2.3: the A/B tests stores run (A/B test
+// tracking brief). All read-only. One fresh server per request
 // (createMcpHandler in the route). A valid key counts as signed in, so the
 // accessibility signals are included (brief section 12 item 5).
 //
@@ -48,6 +53,31 @@ const storeItem = z.object({
 });
 
 const page = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item), total: z.number(), has_more: z.boolean(), cursor: z.string().nullable() });
+
+// McpAbTest (server/mcp/ab-tests.ts): never a price, shipping or offer test, a testing tool's ids or its configuration.
+const abTestItem = z.object({
+  id: z.string(), store: z.string(), brand: z.string(), industry: z.string().nullable(),
+  tool: z.string(), type: z.enum(TEST_TYPES), status: z.enum(["live", "ended"]), title: z.string(), pages: z.array(z.string()),
+  audience: z.object({ countries: z.array(z.string()), excluded_countries: z.array(z.string()), devices: z.array(z.string()), other_rules: z.number() }),
+  first_live_at: z.string(), last_seen_at: z.string(), ended_at: z.string().nullable(), days: z.number(),
+  versions: z.array(z.object({
+    letter: z.string(), name: z.string(), control: z.boolean(), share: z.number().nullable(),
+    changes: z.array(z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("text"), from: z.array(z.string()), to: z.array(z.string()) }),
+      z.object({ kind: z.literal("note"), text: z.string() }),
+    ])),
+    picture_url: z.string().nullable(),
+  })),
+  block: z.object({
+    id: z.string(), page_url: z.string(), page_type: z.string(), viewport: z.enum(VIEWPORTS), captured_at: z.string(),
+    shows_version: z.string().nullable(), blimp_url: z.string(),
+  }).nullable(),
+  outcome: z.object({
+    kind: z.enum(["shipped", "kept"]), version: z.string().nullable(), version_name: z.string().nullable(),
+    block_id: z.string(), page_url: z.string(), seen_at: z.string(),
+  }).nullable(),
+  blimp_url: z.string(),
+});
 
 // ---------------------------------------------------------------- helpers
 
@@ -107,13 +137,14 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
   const access: McpAccess = given ?? { tier: "free", trialEndsAt: null };
   const free = access.tier === "free";
   const server = new McpServer(
-    { name: "blimp", version: "2.2.0", title: "Blimp" },
+    { name: "blimp", version: "2.3.0", title: "Blimp" },
     {
       instructions:
         "Blimp is a library of e-commerce website sections (blocks) captured from real stores, desktop and phone. " +
         "Call blimp_list_taxonomy first to learn the valid block types, page types and industries. " +
         "Search with blimp_search_blocks, then open the few worth it with blimp_get_block. " +
         "For a store's design system use blimp_get_store_design; for one page, blimp_get_page_profile; for what is typical, blimp_get_benchmark. " +
+        "For the A/B tests stores run, what each version changes and what a store kept once a test ended, use blimp_list_ab_tests. " +
         "Facts are measured from public pages; fields that were not collected are null, never guessed. " +
         "Results come best-rated first: staff picks and stores the team rated highest lead, then the rest. " + DESIGN_TIER_NOTE +
         " When asked for examples to follow (benchmark, similar, inspiration), prefer tier 4 and 3 stores and staff picks." +
@@ -522,6 +553,63 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
       if (!found) return fail(`No block with id '${id}'. Ids come from blimp_search_blocks.`);
       return ok(found, [`Like ${line(found.source).slice(2)} (by ${found.basis === "embedding" ? "meaning" : "section type"}):`,
         ...(found.items.length ? found.items.map(line) : ["No similar block in another store."])].join("\n"));
+    },
+  );
+
+  // ---------------------------------------------------------------- v2.3: A/B tests (A/B test tracking brief)
+
+  server.registerTool(
+    "blimp_list_ab_tests",
+    {
+      title: "List A/B tests",
+      description:
+        "A/B tests stores in the library run, read from their testing tool once a day: what each version changes (the text it swaps, or a note), " +
+        "the share of visitors each gets, where it runs and for whom, and when it was seen live. Only content, redirect and theme tests that were live " +
+        "for shoppers; never price, shipping or offer tests. `status` 'live' (default) lists the tests running now, newest first; 'ended', those that " +
+        `ended in the last ${ENDED_LISTED_DAYS} days, most recently seen first, each with \`outcome\` when our first capture after the end shows which ` +
+        "version the store kept (an observation, never a result: Blimp cannot see results). Filter by store, industry, the pages a test runs on, " +
+        "or type. `block` is the block a test changes, for blimp_get_block. At most 20; page on with `cursor`.",
+      inputSchema: z.object({
+        status: z.enum(["live", "ended"]).default("live"),
+        store: z.string().optional().describe("A store's host, e.g. 'myzoobox.com'"),
+        industry: z.string().optional().describe("From blimp_list_taxonomy"),
+        page: z.enum(PAGE_KINDS).optional().describe("Tests that run on this kind of page; 'every' for tests on every page of the store"),
+        type: z.enum(TEST_TYPES).optional().describe("content: text, images or sections; redirect: a page sent elsewhere; theme: another theme"),
+        limit: z.number().int().min(1).max(MAX_ITEMS).default(10),
+        cursor: z.string().optional(),
+      }),
+      outputSchema: page(abTestItem).extend({
+        status: z.enum(["live", "ended"]),
+        totals: z.object({ live: z.number(), ended: z.number() }),
+        note: z.string(),
+      }),
+      annotations: READ_ONLY,
+    },
+    async (a) => {
+      const industry = lower(a.industry);
+      const error = check("industry", industry, INDUSTRIES);
+      if (error) return fail(error);
+      const offset = decodeCursor(a.cursor);
+      if (offset === null) return fail("That cursor is not one this server gave out. Repeat the call without it.");
+      const store = a.store ? lower(a.store)!.replace(/^https?:\/\//, "").replace(/[/?#].*$/, "") : null;
+
+      const found = await findLibraryTests(
+        { status: a.status, industry: industry ?? null, page: a.page ?? null, type: a.type ?? null, offset, host: store },
+        { withTests: true, limit: a.limit },
+      );
+      const items = mcpAbTests(found.tests, origin, assetUrl);
+      const cursor = found.next !== null ? encodeCursor(found.next) : null;
+      const other = a.status === "live" ? "ended" : "live";
+      const head = items.length
+        ? `${found.count} ${a.status} test${found.count === 1 ? "" : "s"}; showing ${offset + 1}-${offset + items.length}. ${found.totals.live} live, ${found.totals.ended} ended match.`
+        : store && !found.totals.live && !found.totals.ended
+          ? `No A/B test seen on '${store}'. We read a store's testing tool once a day: a store that tests on its own server, or one not in the library ` +
+            "(blimp_search_stores), shows none."
+          : `No ${a.status} A/B tests match.${found.totals[other] ? ` ${found.totals[other]} ${other} ones do: pass status '${other}'.` : ""}`;
+      return ok(
+        { items, total: found.count, has_more: cursor !== null, cursor, status: a.status, totals: found.totals, note: OUTCOME_NOTE },
+        [head, ...items.map(abTestLine), cursor ? `More: pass cursor "${cursor}".` : "", items.some((t) => t.outcome) ? OUTCOME_NOTE : ""].filter(Boolean).join("\n"),
+      );
     },
   );
 

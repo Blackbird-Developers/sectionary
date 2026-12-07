@@ -16,12 +16,15 @@ const ROBOTS = "User-agent: SectionaryBot\nDisallow: /";
 
 const DOES = [
   "Visits public pages once, the way a browser does",
-  "At most a handful of pages per store: home, a collection or two, a product or two",
+  "At most a handful of pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs",
   "Desktop and phone width, one page per second at most",
   "Names itself in every request as SectionaryBot/<version>",
   "Records short silent clips of sections that move, never downloading your videos",
   "May scroll, open the menu, a size guide, a question or the filters, move a slideshow, pick a product option, rest the pointer on a product, press play on a video, and record how the page reacts",
   "Where robots.txt allows it, adds one product to a cart, photographs it and empties it again",
+  "Once a day at most, reads the home page and the A/B testing tool it loads, two requests, to record which tests are running",
+  "Captures a page where a new A/B test runs once, to picture each version, and does not come back for that test",
+  "Blocks a testing tool's reports of its visit (today Intelligems' only), so it is not counted in a store's A/B tests",
 ];
 
 const NEVER = [
@@ -55,12 +58,26 @@ export default function BotPage() {
             designers can study how stores are built.
           </p>
           <p>
-            It captures at most a handful of pages per store (home, one or two collections, one or two products) at
-            desktop and phone width, no more than one page per second, and identifies itself in every request as{" "}
+            It captures at most a handful of pages per store (home, one or two collections, one or two products, and a
+            page where a new A/B test runs) at desktop and phone width, no more than one page per second, and identifies
+            itself in every request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
           </p>
           <p>
             To show how a page behaves, it may scroll, open the navigation menu, move a slideshow or a product&rsquo;s photos to the next one, select a product option, open a size guide, a product preview, a question in a list of questions or a collection&rsquo;s filters, rest the pointer on a product, press play on a video, and take a screenshot or a short recording of the result. It never applies a filter. Anything it opens, it closes again, and any video it starts, it pauses again. On stores whose robots.txt allows it, it also adds one product to a cart to photograph the cart, then empties the cart again. While it does this it blocks the store&rsquo;s analytics and ad tracking, so it is not counted as a shopper. It never types into a field, and the only form it sends is a product&rsquo;s add to cart.
+          </p>
+          <p>
+            Once a day at most, it also checks whether a store is running A/B tests. It reads the home page and, if that
+            page loads a testing tool it can read (today Intelligems only), the tool&rsquo;s public configuration file:
+            two requests, with nothing run, pressed or typed, so the check never takes part in a test or skews its
+            results. From that file it records which tests are running, on which pages, for which visitors, and what each
+            version changes. When a page it captures already holds every version of a test, it shows each version in its
+            own browser, takes a screenshot of each and puts the page back: no extra request, nothing pressed, and the
+            testing tool is not run again. So that a new test is not missed, when the check finds one it can show this
+            way and has no screenshots of yet, it captures a page the test runs on once, as on any visit (two pages per
+            store a day at most), and does not come back for that test once it has them. On every page it captures, it
+            blocks the testing tool&rsquo;s reports of the visit (today Intelligems&rsquo; only), so it is not counted
+            as a visitor in the store&rsquo;s tests.
           </p>
         </>
       ),
@@ -74,7 +91,8 @@ export default function BotPage() {
           search pages, never collects personal data, and never copies your code, images or files. Recordings are made
           by our own browser as it shows the page; your video files are never downloaded. The only things stored are
           our own screenshots and short screen recordings, plus public facts about the page (its address, the platform
-          it runs on, the apps it loads).
+          it runs on, the apps it loads, the A/B tests it runs) and, for our staff only, the testing tool&rsquo;s
+          configuration those tests are read from, with any keys or tokens removed.
         </p>
       ),
     },
@@ -94,7 +112,7 @@ export default function BotPage() {
       body: (
         <p>
           Send the store address to <Contact subject="Removal request" />. We add the store to a block list our crawler
-          checks before every run and remove its screenshots and recordings within 48 hours.
+          checks before every run and remove its screenshots, recordings and A/B test records within 48 hours.
         </p>
       ),
     },

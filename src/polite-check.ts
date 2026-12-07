@@ -3,7 +3,9 @@
 //   2. the block list, including subdomains
 //   3. a live check against myzoobox.com's real robots.txt, treated as a
 //      third-party site for the test (own-sites bypass disabled)
-import { BOT_NAME, BOT_TOKEN, Politeness, botUserAgent, DESKTOP_BASE_UA, robotsParser } from './polite.js';
+//   5. the A/B tests pass: no request it makes is one these rules would refuse
+import { BOT_NAME, BOT_TOKEN, Politeness, botUserAgent, DESKTOP_BASE_UA, robotsParser, type Lane, type Verdict } from './polite.js';
+import { observeStore } from './ab-observe.js';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -59,6 +61,36 @@ await live.wait('pace-test.example');
 await live.wait('pace-test.example');
 const elapsed = Date.now() - t0;
 check('pacing: 3 slots on one host take >= 2 s', elapsed >= 1900, `${elapsed} ms`);
+
+// 5. The A/B tests pass (A/B test tracking brief): it asks for nothing but through
+// Politeness.fetch, at most twice per store, and a refusal is recorded, not worked around.
+class Watched extends Politeness {
+  asked: string[] = [];
+  override async fetch(url: string, init: RequestInit = {}, lane: Lane = 'other'): Promise<Response> {
+    this.asked.push(url);
+    return super.fetch(url, init, lane);
+  }
+}
+const blockedPass = new Watched({ blocklist: ['blocked-shop.example'] });
+check('tests pass: a blocked store is not asked anything and leaves no record',
+  (await observeStore(blockedPass, { host: 'www.shop.blocked-shop.example' })) === null && blockedPass.asked.length === 0);
+class SaysNo extends Watched {
+  override async allowed(): Promise<Verdict> {
+    return { ok: false, reason: 'robots' };
+  }
+}
+const noPass = new SaysNo();
+const refusedObs = await observeStore(noPass, { host: 'robots-says-no.example' });
+// Politeness.fetch refuses before any network request; the pass records that and asks nothing more.
+check('tests pass: a robots.txt refusal is recorded as refused, and the pass stops there', refusedObs?.status === 'refused' && refusedObs.reason === 'robots' && noPass.asked.length === 1);
+// Live, on our own store treated as a third party (myzoobox.com loads Intelligems).
+const livePass = new Watched();
+const zoo = await observeStore(livePass, { host: 'myzoobox.com', platform: 'shopify' });
+const verdicts = await Promise.all(livePass.asked.map((u) => livePass.allowed(u)));
+console.log(`live tests pass on myzoobox.com: ${zoo?.status}${zoo?.reason ? ` (${zoo.reason})` : ''}, asked ${livePass.asked.join(' then ')}`);
+check('tests pass: at most two requests for one store', livePass.asked.length >= 1 && livePass.asked.length <= 2, `${livePass.asked.length}`);
+check('tests pass: every request it made is one the rules allow', verdicts.every((v) => v.ok));
+check('tests pass: the record keeps no storefront token', !/storefrontToken/i.test(JSON.stringify(zoo)));
 
 console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll polite-crawler checks passed.');
 process.exit(failures ? 1 : 0);

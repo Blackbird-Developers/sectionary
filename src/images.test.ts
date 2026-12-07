@@ -201,6 +201,26 @@ test("a block's clip goes up as an MP4 beside its picture and is listed under cl
   assert.deepEqual(local.clips, { "blocks/d-02-hero.mp4": { source: "shop.com/home/blocks/d-02-hero.mp4", key: "shop.com/home/blocks/d-02-hero.mp4", bytes: 18 } });
 });
 
+test("pictures of an A/B test's versions are encoded and listed like block pictures; a failed one is skipped", async () => {
+  const { root, manifestPath, page } = await captureDir({ "blocks/d-03-hero.jpg": await plainJpeg(1440, 600) }, ["blocks/d-03-hero.jpg"], null);
+  await mkdir(join(page, "versions"), { recursive: true });
+  for (const n of [1, 2]) await writeFile(join(page, `versions/d-03-0a1b2c3d-${n}.jpg`), await plainJpeg(1440, 600));
+  // As src/ab-versions.ts writes them: one per version of the block, and a picture that failed has no file.
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const version = (variationId: string, file: string | null) => ({ tool: "intelligems", experimentId: "e1", variationId, viewport: "desktop", ref: "b3", captured: false, file, width: 1440, height: 600, text: "" });
+  manifest.abVersions = [version("v1", "versions/d-03-0a1b2c3d-1.jpg"), version("v2", "versions/d-03-0a1b2c3d-2.jpg"), version("v3", null)];
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const { storage, objects } = memoryStorage();
+  const audit = emptyAudit(DEFAULT_SLICE_HEIGHT);
+  await processManifest(manifestPath, root, storage, audit);
+  assert.deepEqual(audit.failures, []);
+  assert.deepEqual(audit.images, { total: 3, ok: 3, failed: 0, sliced: 0, slices: 0 });
+  assert.ok(objects.has("shop.com/home/versions/d-03-0a1b2c3d-2.webp"));
+  assert.ok(objects.has("shop.com/home/versions/d-03-0a1b2c3d-2_thumb.webp"));
+  const local = JSON.parse(await readFile(join(page, "images.json"), "utf8")) as PageImages;
+  assert.deepEqual(Object.keys(local.images).sort(), ["blocks/d-03-hero.jpg", "versions/d-03-0a1b2c3d-1.jpg", "versions/d-03-0a1b2c3d-2.jpg"]);
+});
+
 test("read, conversion and upload failures are counted and reported, the rest still upload", async () => {
   const { root, manifestPath, page } = await captureDir({
     "blocks/d-00-ok.jpg": await plainJpeg(400, 300),

@@ -21,6 +21,8 @@ import { PLAY_THRESHOLDS, recordPlayClips } from './play-clips.js';
 import { INTERACT_THRESHOLDS, recordInteractClips } from './interact-clips.js';
 import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type MomentContext, type MomentResult } from './moments.js';
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
+import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
+import { blockTestReports } from './ab-guard.js';
 
 export type ViewportName = 'desktop' | 'mobile';
 
@@ -89,9 +91,15 @@ export type CaptureOptions = {
    * places, cut the page another way, leave out thinner strips. None, the default, changes nothing.
    */
   recipe?: CaptureRecipe;
+  /**
+   * Pictures of each version of a store's A/B test whose page holds every version (src/ab-versions.ts): after the
+   * block pictures, the test's classes are switched in our own browser and each changed block is pictured again,
+   * then the page is put back. Nothing is pressed, typed or requested, so it is on by default; --no-ab-versions.
+   */
+  abVersions?: boolean;
 };
 
-export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false };
+export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true };
 
 /** How a page was captured, as the manifest records it (contract: ManifestCapture in web/src/contracts/manifest.ts). */
 export type CaptureSettings = { crawler: string; commit: string | null; options: Record<string, string | number | boolean | string[] | null>; recipe?: CaptureRecipe };
@@ -197,7 +205,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[] }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[] }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -406,6 +414,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
   if (opts.clips) await context.addInitScript(TIME_WARP_SCRIPT);
   const page = await context.newPage();
   page.setDefaultTimeout(45_000);
+  // The testing tool's script, kept as the page loads it, for the A/B versions step below: never fetched again.
+  const testScripts = opts.abVersions ? watchTestScripts(page) : null;
   const t0 = Date.now();
   let status: number | null = null;
   try {
@@ -612,6 +622,20 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         blocks.push({ ...b, viewport: vp, file: null, error: (e as Error).message.split('\n')[0], ...styled?.blocks[b.ref] });
       }
     }
+    // A/B tests (src/ab-versions.ts): where the page holds every version of a live content test, a picture of each
+    // changed block in each version, made here by switching the test's classes, then the page as the tool left it.
+    // After the block pictures and before anything that changes the page. A failure never fails the page.
+    let abVersions: CrawlerAbVersion[] = [];
+    let abNotes: string[] = [];
+    if (testScripts && collected.blocks.length) {
+      const scripts = await testScripts().catch(() => [] as TestScript[]);
+      if (scripts.length) {
+        const pictured = blocks.filter((b) => b.file && !b.moment).map((b) => ({ ref: b.ref, index: b.index }));
+        const ab = await renderVersions(page, { vp, pageDir, quality: opts.quality, blocks: pictured, scripts });
+        abVersions = ab.versions;
+        abNotes = ab.notes;
+      }
+    }
     // Hook B: moments that change the page (open a menu, scroll to a sticky bar), now that every block is on disk.
     let moments: CrawlerMoment[] = [];
     let momentNotes: string[] = [];
@@ -689,7 +713,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -718,6 +742,8 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
       ignoreHTTPSErrors: true,
       ...(job.held ? { storageState: job.held.state } : {}),
     });
+    // No capture counts in a store's A/B test: the testing tool's reports of the visit are stopped (src/ab-guard.ts).
+    await blockTestReports(context);
     // A filled cart's page never reaches a checkout, and its "viewed cart" never reaches the store's analytics.
     if (job.held) await installGuards(context, ANALYTICS_HOSTS());
   } catch (e) {
@@ -736,7 +762,9 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
       (opts.clips && opts.play ? PLAY_THRESHOLDS.pageMs + PLAY_THRESHOLDS.candidateMs : 0) +
       (opts.clips && opts.interact ? INTERACT_THRESHOLDS.pageMs + INTERACT_THRESHOLDS.candidateMs : 0) +
       // A recipe's waits, its slow scroll and its picture waits (src/recipe.ts).
-      recipeExtraMs(opts.recipe);
+      recipeExtraMs(opts.recipe) +
+      // The A/B versions step's own budget, plus the pictures of a test that started just before it ran out.
+      (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0);
     timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);
   });
   let r: ViewportResult;
@@ -820,6 +848,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     moments?: CrawlerMoment[];
     pageStyles?: Partial<Record<ViewportName, PageStylesC>>;
     capture: CaptureSettings;
+    abVersions?: CrawlerAbVersion[];
   } = { site: { host, origin: u.origin }, page: { url, type, slug, capturedAt: new Date().toISOString() }, viewports: {}, blocks: [], capture: captureSettings(opts) };
   // Present whenever moments were asked for, even if the store did nothing; absent otherwise, as before.
   if (opts.moments.length) manifest.moments = [];
@@ -890,6 +919,9 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (result.emptyText === null && r.emptyText !== null) result.emptyText = r.emptyText;
     manifest.blocks.push(...r.blocks);
     result.blocks += okBlocks;
+    // Present only when a test's versions were pictured: a page without one has no abVersions key, as before.
+    if (r.abVersions?.length) (manifest.abVersions ||= []).push(...r.abVersions);
+    if (r.abNotes?.length) result.lines.push(`  ${vp} A/B versions: ${r.abNotes.join('; ')}`);
     if (manifest.moments) {
       manifest.moments.push(...r.moments);
       const said = r.moments.map((m) => `${m.kind} ${m.confidence === 'high' ? (m.response ?? 'ok') : m.error}`);
