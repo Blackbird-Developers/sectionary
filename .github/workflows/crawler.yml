@@ -245,13 +245,17 @@ jobs:
           start works wall-check
           printed "wall cases pass"
 
-          # These stop at the settings they lack here, with their own message. By then all they import has loaded: a file
-          # or package missing from the image would have stopped them sooner.
+          # These stop at the settings or input they lack here, with their own message. By then all they import has
+          # loaded: a file or package missing from the image would have stopped them sooner.
           start stops image-process data
           printed "No manifest.json files found under"
           start stops hello-capture
           printed "FAIL  missing settings: S3_ENDPOINT"
-          for command in import retakes recipes; do
+          start stops ab-pass
+          printed "Name the stores"
+          start stops ab-capture
+          printed "No tests pass at"
+          for command in import retakes recipes ab-library ab-import ab-report; do
             start stops "$command"
             printed "DATABASE_URL is required"
           done

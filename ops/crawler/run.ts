@@ -1,8 +1,8 @@
 // The crawler's commands in AWS (docs/CRAWLER-AWS.md): what the sectionary-crawler image (ops/crawler/Dockerfile)
 // runs. It takes a command as it goes after `npm run` on a computer, such as `crawl --report` or `import ../data`, and
-// runs it as npm would, in the folder npm would: the repository, or platform/ for the three platform commands the
-// capture lane uses (import, retakes, recipes). Commands joined by && run one after another, as in a shell, and the
-// first that fails ends the run with its exit code.
+// runs it as npm would, in the folder npm would: the repository, or platform/ for the platform commands the capture
+// lane uses (import, retakes, recipes, and the A/B tests pass's ab-library, ab-import and ab-report). Commands joined
+// by && run one after another, as in a shell, and the first that fails ends the run with its exit code.
 //
 //   node --import tsx ops/crawler/run.ts crawl --report
 //   node --import tsx ops/crawler/run.ts retakes --plan retakes.json "&&" crawl --retakes retakes.json
@@ -27,8 +27,11 @@ import { pathToFileURL } from "node:url";
 /** The repository: /app in the image. */
 export const REPO = path.resolve(import.meta.dirname, "../..");
 
-/** The capture lane's commands that live in platform/ (Lane B's package): the importer, and the two plans a crawl reads. */
-export const PLATFORM_COMMANDS: readonly string[] = ["import", "retakes", "recipes"];
+/**
+ * The capture lane's commands that live in platform/ (Lane B's package): the importer, the two plans a crawl reads, and
+ * the A/B tests pass's (README, "The A/B tests pass"): the stores it visits, and the import and report of what it saw.
+ */
+export const PLATFORM_COMMANDS: readonly string[] = ["import", "retakes", "recipes", "ab-library", "ab-import", "ab-report"];
 
 /** The repository's scripts that have no place in a task, and why. */
 export const NOT_IN_AWS: Readonly<Record<string, string>> = {

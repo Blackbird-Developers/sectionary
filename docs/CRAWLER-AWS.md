@@ -29,6 +29,8 @@ does three things:
 | The import, into the database | `import ../data` |
 | Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
+| The day's A/B tests pass, then a capture of each new test | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture` |
+| What the pass saw, into the database, and its numbers | `ab-import && ab-report` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
 
 - **Pasted commands work.** You can paste `npm run` and the `--` after the name,
@@ -37,9 +39,12 @@ does three things:
   worked. Nothing else a shell does (`;`, `|`, `>`) is accepted.
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
-  - `import`, `retakes` and `recipes` run in `platform/`.
+  - `import`, `retakes`, `recipes`, `ab-library`, `ab-import` and `ab-report`
+    run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
+  The commands `ab-capture` prints at the end for the pages it kept are typed
+  the same way, without `npm run` and `cd`.
 - **`RULE_HIDES=on` is a flag here.** That setting of the importer's
   `platform/.env` becomes `import ../data --rule-hides`.
 

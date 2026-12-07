@@ -181,7 +181,7 @@ test('a pull request that changes what goes into the image builds it as a run wo
   assert.match(workflow, /^ {4}if: github\.event_name == 'pull_request'\r?$/m);
   for (const start of [
     "start works npm run crawl -- --report '&&' crawl --stop", 'start works wall-check', 'start stops image-process data', 'start stops hello-capture',
-    'for command in import retakes recipes; do',
+    'start stops ab-pass', 'start stops ab-capture', 'for command in import retakes recipes ab-library ab-import ab-report; do',
   ]) {
     assert.ok(workflow.includes(start), `the pull request check has: ${start}`);
   }
@@ -204,7 +204,7 @@ test('run.ts reads a command as npm run does, and refuses what needs a shell', (
   assert.deepEqual(steps('import ../data --rule-hides'), [{ name: 'import', args: ['../data', '--rule-hides'], folder: 'platform' }]);
   assert.deepEqual(steps('retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data').map((s) => [s.name, s.folder]),
     [['retakes', 'platform'], ['crawl', 'root'], ['image-process', 'root'], ['import', 'platform']]);
-  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*; and in platform\/: import, retakes, recipes\./);
+  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report\./);
   assert.throws(() => steps('crawl &&'), /A command is missing next to &&/);
   assert.throws(() => steps('crawl ; rm -rf data'), /";" needs a shell/);
   assert.throws(() => steps('crawl --report > out.txt'), /">" needs a shell/);
