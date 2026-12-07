@@ -109,3 +109,44 @@ export function shortPage(host: string, url: string): string {
     return host;
   }
 }
+
+/** A site's retakes taken together, for its card in the Sites pile: how many of its pages are on their way and how long the last has left. */
+export type SiteRetakes = {
+  total: number;
+  active: number;
+  done: number;
+  failed: RetakeJob[];
+  /** Until the last page on its way should be done. */
+  secondsLeft: number;
+  /** 0 to 1, as for one page: under 0.95 until every page has ended. */
+  fraction: number;
+  line: string;
+};
+
+const siteOf = (host: string) => host.toLowerCase().replace(/^www\./, "");
+/** Whether two hosts are the same site ("www." and capitals aside). */
+export const sameSite = (a: string, b: string) => siteOf(a) === siteOf(b);
+const pagesWord = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`;
+
+/** The newest retake of each page of `host` (`jobs`: one per page, as the watcher keeps them), together. Null when the site has none lately. */
+export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeconds: number | null, now: number): SiteRetakes | null {
+  const mine = [...jobs].filter((j) => sameSite(j.host, host));
+  if (!mine.length) return null;
+  const going = mine.filter((j) => isActive(j.state));
+  const done = mine.filter((j) => j.state === "done").length;
+  const failed = mine.filter((j) => j.state === "failed");
+  const left = going.length ? Math.max(...going.map((j) => secondsLeft(j, typicalSeconds, now))) : 0;
+  const fraction = going.length ? Math.min(0.95, (done + failed.length + going.reduce((sum, j) => sum + fractionDone(j, typicalSeconds, now), 0)) / mine.length) : 1;
+  let line: string;
+  if (going.length) {
+    const ended = [done > 0 && `${done} done`, failed.length > 0 && `${failed.length} failed`].filter(Boolean);
+    line = `Retaking ${pagesWord(mine.length)}… ${[...ended, timeLeft(left)].join(" · ")}`;
+  } else if (!failed.length) {
+    line = done === 1 ? "Retake done: the new capture waits in Incoming." : `Retake done: ${done} new captures wait in Incoming.`;
+  } else if (!done) {
+    line = `Retake failed for ${failed.length === 1 ? "the page" : `all ${failed.length} pages`}.`;
+  } else {
+    line = `${done} of ${pagesWord(mine.length)} retaken, ${failed.length} failed.`;
+  }
+  return { total: mine.length, active: going.length, done, failed, secondsLeft: left, fraction, line };
+}

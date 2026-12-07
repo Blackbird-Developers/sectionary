@@ -13,6 +13,7 @@ import type { ProfilePage } from "@/lib/site-profile";
 import type { Viewport } from "@/contracts/block";
 import { BlockTiles, ChooseAll, useSiteBlocks } from "@/components/site-block-picker";
 import { StoreIcon } from "@/components/store-icon";
+import { pokeRetakes, SiteRetakeProgress } from "@/components/retake-watcher";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { PAGE_TYPE_LABEL } from "@/lib/blocks";
@@ -407,6 +408,7 @@ function SiteTile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
             )}
           </span>
         </span>
+        <SiteRetakeProgress host={s.host} compact className="px-0.5" />
       </button>
     </li>
   );
@@ -467,6 +469,7 @@ function Verdict({
           const out = await siteReviewApi.create(doing ? { host: entry.store.host, action: kind, blocks, issue, comment: note } : { host: entry.store.host, verdict: kind, issue, comment: note });
           onDecided(entryKey, { text: out.review.resolutionNote ?? "Done.", reviewId: out.review.id, to: "rejected" }, out);
         }
+        if (kind === "retake") pokeRetakes();
       } catch (e) {
         setHint((e as Error).message);
       } finally {
@@ -573,6 +576,7 @@ function Verdict({
             )}
           </p>
         )}
+        <SiteRetakeProgress host={entry.store.host} />
       </div>
 
       {entry.result ? (

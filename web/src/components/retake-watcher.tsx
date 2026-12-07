@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check, CircleAlert, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { fractionDone, isActive, pageKey, progressLine, shortPage, type RetakeJob, type RetakeStatus } from "@/lib/retake-progress";
+import { fractionDone, isActive, pageKey, progressLine, sameSite, shortPage, siteRetakes, type RetakeJob, type RetakeStatus } from "@/lib/retake-progress";
 
 /**
  * Instant retakes (migration 0035), as the review screens show them. Pressing Retake opens a retake review; the
@@ -18,6 +18,8 @@ import { fractionDone, isActive, pageKey, progressLine, shortPage, type RetakeJo
  *     this tab saw on its way is done (the new capture waits in Incoming) or failed (with Try again).
  *   - <RetakeProgress host url /> is a page's line: the step, the time left and a bar while its retake is on its
  *     way, then done or failed. Compact for a card (nothing in it can be clicked: cards are buttons).
+ *   - <SiteRetakeProgress host /> is the same for a whole site in the Sites pile: how many of its pages are on
+ *     their way, how many are done or failed, and the time the last has left.
  *   - pokeRetakes() asks at once: after a decision that may have opened a retake.
  */
 
@@ -304,6 +306,85 @@ export function RetakeProgress({ host, url, compact = false, className }: { host
           {retry.error && <p className="text-pretty text-destructive">{retry.error}</p>}
           <Button size="sm" variant="outline" className="self-start" disabled={retry.busy} onClick={() => void tryAgain()}>
             <RotateCcw /> {retry.busy ? "Starting…" : "Try again"}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A whole site's retakes in the Sites pile: how many of its pages are on their way, how many are done or failed,
+ * and the time the last has left, with a bar. Nothing when the site has no retake lately. `compact` for its card:
+ * one line, nothing to click; in full, Open Incoming once they are done, and the pages that failed with Try again.
+ */
+export function SiteRetakeProgress({ host, compact = false, className }: { host: string; compact?: boolean; className?: string }) {
+  const { byPage, status, skew } = useRetakes();
+  const jobs = [...byPage.values()];
+  const going = jobs.some((j) => isActive(j.state) && sameSite(j.host, host));
+  const now = useNow(going, skew);
+  const [retry, setRetry] = useState<{ busy: boolean; error?: string }>({ busy: false });
+  const site = siteRetakes(jobs, host, status?.typicalSeconds ?? null, now);
+  if (!site) return null;
+  const allFailed = !site.active && site.failed.length === site.total;
+  const icon = site.active ? (
+    <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden />
+  ) : site.failed.length ? (
+    <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden />
+  ) : (
+    <Check className="size-3.5 shrink-0 text-primary" strokeWidth={3} aria-hidden />
+  );
+  const bar = site.active > 0 && (
+    <span className="block h-1 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
+      <span className="block h-full rounded-full bg-primary transition-[width] duration-1000 ease-linear motion-reduce:transition-none" style={{ width: `${Math.round(site.fraction * 100)}%` }} />
+    </span>
+  );
+
+  if (compact) {
+    return (
+      <span className={cn("flex min-w-0 flex-col gap-1", className)}>
+        <span className={cn("flex min-w-0 items-center gap-1 text-[12px]", allFailed ? "text-destructive" : "text-foreground")}>
+          {icon}
+          <span className="truncate">{site.line}</span>
+        </span>
+        {bar}
+      </span>
+    );
+  }
+
+  const tryAgain = async () => {
+    setRetry({ busy: true });
+    const errors = (await Promise.all(site.failed.map((job) => retryRetake(job).catch((e: Error) => e.message)))).filter(Boolean);
+    setRetry({ busy: false, error: errors[0] ?? undefined });
+  };
+  return (
+    <div role="status" className={cn("flex flex-col gap-1.5 rounded-lg px-2.5 py-2 text-[12px]", allFailed ? "bg-destructive/10" : "bg-muted", className)}>
+      <p className="flex items-start gap-1.5">
+        <span className="mt-px">{icon}</span>
+        <span className="min-w-0 flex-1 text-pretty">{site.line}</span>
+      </p>
+      {bar}
+      {site.failed.length > 0 && (
+        <ul className="flex flex-col gap-0.5 text-muted-foreground">
+          {site.failed.slice(0, 3).map((job) => (
+            <li key={job.id} className="text-pretty">
+              <span className="font-mono text-[11px] text-foreground">{shortPage(job.host, job.url)}</span>
+              {job.note ? `: ${job.note}` : ""}
+            </li>
+          ))}
+          {site.failed.length > 3 && <li>and {site.failed.length - 3} more</li>}
+        </ul>
+      )}
+      {!site.active && site.done > 0 && (
+        <Link href="/review/incoming" className="self-start rounded-sm font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          Open Incoming
+        </Link>
+      )}
+      {site.failed.length > 0 && (
+        <>
+          {retry.error && <p className="text-pretty text-destructive">{retry.error}</p>}
+          <Button size="sm" variant="outline" className="self-start" disabled={retry.busy} onClick={() => void tryAgain()}>
+            <RotateCcw /> {retry.busy ? "Starting…" : site.failed.length === 1 ? "Try again" : `Try the ${site.failed.length} again`}
           </Button>
         </>
       )}
