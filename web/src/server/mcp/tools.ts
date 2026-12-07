@@ -150,10 +150,13 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
         " When asked for examples to follow (benchmark, similar, inspiration), prefer tier 4 and 3 stores and staff picks." +
         (free ? ` This account is on the Free plan: only blimp_list_taxonomy answers; the other tools need Pro (${origin}/account).` : "") +
         (access.staff
-          ? " This key belongs to Blimp staff, so the review tools are on: blimp_list_reviews for what is waiting, blimp_get_review before deciding one, " +
-            "blimp_resolve_review to decide it and say what you did, blimp_review_summary to find faults that repeat, blimp_review_examples for how people decided before " +
-            "(read some first: they show what the team hides and keeps, and the parts of a block a person marked). When unsure, resolve as needs_person; never guess a hide. " +
-            "blimp_suggest_design_tier proposes a store's design tier for a person to confirm: a suggestion is never a rating and changes no order."
+          ? " This key belongs to Blimp staff, so the review tools are on. Before judging anything, learn how the team judges: blimp_review_lessons for the rules the " +
+            "team's own reviews add up to, blimp_review_examples for blocks people decided (what the team hides and keeps, and the parts of a block a person marked), " +
+            "blimp_decision_examples for pages people approved or rejected in Incoming and stores they judged in the Sites tab. Decide new blocks and captures the way those were " +
+            "decided. Then: blimp_list_reviews for what is waiting, blimp_get_review before deciding one, blimp_resolve_review to decide it and say what you did, " +
+            "blimp_review_summary to find faults that repeat. When unsure, resolve as needs_person; never guess a hide. " +
+            "blimp_suggest_design_tier proposes a store's design tier for a person to confirm (read blimp_design_examples first, for how the team rates): " +
+            "a suggestion is never a rating and changes no order."
           : ""),
     },
   );

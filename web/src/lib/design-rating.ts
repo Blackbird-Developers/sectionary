@@ -80,19 +80,31 @@ export const STRENGTH_VALUES: readonly string[] = DESIGN_STRENGTHS.map((s) => s.
 export const isStrength = (value: unknown): value is DesignStrength => typeof value === "string" && STRENGTH_VALUES.includes(value);
 export const strengthLabel = (value: string) => DESIGN_STRENGTHS.find((s) => s.value === value)?.label ?? value;
 
+/**
+ * What a store does badly: the same areas as the strengths (weak on mobile, a weak cart). Shift and an
+ * area's letter ticks it in the pile. Staff only, like tiers 1 and 2: never shown publicly, and it
+ * changes no order. An area is a strength or a weak point in one rating, never both.
+ */
+export const weaknessLabel = (value: string) => `Weak ${strengthLabel(value).toLowerCase()}`;
+
 /** How long a rating's note may be. */
 export const MAX_NOTE = 500;
 
-/** A rating as sent, checked: the tier, known strengths only (each once, in list order), and the note. */
-export function cleanRating(input: Record<string, unknown>): { tier: DesignTier; strengths: DesignStrength[]; note: string | null } | { error: string } {
+/** A rating as sent, checked: the tier, known strengths and weak points only (each once, in list order), and the note. */
+export function cleanRating(input: Record<string, unknown>): { tier: DesignTier; strengths: DesignStrength[]; weaknesses: DesignStrength[]; note: string | null } | { error: string } {
   const tier = typeof input.tier === "string" ? Number(input.tier) : input.tier;
   if (!isDesignTier(tier)) return { error: "tier must be 1, 2, 3 or 4." };
   const given = input.strengths ?? [];
   if (!Array.isArray(given) || given.some((s) => !isStrength(s))) return { error: `strengths must come from: ${STRENGTH_VALUES.join(", ")}.` };
   const strengths = DESIGN_STRENGTHS.map((s) => s.value).filter((v) => given.includes(v));
+  const weak = input.weaknesses ?? [];
+  if (!Array.isArray(weak) || weak.some((s) => !isStrength(s))) return { error: `weaknesses must come from: ${STRENGTH_VALUES.join(", ")}.` };
+  const weaknesses = DESIGN_STRENGTHS.map((s) => s.value).filter((v) => weak.includes(v));
+  const both = weaknesses.filter((v) => strengths.includes(v));
+  if (both.length) return { error: `${strengthLabel(both[0])} cannot be both a strength and a weak point.` };
   const note = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, MAX_NOTE) || null : null;
   if (needsWhy(tier) && !note) return { error: `A ${tierLabel(tier).toLowerCase()} rating needs a line saying why.` };
-  return { tier, strengths, note };
+  return { tier, strengths, weaknesses, note };
 }
 
 /** One person's rating of a store, as the tier is worked out from it. */
@@ -248,6 +260,8 @@ export type DesignRatingRecord = {
   /** Null for a pick, and for another person's rating while it is kept apart (see DesignQueueItem.othersHidden). */
   tier: DesignTier | null;
   strengths: string[];
+  /** What the rater found weak (staff only). */
+  weaknesses: string[];
   note: string | null;
   settles: boolean;
   status: "active" | "undone" | "confirmed" | "dismissed";

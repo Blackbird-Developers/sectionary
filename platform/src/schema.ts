@@ -209,7 +209,7 @@ export const designRatings = pgTable("design_ratings", {
   siteId: uuid("site_id").references(() => sites.id, { onDelete: "set null" }), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
   host: text("host").notNull(), kind: text("kind").notNull().default("rating"),
   reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
-  tier: integer("tier"), strengths: text("strengths").array().notNull().default([]), note: text("note"),
+  tier: integer("tier"), strengths: text("strengths").array().notNull().default([]), weaknesses: text("weaknesses").array().notNull().default([]), note: text("note"),
   captureIds: uuid("capture_ids").array().notNull().default([]), settles: boolean("settles").notNull().default(false),
   status: text("status").notNull().default("active"), ...timestamps,
 }, (t) => [index("design_ratings_site_idx").on(t.siteId, t.createdAt), index("design_ratings_reviewer_idx").on(t.reviewerId, t.createdAt)]);

@@ -69,7 +69,7 @@ configuration never reach the tool.
 
 ## Review tools (staff keys only)
 
-A key whose owner has `users.is_staff` also gets five review tools
+A key whose owner has `users.is_staff` also gets the review tools
 (`web/src/server/mcp/review-tools.ts`, block-review brief section 5). They are
 registered for that key and for no other: a customer's key does not list them
 and cannot call them. Staff is read from the database on every request, so
@@ -82,6 +82,14 @@ taking it away takes the tools away at once.
 | `blimp_resolve_review` | **Writes.** Decides a waiting review (`hide`, `keep`, `retake`, `retag`, `needs_person`) and records what was done in `note`, which the reviewer reads under My reviews |
 | `blimp_review_summary` | Counts by issue, store, platform and theme, and the largest groups of one issue on one theme: one crawler fault, not that many block fixes |
 | `blimp_review_examples` | Reviews a person decided, newest first, each with its block and the parts of the block the person marked. Worked examples to judge new blocks by; filter by action, issue, block type, or the kind of part marked |
+| `blimp_review_lessons` | What the team's reviews taught: the review learner's current lessons (team rules, causes of bad blocks, tagger fixes, store notes, open questions), written daily from block reviews, Incoming decisions and site verdicts. `host` narrows the causes and notes to one store. An agent reads this before judging anything |
+| `blimp_decision_examples` | Pages people approved or rejected in Incoming (with their screenshots as decided) and verdicts on stores from the Sites tab, newest first, each labelled fine or problem with the person's reason. Filter by source, label, store |
+| `blimp_design_examples` | Each person's latest design rating of each store: tier, strengths, weak points and why, or the anchors of each tier. Filter by tier, strength, weak point, store. Staff only, tiers 1–2 and weak points included: never repeated publicly |
+| `blimp_suggest_design_tier` | **Writes.** Suggests a store's design tier, strengths and weak points for a person to confirm in the Rate design pile; never a rating |
+
+All of these learn from people's decisions only: an agent's own reviews and suggestions are never served as examples
+(`web/src/server/mcp/learning.ts`, tested in `platform/src/mcp-learning.test.ts`). The server's instructions to a staff key
+tell the agent to read the lessons and examples before deciding.
 
 What an agent may and may not do (owner question 3, agreed 1 Dec 2026):
 

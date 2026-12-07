@@ -5,28 +5,32 @@ import Link from "next/link";
 import { Anchor, ArrowLeft, ArrowRight, Check, ExternalLink, Star, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { PageImage, BlockImage } from "@/components/sharp-image";
+import { PageImage, BlockImage, FullPageImage } from "@/components/sharp-image";
 import { StoreIcon } from "@/components/store-icon";
 import { useSiteBlocks } from "@/components/site-block-picker";
+import { ViewportSwitch } from "@/components/viewport-switch";
+import type { Viewport } from "@/contracts/block";
 import { cn } from "@/lib/utils";
 import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { siteVerdictLabel } from "@/lib/review-rules";
 import type { SiteBlock } from "@/lib/reviews";
-import { DESIGN_STRENGTHS, DESIGN_TIERS, FEW_COMPARISONS, needsWhy, strengthLabel, tierLabel, type DesignTier } from "@/lib/design-rating";
+import { DESIGN_STRENGTHS, DESIGN_TIERS, FEW_COMPARISONS, needsWhy, strengthLabel, tierLabel, weaknessLabel, type DesignTier } from "@/lib/design-rating";
 import {
   designReviewApi, type AnchorStore, type DesignQueueCounts, type DesignQueueItem, type DesignQueueSource, type DesignReport,
 } from "@/lib/design-review";
 
 /**
  * /review, Rate design tab · how good each store's design is, in the team's judgement (design quality
- * ranking brief). One store at a time: its home, collection, product and cart pages, desktop and
- * phone side by side, its design profile beside them, and its blocks to mark staff picks. On the
- * keyboard:
+ * ranking brief). One store at a time: its home, collection, product and cart pages one at a time,
+ * desktop and phone side by side as full-resolution captures of the whole page, and its design
+ * profile beside them. Sites only for now: blocks are rated in the Blocks tab (RATE_BLOCKS_HERE).
+ * On the keyboard:
  *
  *   1 to 4 the tier (4 and 1 ask for a line saying why: type it, Enter saves)
- *   letters tick strengths (shown on each chip) · E the note
- *   P marks the block under the pointer a staff pick (or press its star)
+ *   letters tick strengths (shown on each chip) · Shift and the same letter ticks it a weak point
+ *   E the note
+ *   [ and ] the previous and next page of the store · V switches Web and Mobile
  *   A shows a rated store as an anchor of its tier · X dismisses an agent's suggestion
  *   arrows move · Z undoes the last rating or pick
  *
@@ -68,6 +72,11 @@ const PILES: { key: DesignQueueSource; label: string; about: string; empty: stri
   },
 ];
 const BATCH = 12;
+/**
+ * Whether an open store also lists its blocks to mark staff picks (P, or a block's star). Off for now:
+ * this tab rates sites, and blocks are rated in the Blocks tab. The code stays for turning it back on.
+ */
+const RATE_BLOCKS_HERE = false;
 const PAGE_ORDER = ["home", "collection", "product", "cart"];
 
 type Result = { text: string; ratingId: string; seconds: number };
@@ -95,6 +104,8 @@ export function DesignRateQueue() {
   const [undo, setUndo] = useState<Undo[]>([]);
   // How long each store took, this session: the aim is under a minute.
   const [times, setTimes] = useState<number[]>([]);
+  // Web or Mobile in the open store: kept from one store to the next.
+  const [viewport, setViewport] = useState<Viewport>("desktop");
 
   const queryKey = `${source}|${host}|${attempt}`;
   const refresh = useCallback(() => {
@@ -277,6 +288,8 @@ export function DesignRateQueue() {
                     entry={entry}
                     source={source}
                     anchors={anchors}
+                    viewport={viewport}
+                    onViewport={setViewport}
                     position={`${at + 1} / ${Math.max(total, entries.length).toLocaleString("en-GB")}`}
                     ends={{ first: at === 0, last: at >= entries.length - 1 }}
                     busy={busy}
@@ -375,11 +388,13 @@ function StoreTile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
 
 /** One store open: its pages and blocks on the left, the rating on the right, and the keyboard for all of it. */
 function Rater({
-  entry, source, anchors, position, ends, busy, setBusy, notice, canUndo, onMove, onUndo, onRated, onPicked, onChanged,
+  entry, source, anchors, viewport, onViewport, position, ends, busy, setBusy, notice, canUndo, onMove, onUndo, onRated, onPicked, onChanged,
 }: {
   entry: Entry;
   source: DesignQueueSource;
   anchors: AnchorStore[];
+  viewport: Viewport;
+  onViewport: (viewport: Viewport) => void;
   position: string;
   ends: { first: boolean; last: boolean };
   busy: boolean;
@@ -395,6 +410,7 @@ function Rater({
   const s = entry.store;
   // Starts from the reviewer's own last rating, so rating again only changes what changed.
   const [strengths, setStrengths] = useState<string[]>(entry.mine?.strengths ?? []);
+  const [weaknesses, setWeaknesses] = useState<string[]>(entry.mine?.weaknesses ?? []);
   const [note, setNote] = useState(entry.mine?.note ?? "");
   const [pending, setPending] = useState<DesignTier | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -405,7 +421,9 @@ function Rater({
   useEffect(() => {
     opened.current = Date.now();
   }, []);
-  const { blocks, error: blockError } = useSiteBlocks(s.host);
+  // The page shown, of the store's pages in the order a shopper meets them ([ and ] move).
+  const pages = useMemo(() => inOrder(entry.pages), [entry.pages]);
+  const [pageAt, setPageAt] = useState(0);
   const settling = source === "settle" && entry.state.settle;
 
   const rate = useCallback(async (tier: DesignTier) => {
@@ -421,7 +439,7 @@ function Rater({
     setBusy(true);
     setHint(null);
     try {
-      const out = await designReviewApi.rate({ host: s.host, tier, strengths, note: why || undefined, settle: settling || undefined });
+      const out = await designReviewApi.rate({ host: s.host, tier, strengths, weaknesses, note: why || undefined, settle: settling || undefined });
       setPending(null);
       onRated(out, Math.round((Date.now() - opened.current) / 1000));
     } catch (e) {
@@ -429,7 +447,7 @@ function Rater({
     } finally {
       setBusy(false);
     }
-  }, [busy, entry.result, note, strengths, s.host, settling, setBusy, onRated]);
+  }, [busy, entry.result, note, strengths, weaknesses, s.host, settling, setBusy, onRated]);
 
   const pick = useCallback(async (blockId: string) => {
     if (busy) return;
@@ -475,7 +493,15 @@ function Rater({
     }
   }, [entry.suggestions, busy, onChanged, setBusy]);
 
-  const toggle = (value: string) => setStrengths((all) => (all.includes(value) ? all.filter((v) => v !== value) : [...all, value]));
+  // An area is a strength or a weak point, never both: ticking one takes the other off.
+  const toggle = (value: string) => {
+    setStrengths((all) => (all.includes(value) ? all.filter((v) => v !== value) : [...all, value]));
+    setWeaknesses((all) => all.filter((v) => v !== value));
+  };
+  const toggleWeak = (value: string) => {
+    setWeaknesses((all) => (all.includes(value) ? all.filter((v) => v !== value) : [...all, value]));
+    setStrengths((all) => all.filter((v) => v !== value));
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -499,38 +525,27 @@ function Rater({
       if (/^[1-4]$/.test(key)) return run(() => void rate(Number(key) as DesignTier));
       if (key === "z") return run(onUndo);
       if (key === "e") return run(() => noteRef.current?.focus());
-      if (key === "p") return run(() => (hovered ? void pick(hovered) : setHint("Rest the pointer on a block first, then P.")));
+      if (key === "[" || key === "]") return run(() => setPageAt((i) => (pages.length ? (i + (key === "]" ? 1 : -1) + pages.length) % pages.length : 0)));
+      if (key === "v") return run(() => onViewport(viewport === "desktop" ? "mobile" : "desktop"));
+      if (RATE_BLOCKS_HERE && key === "p") return run(() => (hovered ? void pick(hovered) : setHint("Rest the pointer on a block first, then P.")));
       if (key === "a") return run(() => void anchor());
       if (key === "x") return run(() => void dismiss());
       if (key === "arrowright" || key === "arrowdown") return run(() => onMove(1));
       if (key === "arrowleft" || key === "arrowup") return run(() => onMove(-1));
       const strength = DESIGN_STRENGTHS.find((st) => st.key === key);
-      if (strength && !entry.result) run(() => toggle(strength.value));
+      if (strength && !entry.result) run(() => (event.shiftKey ? toggleWeak(strength.value) : toggle(strength.value)));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rate, pick, anchor, dismiss, onUndo, onMove, hovered, pending, entry.result]);
+  }, [rate, pick, anchor, dismiss, onUndo, onMove, hovered, pending, entry.result, pages.length, viewport, onViewport]);
 
   const facts = [platformLabel(s.platform), s.theme, industryLabel(s.industry), s.rank != null ? `rank ${rankLabel(s.rank)}` : null].filter(Boolean).join(" · ");
   const guideTier = shownTier ?? pending;
   return (
     <div className="grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_400px]">
-      <div className="max-h-[55dvh] overflow-auto bg-muted/40 [scrollbar-width:thin] lg:h-full lg:max-h-none lg:min-h-0">
-        <Pages pages={entry.pages} />
-        <section className="flex flex-col gap-2 border-t p-4">
-          <h3 className="text-[13px] font-medium">
-            Blocks <span className="font-normal text-muted-foreground">· a standout block, whatever the store&rsquo;s tier: rest on it and press P, or press its star</span>
-          </h3>
-          {blockError ? (
-            <p className="text-[12px] text-destructive">Its blocks could not be loaded: {blockError}</p>
-          ) : !blocks ? (
-            <div className="shimmer h-20 rounded-lg bg-muted" aria-busy />
-          ) : blocks.length === 0 ? (
-            <p className="text-[12px] text-muted-foreground">None of its blocks are on the wall.</p>
-          ) : (
-            <PickTiles blocks={blocks} picks={entry.picks} onPick={pick} onHover={setHovered} />
-          )}
-        </section>
+      <div className={cn("max-h-[55dvh] overflow-auto bg-muted/40 [scrollbar-width:thin] lg:h-full lg:max-h-none lg:min-h-0", !RATE_BLOCKS_HERE && "flex flex-col lg:overflow-hidden")}>
+        <Pages pages={pages} at={pageAt} onPage={setPageAt} viewport={viewport} onViewport={onViewport} />
+        {RATE_BLOCKS_HERE && <BlockPicks host={s.host} picks={entry.picks} onPick={pick} onHover={setHovered} />}
       </div>
 
       <aside aria-label="Rating" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
@@ -596,6 +611,29 @@ function Rater({
                         )}
                       >
                         <Kbd on={on}>{st.key.toUpperCase()}</Kbd> {st.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Weak points, if any · Shift and the letter</legend>
+                <div className="flex flex-wrap gap-1">
+                  {DESIGN_STRENGTHS.map((st) => {
+                    const on = weaknesses.includes(st.value);
+                    return (
+                      <button
+                        key={st.value}
+                        type="button"
+                        aria-pressed={on}
+                        aria-label={weaknessLabel(st.value)}
+                        onClick={() => toggleWeak(st.value)}
+                        className={cn(
+                          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                          on ? "border-destructive bg-destructive text-white" : "bg-background hover:bg-muted",
+                        )}
+                      >
+                        <Kbd on={on}>⇧{st.key.toUpperCase()}</Kbd> {st.label}
                       </button>
                     );
                   })}
@@ -704,6 +742,7 @@ function Standing({ entry, settling }: { entry: Entry; settling: boolean }) {
               <span className="font-medium">{r === entry.mine ? "You" : r.reviewer.label}</span>: {r.tier ? tierChip(r.tier) : "?"}
               {r.settles && " (settled)"}
               {r.strengths.length > 0 && <span className="text-muted-foreground"> · {r.strengths.map(strengthLabel).join(", ")}</span>}
+              {r.weaknesses?.length > 0 && <span className="text-destructive"> · {r.weaknesses.map(weaknessLabel).join(", ")}</span>}
               {r.note && <span className="text-muted-foreground"> · &ldquo;{r.note}&rdquo;</span>}
             </li>
           ))}
@@ -777,36 +816,109 @@ function Guide({ tier, anchors, host }: { tier: DesignTier | null; anchors: Anch
   );
 }
 
-/** Every page it was captured on, desktop and phone side by side, in the order a shopper meets them. */
-function Pages({ pages }: { pages: DesignQueueItem["pages"] }) {
-  const ordered = useMemo(() => inOrder(pages), [pages]);
-  if (!ordered.length) return <p className="p-10 text-center text-[13px] text-muted-foreground">No page of this store is live.</p>;
+/**
+ * One page of the store at a time, picked from tabs (or [ and ]), at one viewport, picked from the Web /
+ * Mobile pill (or V): the desktop capture across the whole panel, the phone one at a phone's width. Each
+ * is the full-resolution capture of the entire page, never the small thumbnail, and scrolls: a reviewer
+ * sees every page sharp, top to bottom, before rating it.
+ */
+function Pages({
+  pages, at, onPage, viewport, onViewport,
+}: {
+  pages: DesignQueueItem["pages"];
+  at: number;
+  onPage: (at: number) => void;
+  viewport: Viewport;
+  onViewport: (viewport: Viewport) => void;
+}) {
+  if (!pages.length) return <p className="p-10 text-center text-[13px] text-muted-foreground">No page of this store is live.</p>;
+  const page = pages[Math.min(at, pages.length - 1)];
+  // Two pages of a kind (two collections) are numbered, so the tabs can be told apart.
+  const seen = new Map<string, number>();
+  const labels = pages.map((p) => {
+    const n = (seen.get(p.type) ?? 0) + 1;
+    seen.set(p.type, n);
+    const base = PAGE_TYPE_LABEL[p.type] ?? p.type;
+    return pages.filter((q) => q.type === p.type).length > 1 ? `${base} ${n}` : base;
+  });
   return (
-    <ul className="grid gap-4 p-4 xl:grid-cols-2">
-      {ordered.map((p) => (
-        <li key={p.url} className="flex flex-col gap-1.5">
-          <p className="flex items-baseline justify-between gap-2 px-0.5 text-[12px]">
-            <span className="font-medium">{PAGE_TYPE_LABEL[p.type] ?? p.type}</span>
-            <a href={p.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-              <span className="truncate">Source page</span> <ExternalLink className="size-3 shrink-0" aria-hidden />
-            </a>
-          </p>
-          <div className="grid grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-2">
-            <Shot thumb={p.desktop} label="Desktop" ratio="4 / 5" />
-            <Shot thumb={p.mobile} label="Phone" ratio="9 / 19.5" mobile />
-          </div>
-        </li>
-      ))}
-    </ul>
+    <div className="flex flex-col lg:min-h-0 lg:flex-1">
+      <div className="sticky top-0 z-10 flex shrink-0 flex-wrap items-center gap-1.5 border-b bg-card px-3 py-2">
+        {pages.map((p, i) => (
+          <button
+            key={p.url}
+            type="button"
+            aria-pressed={p === page}
+            title={p.url}
+            onClick={() => onPage(i)}
+            className={cn(
+              "inline-flex h-7 items-center rounded-full border px-2.5 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+              p === page ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {labels[i]}
+          </button>
+        ))}
+        {pages.length > 1 && (
+          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+            <Kbd>[</Kbd>
+            <Kbd>]</Kbd>
+          </span>
+        )}
+        <span className="ml-auto inline-flex items-center gap-1.5">
+          <ViewportSwitch
+            value={viewport}
+            onChange={onViewport}
+            size="sm"
+            // A viewport this page was not captured at is shown, but cannot be picked (unless it is the one on).
+            disabled={(["desktop", "mobile"] as const).filter((v) => v !== viewport && !page[v])}
+          />
+          <Kbd>V</Kbd>
+        </span>
+        <a href={page.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1 rounded-sm text-[12px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          <span className="truncate">Source page</span> <ExternalLink className="size-3 shrink-0" aria-hidden />
+        </a>
+      </div>
+      <div key={`${page.url}|${viewport}`} className="flex justify-center p-3 lg:min-h-0 lg:flex-1">
+        {viewport === "desktop" ? (
+          <Shot thumb={page.desktop} label="Web" className="w-full" />
+        ) : (
+          <Shot thumb={page.mobile} label="Mobile" mobile className="w-full max-w-[430px]" />
+        )}
+      </div>
+    </div>
   );
 }
 
-function Shot({ thumb, label, ratio, mobile = false }: { thumb: string | null; label: string; ratio: string; mobile?: boolean }) {
+function Shot({ thumb, label, mobile = false, className }: { thumb: string | null; label: string; mobile?: boolean; className?: string }) {
   return (
-    <figure className="relative overflow-hidden rounded-lg border bg-card" style={{ aspectRatio: ratio }}>
-      {thumb ? <PageImage thumb={thumb} mobile={mobile} alt={label} /> : <span className="grid h-full place-items-center p-2 text-center text-[11px] text-muted-foreground">No {label.toLowerCase()} shot</span>}
-      <figcaption className="absolute top-1.5 left-1.5 rounded bg-background/85 px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm">{label}</figcaption>
+    <figure className={cn("flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card", className)}>
+      <figcaption className="shrink-0 border-b px-2 py-1 text-[11px] font-medium text-muted-foreground">{label}</figcaption>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">
+        {thumb ? <FullPageImage thumb={thumb} mobile={mobile} alt={label} /> : <span className="grid h-full min-h-40 place-items-center p-2 text-center text-[11px] text-muted-foreground">No {label.toLowerCase()} shot</span>}
+      </div>
     </figure>
+  );
+}
+
+/** The store's blocks for marking staff picks: off in this tab for now (RATE_BLOCKS_HERE), blocks are rated in the Blocks tab. */
+function BlockPicks({ host, picks, onPick, onHover }: { host: string; picks: string[]; onPick: (id: string) => void; onHover: (id: string | null) => void }) {
+  const { blocks, error } = useSiteBlocks(host);
+  return (
+    <section className="flex flex-col gap-2 border-t p-4">
+      <h3 className="text-[13px] font-medium">
+        Blocks <span className="font-normal text-muted-foreground">· a standout block, whatever the store&rsquo;s tier: rest on it and press P, or press its star</span>
+      </h3>
+      {error ? (
+        <p className="text-[12px] text-destructive">Its blocks could not be loaded: {error}</p>
+      ) : !blocks ? (
+        <div className="shimmer h-20 rounded-lg bg-muted" aria-busy />
+      ) : blocks.length === 0 ? (
+        <p className="text-[12px] text-muted-foreground">None of its blocks are on the wall.</p>
+      ) : (
+        <PickTiles blocks={blocks} picks={picks} onPick={onPick} onHover={onHover} />
+      )}
+    </section>
   );
 }
 

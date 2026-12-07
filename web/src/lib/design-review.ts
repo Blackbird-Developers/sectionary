@@ -75,7 +75,7 @@ export const designReviewApi = {
   counts: () => call<{ counts: DesignQueueCounts }>("/api/reviews/design/queue?counts=1").then((r) => r.counts),
   anchors: () => call<{ anchors: AnchorStore[] }>("/api/reviews/design?anchors=1").then((r) => r.anchors),
   report: () => call<DesignReport>("/api/reviews/design/report"),
-  rate: (body: { host: string; tier: DesignTier; strengths: string[]; note?: string; settle?: boolean }) => post<RateOutcome>({ action: "rate", ...body }),
+  rate: (body: { host: string; tier: DesignTier; strengths: string[]; weaknesses: string[]; note?: string; settle?: boolean }) => post<RateOutcome>({ action: "rate", ...body }),
   undo: (id: string) => post<{ state: DesignState | null; pick?: PickOutcome }>({ action: "undo", id }),
   pick: (blockId: string, pick: boolean) => post<PickOutcome>({ action: "pick", blockId, pick }),
   anchor: (host: string, anchor: boolean) => post<{ state: DesignState }>({ action: "anchor", host, anchor }),
