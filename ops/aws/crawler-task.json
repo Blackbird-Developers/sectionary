@@ -1,0 +1,49 @@
+{
+  "family": "sectionary-crawler",
+  "taskRoleArn": "arn:aws:iam::944851228389:role/sectionary-crawler-task",
+  "executionRoleArn": "arn:aws:iam::944851228389:role/sectionary-crawler-execution",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "cpu": "2048",
+  "memory": "8192",
+  "volumes": [
+    {
+      "name": "crawler-state",
+      "efsVolumeConfiguration": {
+        "fileSystemId": "set by .github/workflows/crawler.yml: the repository variable CRAWLER_EFS",
+        "transitEncryption": "ENABLED",
+        "authorizationConfig": {
+          "accessPointId": "set by .github/workflows/crawler.yml: the repository variable CRAWLER_EFS_ACCESS_POINT",
+          "iam": "DISABLED"
+        }
+      }
+    }
+  ],
+  "containerDefinitions": [
+    {
+      "name": "crawler",
+      "image": "set by .github/workflows/crawler.yml: the sectionary-crawler image of the commit it runs",
+      "essential": true,
+      "stopTimeout": 120,
+      "linuxParameters": { "initProcessEnabled": true },
+      "mountPoints": [{ "sourceVolume": "crawler-state", "containerPath": "/mnt/crawler", "readOnly": false }],
+      "environment": [
+        { "name": "AWS_REGION", "value": "eu-west-1" },
+        { "name": "S3_ENDPOINT", "value": "https://s3.eu-west-1.amazonaws.com" },
+        { "name": "S3_REGION", "value": "eu-west-1" },
+        { "name": "S3_BUCKET", "value": "sectionary-blocks-eu" },
+        { "name": "S3_PUBLIC_BASE_URL", "value": "https://d1jstas0718wp8.cloudfront.net" },
+        { "name": "SECTIONARY_BOT_URL", "value": "https://www.getblimp.ai/bot" }
+      ],
+      "secrets": [
+        { "name": "DATABASE_URL", "valueFrom": "set by .github/workflows/crawler.yml: sectionary/crawler's full ARN, then :DATABASE_URL::" },
+        { "name": "FIRECRAWL_API_KEY", "valueFrom": "set by .github/workflows/crawler.yml: sectionary/crawler's full ARN, then :FIRECRAWL_API_KEY::" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": { "awslogs-group": "/ecs/sectionary-crawler", "awslogs-region": "eu-west-1", "awslogs-stream-prefix": "crawler" }
+      }
+    }
+  ]
+}

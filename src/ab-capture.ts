@@ -31,13 +31,14 @@
 // above press, and no visit for a test once its versions are pictured.
 import { chromium, type Browser } from 'playwright';
 import { appendFile, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, plainHost, planCaptures, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
 import { buildIndex } from './build-index.js';
+import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
 
@@ -188,42 +189,6 @@ export async function settleCapture(input: { out: string; staging: string; day: 
   return { lines, kept, dir: kept ? dest : null };
 }
 
-// ---- One crawler at a time -----------------------------------------------------
-
-/** The crawl's own lock (src/crawl.ts takeLock): one crawler at a time on this machine, whichever it is. */
-function takeLock(file: string, force: boolean): void {
-  if (existsSync(file)) {
-    let held: { pid: number; startedAt: string } | null = null;
-    try {
-      held = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; startedAt: string };
-    } catch {
-      /* unreadable lock: take over */
-    }
-    if (held) {
-      let alive = true;
-      try {
-        process.kill(held.pid, 0); // signal 0 only asks "does this process exist?"
-      } catch {
-        alive = false;
-      }
-      if (alive && !force) {
-        console.error(`A crawl is running (pid ${held.pid}, started ${held.startedAt}). Two crawlers from one IP get both throttled.\nIf that process is really gone, run again with --force.`);
-        process.exit(1);
-      }
-      console.log(alive ? `--force: ignoring the lock held by pid ${held.pid}.` : `The last run (pid ${held.pid}) ended without cleaning up. Taking over.`);
-    }
-  }
-  writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
-}
-
-function dropLock(file: string): void {
-  try {
-    unlinkSync(file);
-  } catch {
-    /* already gone */
-  }
-}
-
 // ---- The run ---------------------------------------------------------------------
 
 const BROWSER_GONE = /browser:|has been closed|Target closed|Browser closed|disconnected|crashed/i;
@@ -267,14 +232,18 @@ async function main(): Promise<void> {
   await mkdir(o.out, { recursive: true });
   const lock = path.join(o.out, 'crawl.lock');
   const stopFile = path.join(o.out, 'crawl.stop');
+  // The crawl's own lock (src/crawl-lock.ts): one crawler at a time, whichever it is, on this machine or on machines
+  // that share this folder, which see by its touches that this one runs.
   takeLock(lock, o.force);
+  const touching = setInterval(() => touchLock(lock), LOCK_TOUCH_MS);
+  touching.unref();
   dropLock(stopFile); // a stop request left over from an earlier run
   // New captures wait beside the captures folder until they are judged, never inside it: an import running
   // meanwhile would take them. A run that was killed leaves its folder behind, cleared here.
   const staging = path.join(archiveRoot(o.out), '.staging');
   await rm(staging, { recursive: true, force: true });
-  // Chromium's scratch profile goes next to the captures, as the crawl's does.
-  const tmp = path.resolve(o.out, '.tmp');
+  // Chromium's scratch profile goes where the crawl's does: next to the captures, or where CRAWL_TMP says.
+  const tmp = path.resolve(process.env.CRAWL_TMP || path.join(o.out, '.tmp'));
   await mkdir(tmp, { recursive: true });
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = tmp;
 
@@ -364,6 +333,7 @@ async function main(): Promise<void> {
   } finally {
     await (browser as Browser | null)?.close().catch(() => {});
     await rm(staging, { recursive: true, force: true }).catch(() => {});
+    clearInterval(touching);
     dropLock(lock);
     dropLock(stopFile);
   }

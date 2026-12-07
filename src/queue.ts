@@ -1,6 +1,7 @@
 // The crawl queue (SEC-7): one SQLite file, data/queue.sqlite, using the
 // SQLite that ships inside Node. No server, no install, survives a crash, and
-// can be read by `--report` while a run is going (WAL mode).
+// can be read by `--report` while a run is going (WAL mode; on a network file
+// system, such as the crawler's in AWS, the older journal: see journalMode).
 //
 // Deliberately NOT Postgres: the database is the platform lane's, and the
 // capture lane must be able to run with nothing but this repo and a disk.
@@ -39,16 +40,28 @@ export type PageRecord = { url: string; type: string; status: string; reason: st
 
 const now = () => new Date().toISOString();
 
+/**
+ * The queue's journal, from QUEUE_JOURNAL_MODE: WAL, the default, on a computer's own disk; DELETE where the queue is
+ * on a network file system, as in the crawler's task in AWS (EFS, docs/CRAWLER-AWS.md), because WAL works only when
+ * every process that opens the file is on one machine. DELETE writes each change through (synchronous FULL).
+ */
+export function journalMode(env: NodeJS.ProcessEnv = process.env): 'WAL' | 'DELETE' {
+  const mode = (env.QUEUE_JOURNAL_MODE || 'WAL').trim().toUpperCase();
+  if (mode !== 'WAL' && mode !== 'DELETE') throw new Error(`QUEUE_JOURNAL_MODE is WAL or DELETE, not "${env.QUEUE_JOURNAL_MODE}".`);
+  return mode;
+}
+
 export class Queue {
   private readonly db: DatabaseSync;
 
   constructor(file: string) {
     mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+    const journal = journalMode();
     this.db.exec(`
-      pragma journal_mode = WAL;
-      pragma synchronous = NORMAL;
       pragma busy_timeout = 5000;
+      pragma journal_mode = ${journal};
+      pragma synchronous = ${journal === 'WAL' ? 'NORMAL' : 'FULL'};
       create table if not exists stores (
         host text primary key,
         final_host text, brand text, platform text, rank integer,
