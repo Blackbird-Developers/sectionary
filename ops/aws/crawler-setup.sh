@@ -14,10 +14,12 @@
 # It makes:
 #   - ECR repository sectionary-crawler, which keeps the last 10 images, and log group /ecs/sectionary-crawler, 30 days;
 #   - roles sectionary-crawler-execution (starts the task and reads its secret) and sectionary-crawler-task (what the
-#     task runs as: it may upload block images to sectionary-blocks-eu, and nothing else);
+#     task runs as: it may upload block images to sectionary-blocks-eu and read what is handed over, and nothing else);
 #   - security groups sectionary-crawler-task (no way in) and sectionary-crawler-efs (NFS from the task only);
 #   - EFS file system sectionary-crawler: encrypted, files untouched for 30 days on the cheaper class, a mount target in
 #     each default subnet, and an access point for the container's user;
+#   - S3 bucket sectionary-crawler-handover-944851228389, private, which deletes what is put in it after 7 days: where a
+#     person hands the task a file, such as a computer's queue for queue-copy-in (docs/CRAWLER-AWS.md);
 #   - the secret sectionary/crawler;
 #   - on the deploy role sectionary-github-deploy: the policy sectionary-crawler-github-policy, and sessions of up to
 #     six hours, so a GitHub run can follow a long crawl.
@@ -28,6 +30,7 @@ ACCOUNT=944851228389
 NAME=sectionary-crawler
 SECRET=sectionary/crawler
 LOG_GROUP=/ecs/sectionary-crawler
+HANDOVER=sectionary-crawler-handover-944851228389
 DEPLOY_ROLE=sectionary-github-deploy
 SESSION=21600
 CHECK=no
@@ -69,6 +72,12 @@ cat > "$DIR/sectionary-crawler-task-policy.json" <<'JSON'
       "Effect": "Allow",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::sectionary-blocks-eu/*"
+    },
+    {
+      "Sid": "ReadWhatIsHandedOver",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::sectionary-crawler-handover-944851228389/*"
     }
   ]
 }
@@ -173,6 +182,12 @@ if [ "$FS" != None ]; then
   AP=$(aws efs describe-access-points --file-system-id "$FS" --query "AccessPoints[?Name=='$NAME'] | [0].AccessPointId" --output text)
   TARGETS=$(aws efs describe-mount-targets --file-system-id "$FS" --query 'length(MountTargets)' --output text)
 fi
+has_bucket=no
+if out=$(aws s3api head-bucket --bucket "$HANDOVER" 2>&1); then
+  has_bucket=yes
+elif ! grep -q -e 404 -e 'Not Found' <<<"$out"; then
+  fail "the bucket $HANDOVER cannot be checked, or the name is another account's: $out"
+fi
 has_secret=no
 aws secretsmanager describe-secret --secret-id "$SECRET" >/dev/null 2>&1 && has_secret=yes
 session=$(aws iam get-role --role-name "$DEPLOY_ROLE" --query Role.MaxSessionDuration --output text)
@@ -187,6 +202,7 @@ note "security group $NAME-task:     $(said "$TASK_SG" "$TASK_SG")"
 note "security group $NAME-efs:      $(said "$EFS_SG" "$EFS_SG")"
 note "file system $NAME:             $(said "$FS" "$FS, $TARGETS mount targets")"
 note "access point $NAME:            $(said "$AP" "$AP")"
+note "S3 bucket $HANDOVER: $(said $has_bucket)"
 note "secret $SECRET:                $(said $has_secret)"
 note "deploy role's longest session:         $((session / 60)) minutes (wanted: $((SESSION / 60)))"
 note "The policies are written again either way."
@@ -258,7 +274,7 @@ role "$NAME-execution" "The crawler: starts the sectionary-crawler task and read
 aws iam attach-role-policy --role-name "$NAME-execution" --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
 note "AmazonECSTaskExecutionRolePolicy on $NAME-execution"
 inline "$NAME-execution" "$NAME-execution-policy"
-role "$NAME-task" "The crawler: what the sectionary-crawler task runs as; it may upload block images (docs/CRAWLER-AWS.md)"
+role "$NAME-task" "The crawler: what the sectionary-crawler task runs as; it may upload block images and read hand-overs (docs/CRAWLER-AWS.md)"
 inline "$NAME-task" "$NAME-task-policy"
 
 step "The network: a group for the task and one for its files"
@@ -299,6 +315,19 @@ else
   note "access point $AP was there"
 fi
 
+step "The hand-over bucket $HANDOVER: where a person hands the task a file"
+if [ "$has_bucket" = yes ]; then
+  note "bucket $HANDOVER was there"
+else
+  aws s3api create-bucket --bucket "$HANDOVER" --create-bucket-configuration LocationConstraint="$AWS_REGION" >/dev/null
+  note "bucket $HANDOVER made"
+fi
+aws s3api put-public-access-block --bucket "$HANDOVER" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-lifecycle-configuration --bucket "$HANDOVER" --lifecycle-configuration \
+  '{"Rules":[{"ID":"Gone after 7 days","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":7}}]}' >/dev/null
+note "private, and what is put in it is deleted after 7 days; the task ($NAME-task) may read it"
+
 step "The secret $SECRET"
 if [ "$has_secret" = yes ]; then
   note "$SECRET was there: left as it is"
@@ -328,3 +357,4 @@ note "CRAWLER_EFS               $FS"
 note "CRAWLER_EFS_ACCESS_POINT  $AP"
 
 step "Done. Next: those four variables, then the Crawler workflow with hello-capture (docs/CRAWLER-AWS.md)."
+note "To carry a computer's queue over: upload it as s3://$HANDOVER/queue.sqlite, then run queue-copy-in."

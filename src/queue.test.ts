@@ -1,12 +1,24 @@
 // npm test: the queue's journal (src/queue.ts): WAL on a computer's disk, as before; DELETE where QUEUE_JOURNAL_MODE
-// says so, as the crawler's task in AWS does, its queue being on a network file system.
+// says so, as the crawler's task in AWS does, its queue being on a network file system. And in AWS, a --seed into an
+// empty queue waits for the computer's queue.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { journalMode, Queue } from './queue.js';
+import { emptyQueueSeed, journalMode, Queue } from './queue.js';
+
+test("in AWS, --seed into an empty queue stops until the computer's queue is copied in, unless the stores are named or it is meant", () => {
+  const aws = { CRAWLER_STATE: '/mnt/crawler' };
+  const seed = { seed: 'seeds/stores.validated.csv', hosts: [] as string[], emptyQueueOk: false };
+  assert.match(emptyQueueSeed(seed, 0, aws) ?? '', /The queue here is empty[\s\S]*queue-copy-in[\s\S]*--hosts a\.com,b\.com[\s\S]*--empty-queue-ok/);
+  assert.equal(emptyQueueSeed(seed, 1, aws), null, 'a queue with stores in it: on');
+  assert.equal(emptyQueueSeed({ ...seed, hosts: ['new-store.com'] }, 0, aws), null, 'only the stores named');
+  assert.equal(emptyQueueSeed({ ...seed, emptyQueueOk: true }, 0, aws), null, 'meant');
+  assert.equal(emptyQueueSeed({ ...seed, seed: null }, 0, aws), null, 'no --seed: nothing is queued');
+  assert.equal(emptyQueueSeed(seed, 0, {}), null, 'a computer: as before');
+});
 
 const journalOf = (file: string) => {
   const db = new DatabaseSync(file, { readOnly: true });

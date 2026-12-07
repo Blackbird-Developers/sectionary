@@ -209,7 +209,7 @@ jobs:
       # CI type-checks the crawler but does not run its tests, most of which need a browser. These need none, and
       # src/crawler-image.test.ts says whether the image holds every file the commands import.
       - name: The crawler's tests that concern AWS
-        run: npx tsx --test src/crawler-image.test.ts src/crawl-lock.test.ts src/s3-settings.test.ts src/queue.test.ts
+        run: npx tsx --test src/crawler-image.test.ts src/crawl-lock.test.ts src/s3-settings.test.ts src/queue.test.ts src/queue-copy-in.test.ts
 
       - name: Build the image, as a run would
         run: docker build -f ops/crawler/Dockerfile --build-arg CRAWLER_COMMIT="$(git rev-parse --short HEAD)" -t crawler .
@@ -255,6 +255,8 @@ jobs:
           printed "Name the stores"
           start stops ab-capture
           printed "No tests pass at"
+          start stops queue-copy-in
+          printed "Where is the computer's queue?"
           for command in import retakes recipes ab-library ab-import ab-report; do
             start stops "$command"
             printed "DATABASE_URL is required"

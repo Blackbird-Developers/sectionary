@@ -163,6 +163,12 @@ test('the task definition, the workflow and the setup script name the same thing
   }
   assert.match(workflow, /role-duration-seconds: 21600/);
   assert.match(setup, /^SESSION=21600$/m, 'the setup script lets the deploy role sessions last as long as the workflow asks');
+  const bucket = setup.match(/^HANDOVER=(\S+)$/m)?.[1];
+  assert.ok(bucket, 'the setup script names the hand-over bucket');
+  assert.ok(container.environment.some((e: { name: string; value: string }) => e.name === 'CRAWLER_HANDOVER' && e.value === `s3://${bucket}`),
+    'the task looks for hand-overs in the bucket the setup script makes');
+  const taskPolicy = JSON.parse(await read('ops/aws/crawler-task-policy.json')) as { Statement: { Action: string; Resource: string }[] };
+  assert.ok(taskPolicy.Statement.some((s) => s.Action === 's3:GetObject' && s.Resource === `arn:aws:s3:::${bucket}/*`), 'the task may read what is handed over');
 });
 
 test('a pull request that changes what goes into the image builds it as a run would, and starts its commands', async () => {
@@ -181,7 +187,7 @@ test('a pull request that changes what goes into the image builds it as a run wo
   assert.match(workflow, /^ {4}if: github\.event_name == 'pull_request'\r?$/m);
   for (const start of [
     "start works npm run crawl -- --report '&&' crawl --stop", 'start works wall-check', 'start stops image-process data', 'start stops hello-capture',
-    'start stops ab-pass', 'start stops ab-capture', 'for command in import retakes recipes ab-library ab-import ab-report; do',
+    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report; do',
   ]) {
     assert.ok(workflow.includes(start), `the pull request check has: ${start}`);
   }
