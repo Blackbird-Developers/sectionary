@@ -2,10 +2,10 @@
 // output folder, as the crawler's tasks in AWS do.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { LOCK_STALE_MS, machineName, stillRuns, takeLock, touchLock, type Lock } from './crawl-lock.js';
+import { dirname, join } from 'node:path';
+import { createLock, LOCK_STALE_MS, machineName, stillRuns, takeLock, takeOver, touchLock, type Lock } from './crawl-lock.js';
 
 const withLock = (fn: (file: string) => void) => {
   const dir = mkdtempSync(join(tmpdir(), 'crawl-lock-'));
@@ -63,6 +63,40 @@ test('in an ECS task the machine is the task\'s container, as a new task can get
     const old = new Date(Date.now() - LOCK_STALE_MS - 1000);
     utimesSync(file, old, old);
     assert.equal(stillRuns(held, file, { pid: process.pid, host: `${hostname()}/new-task-1` }), false);
+  });
+});
+
+test('the lock is made only where there is none, whole, and nothing is left beside it', () => {
+  withLock((file) => {
+    assert.equal(createLock(file, '{"pid":1}'), true);
+    assert.equal(createLock(file, '{"pid":2}'), false, 'a second crawl does not get it');
+    assert.equal(readFileSync(file, 'utf8'), '{"pid":1}');
+    assert.deepEqual(readdirSync(dirname(file)), ['crawl.lock']);
+  });
+});
+
+test('a lock is taken over only if it is still the one judged gone', () => {
+  withLock((file) => {
+    writeFileSync(file, 'judged gone');
+    takeOver(file, 'judged gone');
+    assert.equal(existsSync(file), false);
+    // Another crawl took the lock over between the judging and the move: its lock goes back.
+    writeFileSync(file, 'another crawl');
+    takeOver(file, 'judged gone');
+    assert.equal(readFileSync(file, 'utf8'), 'another crawl');
+    takeOver(`${file}.none`, 'x'); // nothing there: nothing happens
+    assert.deepEqual(readdirSync(dirname(file)), ['crawl.lock']);
+  });
+});
+
+test('takeLock makes the lock where there is none, and takes over an unreadable one', () => {
+  withLock((file) => {
+    takeLock(file, false);
+    assert.equal((JSON.parse(readFileSync(file, 'utf8')) as Lock).pid, process.pid);
+    writeFileSync(file, 'not a lock');
+    takeLock(file, false);
+    assert.equal((JSON.parse(readFileSync(file, 'utf8')) as Lock).pid, process.pid);
+    assert.deepEqual(readdirSync(dirname(file)), ['crawl.lock']);
   });
 });
 

@@ -21,7 +21,7 @@ does three things:
 |---|---|
 | How the crawl is going (safe while one runs) | `crawl --report` |
 | Carry on with what is queued | `crawl` |
-| Queue the top 50 stores and capture them | `crawl --seed seeds/stores.validated.csv --limit 50` |
+| Queue the top 50 stores and capture them (read the warning below the table first) | `crawl --seed seeds/stores.validated.csv --limit 50` |
 | Ask a running crawl to stop cleanly | `crawl --stop` |
 | Failed and partial stores again | `crawl --retry-failed` |
 | Start some stores over | `crawl --hosts a.com,b.com --recapture` |
@@ -32,6 +32,12 @@ does three things:
 | The day's A/B tests pass, then a capture of each new test | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture` |
 | What the pass saw, into the database, and its numbers | `ab-import && ab-report` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
+
+> **Before the first `crawl --seed` in AWS:** the queue there starts empty
+> (What is kept between runs). It knows nothing of the stores a computer has
+> already captured, so seeding it captures those stores again, and their pages
+> fill Incoming as new captures. Carry the computer's queue over first, or seed
+> only stores Blimp does not have yet, with `--hosts`.
 
 - **Pasted commands work.** You can paste `npm run` and the `--` after the name,
   so `npm run crawl -- --report` works too.
@@ -83,7 +89,9 @@ Everything else in the task starts fresh each run.
 
 The file system starts empty. What a computer has crawled so far stays on that
 computer, together with its queue. To carry on from that queue, its `data/`
-folder would have to be copied over once; nothing does that yet.
+folder (or at least `data/queue.sqlite`) would have to be copied over once;
+nothing does that yet. Until it is, a `crawl --seed` in AWS captures again the
+stores the computer already captured (see the warning under Running a command).
 
 ## What differs from a computer
 
