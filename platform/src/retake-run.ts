@@ -12,7 +12,9 @@
 //      the try and the recipe that come from what is wrong with the page. A page whose tries ran out goes to a
 //      person instead, as the plan says; a store that is cooling off is retaken all the same, as a person asked;
 //   2. captures them (crawl --retakes) into a folder of their own under data/retakes/, so the round has its own
-//      lock and queue and runs alongside a long crawl; each page's line in the crawl's log moves its job on;
+//      lock and queue and runs alongside a long crawl; each page's line in the crawl's log moves its job on. A retake
+//      records everything a page can show (RETAKE_CLIPS): clips of what moves, sliders, videos, the product page's
+//      gallery and options, an FAQ, hovers, quick views and filters, and waits for each block to load;
 //   3. uploads the pictures (image-process) and imports the folder only (import --run "Retakes <day>"); the import
 //      closes the retakes, and each job ends done with its new capture, which waits in Incoming.
 // Then it waits up to --linger seconds for the next retake before ending, so a reviewer who presses Retake page on
@@ -33,6 +35,9 @@ import {
 import { readScripts, REPO, runSteps, type Step } from "../../ops/crawler/run.ts";
 
 type Sql = postgres.Sql;
+
+/** What a retake records besides the stills (Ben, 7 Dec 2026: "the clips and hovers and all those to be a part of it"). Moments stay out: they are for our own sites only. */
+export const RETAKE_CLIPS = ["--clips", "--sliders", "--product", "--play", "--interact"] as const;
 
 /** A page's line in crawl-log.jsonl, as crawl --retakes writes it (src/crawl.ts, retakePage). */
 export type LogLine = { host?: string; url?: string; action?: string; reason?: string | null };
@@ -137,7 +142,7 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
       const w = working.find((x) => pageKey(x.page.host, x.page.url) === pageKey(line.host!, line.url!));
       if (!w) continue;
       if (line.action === "captured" || line.action === "partial") {
-        await setJobs(sql, [w.job.id], { etaSeconds: ESTIMATE.finishSeconds + 15, note: line.action === "partial" ? "Captured in part." : null });
+        await setJobs(sql, [w.job.id], { etaSeconds: ESTIMATE.finishSeconds + ESTIMATE.importSeconds + 15, note: line.action === "partial" ? "Captured in part." : null });
       } else if (line.action === "failed" || line.action === "skipped") {
         failed.add(w.job.id);
         await finishJob(sql, w.job.id, { state: "failed", note: failureNote(line) });
@@ -148,7 +153,7 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
   const steps = (s: Step[]) => runSteps(s, scripts);
   let code: number;
   try {
-    code = await steps([{ name: "crawl", args: ["--retakes", planFile, "--out", folder], folder: "root" }]);
+    code = await steps([{ name: "crawl", args: ["--retakes", planFile, "--out", folder, ...RETAKE_CLIPS], folder: "root" }]);
   } finally {
     clearInterval(following);
   }
@@ -158,11 +163,11 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
   if (code !== 0 || stopping()) return failAll(stopping() ? "The retake run was stopped." : `The capture ended with exit code ${code}.`);
   if (!left().length) return;
 
-  await setJobs(sql, left().map((j) => j.id), { state: "uploading", etaSeconds: ESTIMATE.finishSeconds });
+  await setJobs(sql, left().map((j) => j.id), { state: "uploading", etaSeconds: ESTIMATE.finishSeconds + ESTIMATE.importSeconds });
   code = await steps([{ name: "image-process", args: [folder], folder: "root" }]);
   if (code !== 0 || stopping()) return failAll(stopping() ? "The retake run was stopped." : `Uploading the pictures ended with exit code ${code}.`);
 
-  await setJobs(sql, left().map((j) => j.id), { state: "importing", etaSeconds: 20 });
+  await setJobs(sql, left().map((j) => j.id), { state: "importing", etaSeconds: ESTIMATE.importSeconds });
   code = await steps([{ name: "import", args: [folder, "--run", runLabel(now)], folder: "platform" }]);
   if (code !== 0) return failAll(`The import ended with exit code ${code}.`);
 

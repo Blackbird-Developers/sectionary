@@ -30,14 +30,17 @@ export type RetakeStatus = { jobs: RetakeJob[]; typicalSeconds: number | null; n
 
 /**
  * Measured (7 Dec 2026): a run in AWS takes about 90 seconds to start (the crawl --report run), a page about a minute
- * to capture at both sizes (median 53 s, 9 in 10 under 77 s, over 4,249 pages), and the upload and import about half
- * a minute. A store's pages are captured one after another, stores side by side.
+ * to capture at both sizes (median 53 s, 9 in 10 under 77 s, over 4,249 pages). A retake does more: it records the
+ * clips, presses the sliders and play buttons, opens an FAQ and hovers the cards, and waits for each block to load,
+ * so about three and a half minutes a page. The first instant retake (vollebak.com, 7 Dec 2026, stills only) took
+ * 48 s to start, 2.5 min to capture, 48 s to upload and 77 s to import. A store's pages are captured one after
+ * another, stores side by side.
  */
-export const ESTIMATE = { startSeconds: 100, pageSeconds: 75, finishSeconds: 45 } as const;
+export const ESTIMATE = { startSeconds: 60, pageSeconds: 210, finishSeconds: 50, importSeconds: 80 } as const;
 
 /** How long a retake of these pages should take from now, once its run has started: the store with the most pages decides. */
 export function captureSeconds(pagesPerStore: readonly number[]): number {
-  return ESTIMATE.pageSeconds * Math.max(1, ...pagesPerStore) + ESTIMATE.finishSeconds;
+  return ESTIMATE.pageSeconds * Math.max(1, ...pagesPerStore) + ESTIMATE.finishSeconds + ESTIMATE.importSeconds;
 }
 
 /** The whole retake of one page, from the press of the button: the typical one lately, else the estimate. */

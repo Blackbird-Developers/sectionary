@@ -14,10 +14,10 @@ const job = (change: Partial<RetakeJob> = {}): RetakeJob => ({
 });
 
 test("a retake's length: the estimate until enough have been done, then the typical one, kept between 1 and 30 minutes", () => {
-  assert.equal(captureSeconds([1]), ESTIMATE.pageSeconds + ESTIMATE.finishSeconds);
-  assert.equal(captureSeconds([2, 5, 1]), ESTIMATE.pageSeconds * 5 + ESTIMATE.finishSeconds, "the store with the most pages decides");
-  assert.equal(captureSeconds([]), ESTIMATE.pageSeconds + ESTIMATE.finishSeconds);
-  assert.equal(wholeSeconds(null), ESTIMATE.startSeconds + ESTIMATE.pageSeconds + ESTIMATE.finishSeconds);
+  assert.equal(captureSeconds([1]), ESTIMATE.pageSeconds + ESTIMATE.finishSeconds + ESTIMATE.importSeconds);
+  assert.equal(captureSeconds([2, 5, 1]), ESTIMATE.pageSeconds * 5 + ESTIMATE.finishSeconds + ESTIMATE.importSeconds, "the store with the most pages decides");
+  assert.equal(captureSeconds([]), ESTIMATE.pageSeconds + ESTIMATE.finishSeconds + ESTIMATE.importSeconds);
+  assert.equal(wholeSeconds(null), ESTIMATE.startSeconds + ESTIMATE.pageSeconds + ESTIMATE.finishSeconds + ESTIMATE.importSeconds);
   assert.equal(wholeSeconds(10), wholeSeconds(null), "too short to be a real retake");
   assert.equal(wholeSeconds(45), 60);
   assert.equal(wholeSeconds(200), 200);
@@ -43,7 +43,7 @@ test("the bar: under 95% until the retake has really ended", () => {
 });
 
 test("the line a page shows, at each step", () => {
-  assert.equal(progressLine(job(), null, T0), "Starting the retake… about 4 min left");
+  assert.equal(progressLine(job(), null, T0), "Starting the retake… about 7 min left");
   assert.equal(progressLine(job({ state: "capturing", etaAt: at(100) }), null, T0 + 70_000), "Capturing the page… under a minute left");
   assert.equal(progressLine(job({ state: "importing", etaAt: at(100) }), null, T0 + 120_000), "Sending it to Incoming… almost done");
   assert.equal(progressLine(job({ state: "done" }), null, T0), "Retake done: the new capture waits in Incoming.");
