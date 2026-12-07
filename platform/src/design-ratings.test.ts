@@ -70,6 +70,17 @@ test("one rating sets the tier and keeps the captures it was made from, attribut
   assert.deepEqual([...row.capture_ids].sort(), [...live].sort(), "the captures it judged are stored with it");
 });
 
+test("weak points are kept with the rating, from the same areas as strengths, never both for one area", async () => {
+  await assert.rejects(() => tx((t) => rateIn(t, cara, { host: hosts[5], tier: 2, weaknesses: ["sparkle"] })), /weaknesses must come from/);
+  await assert.rejects(() => tx((t) => rateIn(t, cara, { host: hosts[5], tier: 2, strengths: ["mobile"], weaknesses: ["mobile"] })), /both a strength and a weak point/);
+  const out = await tx((t) => rateIn(t, cara, { host: hosts[5], tier: 2, strengths: ["imagery"], weaknesses: ["mobile", "cart", "mobile"] }));
+  assert.deepEqual(out.rating.weaknesses, ["cart", "mobile"], "each once, in list order");
+  const [row] = await sql`SELECT weaknesses FROM design_ratings WHERE id = ${out.rating.id}`;
+  assert.deepEqual(row.weaknesses, ["cart", "mobile"]);
+  assert.deepEqual(out.state.strengths, ["imagery"], "weak points change nothing the store shows");
+  await tx((t) => undoIn(t, cara, out.rating.id));
+});
+
 test("two raters two tiers apart go to Settle; a settling rating decides; its undo sends it back", async () => {
   await tx((t) => rateIn(t, bob, { host: hosts[0], tier: 1, note: "cluttered product page" }));
   let s = await stateOf(hosts[0]);

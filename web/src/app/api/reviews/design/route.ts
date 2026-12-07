@@ -25,7 +25,7 @@ export async function GET(request: Request) {
 
 /**
  * POST /api/reviews/design · staff only. One of:
- *   `{ action: "rate", host, tier: 1-4, strengths?: string[], note?, settle? }`  rate a store (a note is needed for 4 and 1)
+ *   `{ action: "rate", host, tier: 1-4, strengths?: string[], weaknesses?: string[], note?, settle? }`  rate a store (a note is needed for 4 and 1)
  *   `{ action: "undo", id }`                    take back one of your own ratings or picks
  *   `{ action: "pick", blockId, pick: boolean }` mark a block a staff pick, or take the mark off
  *   `{ action: "anchor", host, anchor: boolean }` show a rated store as an anchor of its tier

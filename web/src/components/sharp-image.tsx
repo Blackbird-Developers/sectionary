@@ -105,3 +105,52 @@ export function PageImage({ thumb, mobile = false, alt = "", className, eager = 
     />
   );
 }
+
+/**
+ * A whole page as captured, at full resolution, for looking at closely (the Rate design tab): the
+ * capture itself, never the thumbnail, drawn across its frame at its own height, so its frame
+ * scrolls it top to bottom. One file ("desktop.webp"), or the slices of a page taller than one file
+ * holds ("desktop_s000.webp" onward), one under the other, each asked for once the one above has
+ * arrived. Nothing soft stands in while it loads: a shimmer the shape of a page lies under it until
+ * the first file can be painted. Only when no capture is stored at all is the thumbnail shown.
+ */
+export function FullPageImage({ thumb, mobile = false, alt = "" }: { thumb: string; mobile?: boolean; alt?: string }) {
+  const files = captureFiles(thumb);
+  const [found, setFound] = useState(() => ({ form: files ? (captureForm.get(thumb) ?? "whole") : "none", count: 1, last: false }));
+  const [seen, setSeen] = useState(false);
+  const list = !files || found.form === "none" ? [] : found.form === "whole" ? [files.whole] : Array.from({ length: found.count }, (_, n) => files.slice(n));
+  // eslint-disable-next-line @next/next/no-img-element
+  if (!list.length) return <img src={assetUrl(thumb)} alt={alt} decoding="async" className="block h-auto w-full" />;
+  return (
+    <div className="relative" aria-busy={!seen} style={seen ? undefined : { aspectRatio: mobile ? "9 / 19.5" : "4 / 5" }}>
+      {!seen && <div className="shimmer absolute inset-0 bg-muted" aria-hidden />}
+      {list.map((src, n) => (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          key={src}
+          src={assetUrl(src)}
+          alt={n === 0 ? alt : ""}
+          loading={n === 0 ? "eager" : "lazy"}
+          decoding="async"
+          onLoad={(e) => {
+            if (n === 0) {
+              captureForm.set(thumb, found.form);
+              // The shimmer goes once the file can be painted, not just when it arrives.
+              e.currentTarget.decode().then(() => setSeen(true), () => setSeen(true));
+            }
+            if (found.form === "sliced" && !found.last && n === found.count - 1) setFound({ ...found, count: found.count + 1 });
+          }}
+          onError={() => {
+            // Not one file: its slices. No first slice either: the thumbnail. A missing later slice: the page ends there.
+            if (found.form === "whole") setFound({ form: "sliced", count: 1, last: false });
+            else if (n === 0) {
+              captureForm.set(thumb, "none");
+              setFound({ form: "none", count: 1, last: true });
+            } else setFound({ ...found, count: n, last: true });
+          }}
+          className="relative block h-auto w-full"
+        />
+      ))}
+    </div>
+  );
+}

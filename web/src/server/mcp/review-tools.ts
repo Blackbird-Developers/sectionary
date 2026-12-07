@@ -9,6 +9,10 @@ import { decideReview, ReviewError, type Reviewer } from "@/server/reviews";
 import { suggestDesignTier } from "@/server/design-ratings";
 import { DesignError } from "@/server/design-store";
 import { DESIGN_TIERS, STRENGTH_VALUES } from "@/lib/design-rating";
+import { latestLessons } from "@/server/learner-run";
+import {
+  DECISION_SOURCES, decisionExamples, decisionLine, designExamples, LESSON_PARTS, lessonsText, lessonsView,
+} from "@/server/mcp/learning";
 import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
 import { RETAKE_RULES } from "@/lib/recipes";
 
@@ -34,7 +38,10 @@ export type StaffKey = { email: string; keyName: string };
 /** How a review made or closed through a staff key is signed. */
 export const agentLabel = (k: StaffKey) => `agent "${k.keyName}" (${k.email})`;
 
-export const REVIEW_TOOLS = ["blimp_list_reviews", "blimp_get_review", "blimp_resolve_review", "blimp_review_summary", "blimp_review_examples", "blimp_suggest_design_tier"] as const;
+export const REVIEW_TOOLS = [
+  "blimp_list_reviews", "blimp_get_review", "blimp_resolve_review", "blimp_review_summary", "blimp_review_examples",
+  "blimp_review_lessons", "blimp_decision_examples", "blimp_design_examples", "blimp_suggest_design_tier",
+] as const;
 
 const STATUSES = ["open", "needs_person", "applied", "rejected"] as const;
 const ACTIONS = ["hide", "keep", "retake", "retag"] as const;
@@ -284,7 +291,8 @@ export function registerReviewTools(
       description:
         "Staff only. Reviews a person decided, newest first, each with its block (type, text, screenshot URL) and the parts of the block the person marked: " +
         "worked examples of what the team hides, keeps, sends for a retake or retypes, and where in the block they looked. " +
-        "Read a batch before deciding reviews yourself, and judge new blocks the way these were judged. `regions` hold the marked parts: `pixels` crops the block's screenshot, " +
+        "Read a batch before deciding reviews yourself, and judge new blocks the way these were judged; blimp_review_lessons has the rules these decisions add up to, " +
+        "and blimp_decision_examples the pages and stores people decided. `regions` hold the marked parts: `pixels` crops the block's screenshot, " +
         "`element` is what the person said it is (" + ELEMENT_KEYS.join(", ") + "), `issue` what is wrong with it (" + ELEMENT_ISSUE_KEYS.join(", ") + "; null when nothing is: the part is then only named), `note` why. " +
         "`with_regions` keeps only reviews that marked a part; `element` and `element_issue` only those that marked such a part. Reviews a person undid are left out. At most 20; page on with `cursor`.",
       inputSchema: z.object({
@@ -405,26 +413,144 @@ export function registerReviewTools(
     },
   );
   server.registerTool(
+    "blimp_review_lessons",
+    {
+      title: "What the team's reviews taught",
+      description:
+        "Staff only. The review learner's current lessons, written once a day from every decision people made on blocks, on pages in Incoming and on stores in the Sites tab: " +
+        "`team_rules` (how the team decides: what it keeps, hides, retakes), `causes` (why blocks come out bad, where, and the harvester or tagger change that would stop it), " +
+        "`tagger_fixes` (types people correct), `store_notes` (what went wrong on one store and what a retake there should do) and `questions` (where the team's decisions disagree: " +
+        "a person settles those, never an agent). Read it before deciding reviews or judging new captures, and decide the way these rules say. " +
+        "With `host`, the causes and the note for that store only (team rules and tagger fixes hold everywhere). `learned_through` is the newest decision read: anything newer is in " +
+        "blimp_review_examples and blimp_decision_examples but not here yet. Examples are decision ids: a block review id (blimp_get_review), c:… a page decided in Incoming, s:… a site verdict.",
+      inputSchema: z.object({
+        host: z.string().optional().describe("Only what is about one store, e.g. 'myzoobox.com'"),
+        part: z.enum(LESSON_PARTS).optional().describe("Only one part of the lessons"),
+      }),
+      outputSchema: z.object({
+        learned: z.boolean(), updated_at: z.string().nullable(), learned_through: z.string().nullable(), learned_from: z.number(), summary: z.string(),
+        team_rules: z.array(z.object({ rule: z.string(), seen: z.number(), last_seen: z.string(), examples: z.array(z.string()) })),
+        causes: z.array(z.object({
+          title: z.string(), issue: z.string(), what_goes_wrong: z.string(), likely_cause: z.string(), fix_where: z.string(), fix_change: z.string(),
+          stores: z.array(z.string()), seen: z.number(), confidence: z.string(), last_seen: z.string(), examples: z.array(z.string()),
+        })),
+        tagger_fixes: z.array(z.object({ from: z.string(), to: z.string(), suggestion: z.string(), seen: z.number(), examples: z.array(z.string()) })),
+        store_notes: z.array(z.object({ host: z.string(), note: z.string(), for_retake: z.string(), updated_at: z.string() })),
+        questions: z.array(z.string()),
+      }),
+      annotations: READ_ONLY,
+    },
+    async (a) => {
+      const view = lessonsView(await latestLessons(database()), { host: a.host, part: a.part });
+      return ok(view, lessonsText(view, origin));
+    },
+  );
+
+  const shotItem = z.object({ thumbnail_url: z.string(), full_url: z.string().nullable() }).nullable();
+  server.registerTool(
+    "blimp_decision_examples",
+    {
+      title: "Pages and stores people decided, to learn from",
+      description:
+        "Staff only. Decisions people made on whole pages and stores, newest first: pages approved or rejected in Incoming (`source: page`, with the page's desktop and mobile " +
+        "screenshots as they were decided: the thumbnail, and the full capture, which for a tall page is cut into slices _s000.webp, _s001.webp… instead of one file), and verdicts on " +
+        "stores in the Sites tab (`source: site`: valuable, problem or not-valuable, for the whole store or one page). `label` is what it teaches: fine or problem; `note` is why, " +
+        "in the person's words. Judge new captures the way these were judged. Block reviews are in blimp_review_examples; the rules all of it adds up to in blimp_review_lessons. " +
+        "People's decisions only: an agent's are never examples. At most 20; page on with `cursor`.",
+      inputSchema: z.object({
+        source: z.enum(DECISION_SOURCES).optional().describe("Only Incoming page decisions ('page') or Sites tab verdicts ('site')"),
+        label: z.enum(["fine", "problem"]).optional().describe("Only what was found fine (approved, valuable) or a problem (rejected, problem, not valuable)"),
+        store: z.string().optional().describe("Only one store, e.g. 'myzoobox.com'"),
+        limit: z.number().int().min(1).max(MAX_ITEMS).default(10),
+        cursor: z.string().optional(),
+      }),
+      outputSchema: z.object({
+        items: z.array(z.object({
+          id: z.string(), source: z.enum(DECISION_SOURCES), at: z.string(), store: z.string(), brand: z.string(), page_url: z.string().nullable(), page_type: z.string().nullable(),
+          decision: z.string(), label: z.enum(["fine", "problem"]), issue: z.string().nullable(), note: z.string().nullable(), by: z.string(),
+          desktop: shotItem, mobile: shotItem, blimp_url: z.string(),
+        })),
+        total: z.number(), has_more: z.boolean(), cursor: z.string().nullable(),
+      }),
+      annotations: READ_ONLY,
+    },
+    async (a) => {
+      const offset = decodeCursor(a.cursor);
+      if (offset === null) return fail("That cursor is not one this server gave out. Repeat the call without it.");
+      const { items, total } = await decisionExamples(database(), { source: a.source, label: a.label, host: a.store, limit: a.limit, offset, origin });
+      const cursor = offset + items.length < total ? encodeCursor(offset + items.length) : null;
+      return ok({ items, total, has_more: cursor !== null, cursor },
+        [items.length ? `${total} decisions; showing ${offset + 1}-${offset + items.length}.` : "No decisions match.",
+          ...items.flatMap((d) => [decisionLine(d), d.desktop ? `  desktop: ${d.desktop.full_url ?? d.desktop.thumbnail_url}` : "", d.mobile ? `  mobile: ${d.mobile.full_url ?? d.mobile.thumbnail_url}` : ""].filter(Boolean)),
+          cursor ? `More: pass cursor "${cursor}".` : ""].filter(Boolean).join("\n"));
+    },
+  );
+
+  const tierNames = DESIGN_TIERS.map((t) => `${t.tier} ${t.label}`).join(", ");
+  server.registerTool(
+    "blimp_design_examples",
+    {
+      title: "How people rated store design, to learn from",
+      description:
+        "Staff only. Each person's latest design rating of each store, newest first: the tier (" + tierNames + "), the strengths and the weak points they ticked " +
+        "(from " + STRENGTH_VALUES.join(", ") + "), and why, in their words (always there for a 4 or a 1). With `anchors`, the stores the team shows as what each tier looks like, " +
+        "best tier first. Read these before blimp_suggest_design_tier and suggest the way the team rates. Tiers 1 and 2 and weak points are for staff: never repeat them to a customer " +
+        "or anywhere public. People's ratings only: an agent's suggestion is never an example. At most 20; page on with `cursor`.",
+      inputSchema: z.object({
+        tier: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]).optional().describe("Only ratings of one tier"),
+        strength: z.enum(STRENGTH_VALUES as [string, ...string[]]).optional().describe("Only ratings that ticked this strength"),
+        weakness: z.enum(STRENGTH_VALUES as [string, ...string[]]).optional().describe("Only ratings that ticked this weak point, e.g. 'mobile'"),
+        anchors: z.boolean().default(false).describe("Only the anchor stores of each tier"),
+        store: z.string().optional().describe("Only one store's ratings"),
+        limit: z.number().int().min(1).max(MAX_ITEMS).default(10),
+        cursor: z.string().optional(),
+      }),
+      outputSchema: z.object({
+        items: z.array(z.object({
+          id: z.string(), store: z.string(), brand: z.string(), industry: z.string().nullable(), platform: z.string().nullable(),
+          tier: z.number(), strengths: z.array(z.string()), weaknesses: z.array(z.string()), note: z.string().nullable(), by: z.string(), rated_at: z.string(),
+          settles: z.boolean(), store_tier: z.number().nullable(), anchor: z.boolean(), cover_url: z.string().nullable(), blimp_url: z.string(),
+        })),
+        total: z.number(), has_more: z.boolean(), cursor: z.string().nullable(),
+      }),
+      annotations: READ_ONLY,
+    },
+    async (a) => {
+      const offset = decodeCursor(a.cursor);
+      if (offset === null) return fail("That cursor is not one this server gave out. Repeat the call without it.");
+      const { items, total } = await designExamples(database(), { tier: a.tier, strength: a.strength, weakness: a.weakness, anchors: a.anchors, host: a.store, limit: a.limit, offset, origin });
+      const cursor = offset + items.length < total ? encodeCursor(offset + items.length) : null;
+      return ok({ items, total, has_more: cursor !== null, cursor },
+        [items.length ? `${total} ratings; showing ${offset + 1}-${offset + items.length}.` : "No ratings match.",
+          ...items.map((d) => `- ${d.store} · tier ${d.tier} by ${d.by}${d.anchor ? " · anchor" : ""}${d.strengths.length ? ` · strong: ${d.strengths.join(", ")}` : ""}` +
+            `${d.weaknesses.length ? ` · weak: ${d.weaknesses.join(", ")}` : ""}${d.note ? ` · "${d.note.slice(0, 200)}"` : ""}${d.cover_url ? `\n  cover: ${d.cover_url}` : ""}`),
+          cursor ? `More: pass cursor "${cursor}".` : ""].filter(Boolean).join("\n"));
+    },
+  );
+
+  server.registerTool(
     "blimp_suggest_design_tier",
     {
       title: "Suggest a store's design tier",
       description:
         "Staff only. Propose a design tier for a store, for a person to confirm in the Rate design pile. A suggestion is never a rating: it changes no order and no " +
         "customer sees it; a person who rates the store confirms or dismisses it. Tiers: " +
-        DESIGN_TIERS.map((t) => `${t.tier} ${t.label} (${t.meaning})`).join("; ") + ". When unsure between two tiers, suggest the lower. " +
+        DESIGN_TIERS.map((t) => `${t.tier} ${t.label} (${t.meaning})`).join("; ") + ". Read blimp_design_examples first (the anchors, and stores like this one) and rate the way the team does. " +
+        "When unsure between two tiers, suggest the lower. " +
         "Only live stores judged of value (or not judged yet) can be suggested.",
       inputSchema: z.object({
         host: z.string().describe("The store's domain, e.g. 'myzoobox.com'"),
         tier: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
         reasons: z.string().min(10).max(500).describe("What you saw, in a sentence or two. A person reads it before deciding"),
         strengths: z.array(z.enum(STRENGTH_VALUES as [string, ...string[]])).max(STRENGTH_VALUES.length).optional(),
+        weaknesses: z.array(z.enum(STRENGTH_VALUES as [string, ...string[]])).max(STRENGTH_VALUES.length).optional().describe("What it does badly, e.g. ['mobile']: never the same area as a strength"),
       }),
       outputSchema: z.object({ id: z.string(), host: z.string(), tier: z.number(), status: z.string() }),
       annotations: WRITES,
     },
     async (a) => {
       try {
-        const made = await suggestDesignTier({ kind: "agent", label: by.label }, { host: a.host, tier: a.tier, reasons: a.reasons, strengths: a.strengths ?? [] });
+        const made = await suggestDesignTier({ kind: "agent", label: by.label }, { host: a.host, tier: a.tier, reasons: a.reasons, strengths: a.strengths ?? [], weaknesses: a.weaknesses ?? [] });
         return ok({ id: made.id, host: made.host ?? a.host, tier: made.tier ?? a.tier, status: made.status },
           `Suggested tier ${a.tier} for ${made.host ?? a.host}. It waits in the Suggested pile at ${origin}/review?tab=design until a person rates the store.`);
       } catch (error) {

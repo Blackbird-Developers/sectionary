@@ -20,20 +20,27 @@ test("a rating needs a tier from 1 to 4", () => {
   assert.deepEqual(cleanRating({ tier: 5 }), { error: "tier must be 1, 2, 3 or 4." });
   assert.deepEqual(cleanRating({ tier: 0 }), { error: "tier must be 1, 2, 3 or 4." });
   assert.deepEqual(cleanRating({}), { error: "tier must be 1, 2, 3 or 4." });
-  assert.deepEqual(cleanRating({ tier: "3" }), { tier: 3, strengths: [], note: null }, "a key press arrives as text");
+  assert.deepEqual(cleanRating({ tier: "3" }), { tier: 3, strengths: [], weaknesses: [], note: null }, "a key press arrives as text");
 });
 
 test("tiers 4 and 1 need a line saying why; 3 and 2 do not", () => {
   assert.ok("error" in cleanRating({ tier: 4 }));
   assert.ok("error" in cleanRating({ tier: 1, note: "   " }));
-  assert.deepEqual(cleanRating({ tier: 4, note: "  A reference,\n every page " }), { tier: 4, strengths: [], note: "A reference, every page" });
-  assert.deepEqual(cleanRating({ tier: 2 }), { tier: 2, strengths: [], note: null });
+  assert.deepEqual(cleanRating({ tier: 4, note: "  A reference,\n every page " }), { tier: 4, strengths: [], weaknesses: [], note: "A reference, every page" });
+  assert.deepEqual(cleanRating({ tier: 2 }), { tier: 2, strengths: [], weaknesses: [], note: null });
 });
 
 test("strengths come from the list, once each, in list order", () => {
-  assert.deepEqual(cleanRating({ tier: 3, strengths: ["mobile", "typography", "mobile"] }), { tier: 3, strengths: ["typography", "mobile"], note: null });
+  assert.deepEqual(cleanRating({ tier: 3, strengths: ["mobile", "typography", "mobile"] }), { tier: 3, strengths: ["typography", "mobile"], weaknesses: [], note: null });
   assert.ok("error" in cleanRating({ tier: 3, strengths: ["vibes"] }));
   assert.ok("error" in cleanRating({ tier: 3, strengths: "typography" }));
+});
+
+test("weak points come from the same list, once each, in list order, and an area is never both", () => {
+  assert.deepEqual(cleanRating({ tier: 2, strengths: ["imagery"], weaknesses: ["mobile", "cart", "mobile"] }), { tier: 2, strengths: ["imagery"], weaknesses: ["cart", "mobile"], note: null });
+  assert.ok("error" in cleanRating({ tier: 2, weaknesses: ["vibes"] }));
+  assert.ok("error" in cleanRating({ tier: 2, weaknesses: "mobile" }));
+  assert.deepEqual(cleanRating({ tier: 3, strengths: ["mobile"], weaknesses: ["mobile"] }), { error: "Mobile cannot be both a strength and a weak point." });
 });
 
 // ---------------------------------------------------------------- a store's tier from its ratings
