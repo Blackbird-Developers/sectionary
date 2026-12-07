@@ -153,6 +153,24 @@ test("only decisions changed after the last run are read again, oldest first", (
   assert.deepEqual(chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
 });
 
+test("decisions saved at the same moment are not lost when a run stops between them", () => {
+  // A blank hide and the retake it opens share one updated_at. A run that stops after the first
+  // (cap, group or per-run limit) must still read the second next time.
+  const at = "2026-12-01T09:00:00.000Z";
+  const hide = decision({ at, id: "aaaaaaaa-0000-4000-8000-000000000000" });
+  const retake = decision({ at, id: "bbbbbbbb-0000-4000-8000-000000000000", action: "retake", status: "open" });
+  const later = decision({ at: "2026-12-01T09:05:00.000Z" });
+  const all = [later, retake, hide];
+
+  const l = mergeAnswer(emptyLessons(NOW), answer(), [unread(all, null)[0]], NOW);
+  assert.equal(l.learnedThrough, at);
+  assert.equal(l.learnedThroughId, hide.id);
+  assert.deepEqual(unread(all, l.learnedThrough, l.learnedThroughId ?? null).map((d) => d.id), [retake.id, later.id]);
+
+  // Lessons saved before the id was kept start after the time alone, as they always did.
+  assert.deepEqual(unread(all, at).map((d) => d.id), [later.id]);
+});
+
 test("a merge adds to what was learned and never drops what the model left out", () => {
   const batch1 = [decision(), decision()];
   let l = mergeAnswer(emptyLessons(NOW), answer({ causes: [cause("Popup over hero", { new_cases: 2, examples: [ref(batch1[0].id), "nonsense"] })] }), batch1, NOW);

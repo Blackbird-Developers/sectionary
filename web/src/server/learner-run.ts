@@ -247,7 +247,7 @@ export async function runLearner(sql: Sql, o: LearnOptions): Promise<LearnResult
   // A decision changed in the last minute waits for the next run, so one still being saved when this
   // run reads is never stepped over by the run's high-water mark.
   const settled = new Date(Date.now() - SETTLE_MS).toISOString();
-  const todo = unread(all, lessons.learnedThrough).filter((d) => d.at < settled);
+  const todo = unread(all, lessons.learnedThrough, lessons.learnedThroughId ?? null).filter((d) => d.at < settled);
   const groups = chunk(todo.slice(0, maxDecisions), GROUP);
   log(`${all.length} decisions by ${lessons.stats.people.join(", ") || "nobody"}; ${todo.length} not read yet${todo.length > maxDecisions ? ` (this run reads ${maxDecisions})` : ""}. Model ${model}, cap $${cap.toFixed(2)}.`);
 

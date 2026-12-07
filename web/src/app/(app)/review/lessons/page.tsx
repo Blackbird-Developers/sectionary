@@ -6,7 +6,11 @@ import { database } from "@/server/db";
 import { latestLessons, recentRuns, type RunRow } from "@/server/learner-run";
 import type { Count, Lessons } from "@/lib/learner";
 
-export const metadata: Metadata = { title: "What the learner has learned", robots: { index: false } };
+/** The page's name only for staff: anyone else gets the not-found page, and its title. */
+export async function generateMetadata(): Promise<Metadata> {
+  const user = await currentUser();
+  return user?.isStaff ? { title: "What the learner has learned", robots: { index: false } } : { title: "Page not found", robots: { index: false } };
+}
 export const dynamic = "force-dynamic";
 
 /**
