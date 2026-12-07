@@ -1,14 +1,16 @@
 // npm test   (node:test via tsx)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import {
   DEFAULT_SLICE_HEIGHT, THUMB_MAX_HEIGHT, WEBP_MAX_DIMENSION,
-  emptyAudit, encodeImage, planSlices, processManifest, type PageImages, type Storage,
+  alreadyProcessed, alreadyProcessedAt, emptyAudit, encodeImage, filesOf, planSlices, processManifest,
+  type ClipUpload, type ImageRecord, type PageImages, type Storage,
 } from "./images.js";
+import type { Manifest } from "../web/src/contracts/manifest.js";
 
 /** A JPEG `width` x `height`, each horizontal band of `band` rows one solid colour from `colours`, in order. */
 async function bandedJpeg(width: number, height: number, band: number, colours: [number, number, number][]): Promise<Buffer> {
@@ -252,4 +254,61 @@ test("an unreadable manifest is a manifest failure", async () => {
   assert.equal(await processManifest(join(root, "manifest.json"), root, memoryStorage().storage, audit), null);
   assert.deepEqual(audit.manifests, { total: 1, ok: 0, failed: 1 });
   assert.equal(audit.failures[0].stage, "manifest");
+});
+
+/** An images.json listing these pictures and clips (what each record holds does not matter to the skip). */
+const indexListing = (pictures: string[], clips: string[] = []): PageImages => ({
+  version: 1, sliceHeight: DEFAULT_SLICE_HEIGHT,
+  images: Object.fromEntries(pictures.map((ref) => [ref, {} as ImageRecord])),
+  ...(clips.length ? { clips: Object.fromEntries(clips.map((file) => [file, {} as ClipUpload])) } : {}),
+});
+
+test("a page is done when its images.json is at least as new as its manifest and lists every picture and clip it names", () => {
+  const manifest = {
+    viewports: { desktop: { file: "desktop.jpg" }, mobile: { error: "timeout", status: null } },
+    blocks: [{ file: "blocks/d-00-hero.jpg", clip: { file: "blocks/d-00-hero.mp4" } }, { file: null }],
+    abVersions: [{ file: "versions/d-00-0a1b2c3d-1.jpg" }, { file: null }],
+  } as unknown as Manifest;
+  const pictures = ["desktop.jpg", "blocks/d-00-hero.jpg", "versions/d-00-0a1b2c3d-1.jpg"];
+  const clips = ["blocks/d-00-hero.mp4"];
+  assert.deepEqual(filesOf(manifest), { pictures, clips });
+
+  const all = indexListing(pictures, clips);
+  assert.equal(alreadyProcessed(manifest, 1_000, all, 2_000), true);
+  assert.equal(alreadyProcessed(manifest, 1_000, all, 1_000), true, "written in the same instant as the manifest");
+  assert.equal(alreadyProcessed(manifest, 2_000, all, 1_000), false, "the manifest was written again since: a recapture or a retake");
+  for (const missing of pictures) {
+    assert.equal(alreadyProcessed(manifest, 1_000, indexListing(pictures.filter((p) => p !== missing), clips), 2_000), false, `${missing} failed last time`);
+  }
+  assert.equal(alreadyProcessed(manifest, 1_000, indexListing(pictures), 2_000), false, "the clip failed last time");
+});
+
+test("alreadyProcessedAt: not before the first run, done after it, to do again once the manifest is written again", async () => {
+  const { root, manifestPath, page } = await captureDir({ "desktop.jpg": await plainJpeg(400, 300) }, [], "desktop.jpg");
+  assert.equal(await alreadyProcessedAt(manifestPath), false, "no images.json yet");
+  await processManifest(manifestPath, root, memoryStorage().storage, emptyAudit(DEFAULT_SLICE_HEIGHT));
+  // The times are set by hand: two files written within one tick of a file system's clock can carry the same time.
+  const now = Date.now() / 1000;
+  await utimes(manifestPath, now - 60, now - 60);
+  await utimes(join(page, "images.json"), now - 30, now - 30);
+  assert.equal(await alreadyProcessedAt(manifestPath), true);
+  await utimes(manifestPath, now, now);
+  assert.equal(await alreadyProcessedAt(manifestPath), false, "captured again since");
+  await utimes(manifestPath, now - 60, now - 60);
+  await writeFile(join(page, "images.json"), "{cut short");
+  assert.equal(await alreadyProcessedAt(manifestPath), false, "an images.json that will not read");
+});
+
+test("a page with a failed picture is not done, so the next run tries it again", async () => {
+  const { root, manifestPath, page } = await captureDir({ "blocks/d-00-ok.jpg": await plainJpeg(400, 300) }, ["blocks/d-00-ok.jpg", "blocks/d-01-late.jpg"], null);
+  const audit = emptyAudit(DEFAULT_SLICE_HEIGHT);
+  await processManifest(manifestPath, root, memoryStorage().storage, audit);
+  assert.deepEqual(audit.manifests, { total: 1, ok: 0, failed: 1 });
+  const now = Date.now() / 1000;
+  await utimes(manifestPath, now - 60, now - 60);
+  assert.equal(await alreadyProcessedAt(manifestPath), false);
+  // Once the picture reads, the next run does it and the page is done.
+  await writeFile(join(page, "blocks/d-01-late.jpg"), await plainJpeg(400, 300));
+  await processManifest(manifestPath, root, memoryStorage().storage, emptyAudit(DEFAULT_SLICE_HEIGHT));
+  assert.equal(await alreadyProcessedAt(manifestPath), true);
 });
