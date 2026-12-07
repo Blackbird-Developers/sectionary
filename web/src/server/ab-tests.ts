@@ -1,7 +1,7 @@
 // The A/B tests of a block's store, for GET /api/blocks/[id]/tests; of one store, for its page's tab
 // (GET /api/sites/[host]/tests); and of the whole library, for the "A/B tests" page (GET /api/tests).
 // Reads the tests only through the view ab_tests_shown, and the pictures of their versions only through
-// ab_version_shots_shown (platform migration 0032), which apply the display rules; lib/ab-tests.ts
+// ab_version_shots_shown (platform migration 0033), which apply the display rules; lib/ab-tests.ts
 // matches them to blocks and cuts down what each may show. What the store kept once a test ended comes
 // from our first approved capture of its pages after the end (afterBlocks, lib/ab-tests.ts outcomeOf).
 import { anyBlockJoins, APPROVED, blockJoins, hasDatabase, LIVE, UUID, type BlockFilters } from "@/server/blocks";

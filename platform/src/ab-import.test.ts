@@ -1,4 +1,4 @@
-// npm test (platform): the A/B tests importer (migration 0032) against a throwaway database, from the
+// npm test (platform): the A/B tests importer (migration 0033) against a throwaway database, from the
 // contract's sample (fixtures/ab-tests/observations.jsonl: the two stores of the A/B test tracking brief
 // as the tests pass read them on 2026-12-04, plus a store with no tool and one that failed).
 

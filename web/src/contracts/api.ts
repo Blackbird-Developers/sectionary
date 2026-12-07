@@ -139,7 +139,7 @@ export type AbVariationShown = {
 /**
  * One A/B test as the block viewer's "A/B test" panel shows it. Only content,
  * redirect and theme tests that were live for shoppers (the display rules: the
- * view ab_tests_shown, platform migration 0032); never a price, shipping or
+ * view ab_tests_shown, platform migration 0033); never a price, shipping or
  * offer test, the testing tool's ids or its configuration.
  */
 export type AbTestShown = {

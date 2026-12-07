@@ -181,7 +181,7 @@ async function main() {
   const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
   try {
     const [{ ready }] = await sql`SELECT to_regclass('public.ab_observations') IS NOT NULL AS ready`;
-    if (!ready) throw new Error("Migration 0032 (A/B tests) is not applied to this database: run `npm run db:migrate` first.");
+    if (!ready) throw new Error("Migration 0033 (A/B tests) is not applied to this database: run `npm run db:migrate` first.");
     const numbers = await abNumbers(sql);
     if (args.includes("--json")) console.log(JSON.stringify(numbers, null, 2));
     else console.log(reportLines(numbers, args.includes("--stores") ? await testingNow(sql) : null).join("\n"));

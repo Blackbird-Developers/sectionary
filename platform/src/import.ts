@@ -248,7 +248,7 @@ const [{ gate }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.
 if (!gate) { await client.end(); throw new Error("Migration 0026 (incoming approval) is not applied to this database: run `npm run db:migrate` first."); }
 // Reviews exist from migration 0022 on.
 const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_reviews') IS NOT NULL AS reviews`;
-// Pictures of each version of an A/B test exist from migration 0032 on.
+// Pictures of each version of an A/B test exist from migration 0033 on.
 const [{ shots: hasVersionShots }] = await client`SELECT to_regclass('public.ab_version_shots') IS NOT NULL AS shots`;
 let versionShots = 0;
 // Marked parts exist from migration 0025 on.
@@ -359,7 +359,7 @@ try {
 
       // Pictures of each version of an A/B test (manifest abVersions, src/ab-versions.ts), on the block they picture. They
       // show exactly when the block's capture shows, and only through the view ab_version_shots_shown, which keeps the
-      // tests' display rules (migration 0032). A replay writes them again.
+      // tests' display rules (migration 0033). A replay writes them again.
       if (hasVersionShots) {
         await tx.execute(sql`DELETE FROM ab_version_shots WHERE block_id IN (SELECT id FROM blocks WHERE capture_id = ${capture.id})`);
         const host = manifest.site.host.trim().toLowerCase().replace(/^www\./, "");

@@ -398,7 +398,7 @@ testing tool we can read, the tool's configuration file: two requests through
 `src/polite.ts`, nothing else. It writes one `AbObservation` per store per
 day, as a line of `data/ab-tests/<YYYY-MM-DD>.jsonl` (UTC day). The importer
 (`platform/src/ab-import.ts`) turns the lines into the `ab_observations`,
-`ab_experiments` and `ab_variations` tables (migration 0032). A new file and
+`ab_experiments` and `ab_variations` tables (migration 0033). A new file and
 new tables; the additions to the manifest and the API are below, and
 `CONTRACT_VERSION` stays 1. The shapes are in `ab-tests.ts`.
 
@@ -439,7 +439,7 @@ rows: they are deleted at the start of every import and its lines skipped.
 What the web app shows: the raw `config` and the tools' ids never. The web
 app's database role reads no row of the A/B tables (RLS on, no policy) and
 cannot read the `config` column at all. It reads the view `ab_tests_shown`
-(migration 0032), which lets through only content, redirect and theme tests
+(migration 0033), which lets through only content, redirect and theme tests
 that were live for shoppers (`first_live_at`), live or ended, with no price,
 shipping or offer change in any variation, of stores without a take-down
 request; and of those, never the tool's ids, the experiment's own name or the
@@ -497,7 +497,7 @@ versions need the tool's own code is left alone; other tools wait for AB-08.
   keeps the crawler's type a `ManifestAbVersion`.
 - The image pipeline encodes them like block pictures (WebP, `_thumb.webp`,
   blurhash) and lists them in `images.json`. The importer writes
-  `ab_version_shots` (migration 0032), one row per picture, keyed by the
+  `ab_version_shots` (migration 0033), one row per picture, keyed by the
   block and the tool's ids, and replaces them whenever the capture is
   imported again.
 - The web app reads them only through the view `ab_version_shots_shown`,
@@ -664,7 +664,7 @@ pass's output an `AbObservation`.
 ### Following stores
 
 Phase 6, the brief's "Later": an account follows stores and hears when one
-starts or ends an A/B test, in the app and by email. Migration 0033 adds
+starts or ends an A/B test, in the app and by email. Migration 0034 adds
 `store_follows` (account, store, when; at most 200 stores an account) and
 three `users` columns: `alerts_seen_at`, `follow_email` (`weekly`, the
 default, `daily` or `off`) and `follow_email_at` (the last email sent). All

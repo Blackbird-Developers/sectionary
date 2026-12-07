@@ -214,7 +214,7 @@ export const designRatings = pgTable("design_ratings", {
   status: text("status").notNull().default("active"), ...timestamps,
 }, (t) => [index("design_ratings_site_idx").on(t.siteId, t.createdAt), index("design_ratings_reviewer_idx").on(t.reviewerId, t.createdAt)]);
 
-// A/B test tracking, the recording step (migration 0032): what the daily tests pass found on each store, and the experiments and
+// A/B test tracking, the recording step (migration 0033): what the daily tests pass found on each store, and the experiments and
 // variations worked out from it by npm run ab-import. Shown nowhere yet; the web app's role reads no row and never ab_observations.config.
 export const abObservations = pgTable("ab_observations", {
   id: uuid("id").primaryKey().defaultRandom(), siteId: uuid("site_id").references(() => sites.id, { onDelete: "cascade" }), host: text("host").notNull(),
@@ -248,7 +248,7 @@ export const abVariations = pgTable("ab_variations", {
 }, (t) => [uniqueIndex("ab_variations_experiment_tool_id_uidx").on(t.experimentId, t.toolId)]);
 
 // Pictures of each version of a test, made by the crawler in its own browser (src/ab-versions.ts); the importer writes
-// them from the manifest's abVersions. The web app reads them only through the view ab_version_shots_shown (migration 0032).
+// them from the manifest's abVersions. The web app reads them only through the view ab_version_shots_shown (migration 0033).
 export const abVersionShots = pgTable("ab_version_shots", {
   id: uuid("id").primaryKey().defaultRandom(), blockId: uuid("block_id").notNull().references(() => blocks.id, { onDelete: "cascade" }),
   host: text("host").notNull(), tool: text("tool").notNull(), experimentToolId: text("experiment_tool_id").notNull(), variationToolId: text("variation_tool_id").notNull(),

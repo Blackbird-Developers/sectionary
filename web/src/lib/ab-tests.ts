@@ -6,7 +6,7 @@
 // library's "A/B tests" page, which lists the tests of every store, filtered by industry, platform, kind of
 // page, block and type (GET /api/tests), and the wall's A/B test filter (blockState).
 //
-// The rows come from the view ab_tests_shown (platform migration 0032), which has applied the display
+// The rows come from the view ab_tests_shown (platform migration 0033), which has applied the display
 // rules already: content, redirect and theme tests that were live for shoppers, never a price, shipping
 // or offer test, never a store with a take-down request. This file checks those rules again and cuts
 // down what is left before anything leaves the server: no class names, selectors, addresses or code;
@@ -37,7 +37,7 @@ export type ShownTest = {
 };
 
 /**
- * A row of ab_version_shots_shown (platform migration 0032): a picture of one version of a test, made by the crawler
+ * A row of ab_version_shots_shown (platform migration 0033): a picture of one version of a test, made by the crawler
  * in its own browser (src/ab-versions.ts), of one block of the capture the viewed block belongs to.
  */
 export type VersionShot = {

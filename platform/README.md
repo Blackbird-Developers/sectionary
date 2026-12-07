@@ -148,7 +148,7 @@ idempotent storage (against PGlite with every migration applied).
 
 ## A/B tests (AB-04, AB-05)
 
-Migration `0032_ab_tests.sql` adds `ab_observations` (one row per store per
+Migration `0033_ab_tests.sql` adds `ab_observations` (one row per store per
 pass), `ab_experiments`, `ab_variations` and `ab_version_shots`. The crawler's
 tests pass writes `data/ab-tests/<day>.jsonl` (the shape is
 `web/src/contracts/ab-tests.ts`, the sample
@@ -184,7 +184,7 @@ ended is read from the first approved capture of its pages after the end, when t
 own). Write the report's numbers down before more screens are
 built on it (brief, "Done means").
 
-Migration `0033_store_follows.sql` adds `store_follows` (the stores each account follows, at most 200, gone with the
+Migration `0034_store_follows.sql` adds `store_follows` (the stores each account follows, at most 200, gone with the
 account or the store) and three `users` columns for what it hears about them: `alerts_seen_at` (when it last looked
 at its alerts), `follow_email` (`weekly`, the default, `daily` or `off`) and `follow_email_at` (the last email sent).
 The web app's role may add and remove follows; the alerts and the email read the tests through `ab_tests_shown`

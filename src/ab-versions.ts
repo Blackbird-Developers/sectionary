@@ -19,7 +19,7 @@
 //     their own AB-08 check.
 //
 // The pictures go in the manifest (abVersions, web/src/contracts/manifest.ts) and, through the image
-// pipeline and the importer, to ab_version_shots (platform migration 0032). The app shows them only
+// pipeline and the importer, to ab_version_shots (platform migration 0033). The app shows them only
 // through the view ab_version_shots_shown, which keeps the tests' display rules. The bot page says the
 // crawler does this (docs/bot-page.md; released together, BOT_VERSION 0.9).
 import type { Page, Response } from 'playwright';

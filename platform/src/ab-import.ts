@@ -1,5 +1,5 @@
 // The A/B tests importer (A/B test tracking brief, AB-04): the tests pass's lines into the database
-// (migration 0032), and what they mean for each experiment.
+// (migration 0033), and what they mean for each experiment.
 //
 //   npm run ab-import                          every .jsonl file under ../data/ab-tests
 //   npm run ab-import -- <file or folder>      those lines
@@ -199,7 +199,7 @@ async function main() {
   const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
   try {
     const [{ ready }] = await sql`SELECT to_regclass('public.ab_observations') IS NOT NULL AS ready`;
-    if (!ready) throw new Error("Migration 0032 (A/B tests) is not applied to this database: run `npm run db:migrate` first.");
+    if (!ready) throw new Error("Migration 0033 (A/B tests) is not applied to this database: run `npm run db:migrate` first.");
     const blocklist = await readFile(resolve(import.meta.dirname, "../../config/blocklist.txt"), "utf8").catch(() => "");
     const excluded = await excludedHosts(sql, blocklist);
     const purged = await purgeExcluded(sql, excluded);
