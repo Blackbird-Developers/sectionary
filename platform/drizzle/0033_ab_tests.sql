@@ -1,4 +1,4 @@
--- Migration 28: A/B test tracking (A/B test tracking brief): the recording step (AB-01), what the web
+-- Migration 33: A/B test tracking (A/B test tracking brief): the recording step (AB-01), what the web
 -- app may show of it (AB-07's display rules), and pictures of each version made in our own browser.
 --
 -- The tests pass (src/ab-pass.ts) reads each store's testing tool once a day and writes one line per
