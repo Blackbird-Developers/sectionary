@@ -1,0 +1,218 @@
+// Which pages to capture so that each live A/B test's versions are pictured once (src/ab-capture.ts runs the
+// plan). Pure: it reads no file and visits nothing, so src/ab-capture.test.ts checks it without a browser.
+//
+// A test is wanted when it is live, of the one type the app shows (content), and the capture can picture its
+// versions somewhere (src/ab-versions.ts classPlan: every version nothing but classes on <html> or <body>),
+// while no capture Blimp has of the store pictures every one of its versions yet and the ledger does not say
+// it was given up. The page for it: the first, in this order, where the capture would picture it (versionPlans,
+// the same rules the capture itself follows, at either width): the store's home page, the pages Blimp captured
+// before, then a page the test's own rules name exactly. One page can do for several tests.
+import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
+import { classPlan, versionPlans } from './ab-versions.js';
+
+const VIEWPORTS = ['desktop', 'mobile'] as const;
+
+/**
+ * The most it asks for: pages of one store in a day (the bot page says two), pages in one run, and tries for one
+ * test (never two on one day).
+ */
+export const AB_CAPTURE_LIMITS = { pagesPerStore: 2, pages: 40, tries: 2 };
+
+/** One picture a capture made of one version (a manifest's abVersions entry that has a file). */
+export type Shot = { experimentId: string; variationId: string };
+
+/** A page Blimp has a capture of, in the captures folder or its archive: its address and its version pictures. */
+export type KnownPage = { host: string; url: string; shots: Shot[] };
+
+/** One try to picture a test on a page: a line of the ledger, <out>/ab-captures.jsonl. */
+export type CaptureTry = {
+  /** UTC day, YYYY-MM-DD. */
+  day: string;
+  at: string;
+  host: string;
+  experimentId: string;
+  url: string;
+  /**
+   * pictured: every version has a picture; partly: some have; not-pictured: none (the capture's own words are
+   * the reason); failed: the page could not be captured; skipped: it was never asked for (robots.txt, say).
+   */
+  outcome: 'pictured' | 'partly' | 'not-pictured' | 'failed' | 'skipped';
+  /** Pictures of this test the capture made. */
+  pictures: number;
+  reason?: string;
+  /** Whether the new capture was kept: only one that pictured a version replaces the page's last capture. */
+  kept?: boolean;
+};
+
+/** A page to capture, for these tests. */
+export type CaptureAsk = {
+  host: string;
+  url: string;
+  tests: { experimentId: string; name: string | null; variations: string[] }[];
+};
+
+export type CapturePlan = {
+  asks: CaptureAsk[];
+  /**
+   * Tests not asked for, by why: pictured already; tried as often as allowed; tried today; on no page where the
+   * capture would picture them; past this run's limits (left for the next run).
+   */
+  counts: { pictured: number; givenUp: number; today: number; nowhere: number; later: number };
+  notes: string[];
+};
+
+export const plainHost = (h: string) => h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '');
+
+/** An address in one spelling, to tell two addresses of one page apart from two pages: no www, no fragment, no trailing slash. */
+export function plainUrl(u: string): string {
+  try {
+    const url = new URL(u);
+    url.hash = '';
+    url.protocol = 'https:';
+    url.hostname = plainHost(url.hostname);
+    url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+    return url.href;
+  } catch {
+    return u;
+  }
+}
+
+/** A store's live tests whose versions a capture could picture on some page (src/ab-versions.ts). */
+export function picturableTests(o: AbObservation): AbExperiment[] {
+  if (o.status !== 'ok' || !o.reading) return [];
+  return o.reading.experiments.filter((e) => !e.preview && e.type === 'content' && 'plan' in classPlan(e));
+}
+
+/** Every version of the test has a picture in these. */
+export const picturesAll = (shots: Shot[], e: Pick<AbExperiment, 'id' | 'variations'>) =>
+  e.variations.every((v) => shots.some((s) => s.experimentId === e.id && s.variationId === v.id));
+
+/** Never asked for, whatever a test's rules say: a store's checkout, its search and its customers' own pages (docs/bot-page.md). */
+const PRIVATE = /^\/(checkouts?|account|login|signin|register|password|orders|search)(\/|$)/i;
+
+/** Pages a test's own rules name exactly (a path, or an address, that equals), on the store's own site. */
+function namedPages(e: AbExperiment, host: string): string[] {
+  const out: string[] = [];
+  for (const r of e.pages) {
+    if (r.match !== 'equals' || (r.on !== 'path' && r.on !== 'url')) continue;
+    const value = r.value.trim().replace(/[?#].*$/, '');
+    let url: URL;
+    try {
+      url = r.on === 'path' ? new URL(value.startsWith('/') ? value : `/${value}`, `https://${host}`) : new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    } catch {
+      continue;
+    }
+    if (plainHost(url.hostname) !== host || PRIVATE.test(url.pathname)) continue;
+    out.push(`https://${host}${url.pathname}`);
+  }
+  return out;
+}
+
+export function planCaptures(input: {
+  observations: AbObservation[];
+  known: KnownPage[];
+  tries: CaptureTry[];
+  /** Today, UTC, YYYY-MM-DD. */
+  day: string;
+  blocked?: (host: string) => boolean;
+  limits?: typeof AB_CAPTURE_LIMITS;
+}): CapturePlan {
+  const limits = input.limits ?? AB_CAPTURE_LIMITS;
+  const counts = { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 };
+  const notes: string[] = [];
+  const asks: CaptureAsk[] = [];
+  const knownBy = new Map<string, KnownPage[]>();
+  for (const k of input.known) knownBy.set(plainHost(k.host), [...(knownBy.get(plainHost(k.host)) ?? []), k]);
+  const triesBy = new Map<string, CaptureTry[]>();
+  // The pages of each store tried today already count against its pages for the day, whichever run tried them.
+  const todayBy = new Map<string, Set<string>>();
+  for (const t of input.tries) {
+    const key = `${plainHost(t.host)} ${t.experimentId}`;
+    triesBy.set(key, [...(triesBy.get(key) ?? []), t]);
+    if (t.day === input.day) todayBy.set(plainHost(t.host), (todayBy.get(plainHost(t.host)) ?? new Set()).add(plainUrl(t.url)));
+  }
+
+  const seen = new Set<string>();
+  for (const o of input.observations) {
+    const host = plainHost(o.host);
+    if (!host || seen.has(host)) continue;
+    seen.add(host);
+    const tests = picturableTests(o);
+    if (!tests.length || !o.reading) continue;
+    if (input.blocked?.(host)) {
+      notes.push(`${host}: on the block list, left alone`);
+      continue;
+    }
+    const pages = knownBy.get(host) ?? [];
+    const wanted = tests.filter((e) => {
+      const tried = triesBy.get(`${host} ${e.id}`) ?? [];
+      if (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e))) counts.pictured++;
+      else if (tried.some((t) => t.day === input.day)) counts.today++;
+      else if (tried.length >= limits.tries) counts.givenUp++;
+      else return true;
+      return false;
+    });
+    if (!wanted.length) continue;
+
+    // Where the capture would picture each wanted test, page by page, in the order they are tried.
+    const reading = o.reading;
+    const urls: string[] = [];
+    const spelled = new Set<string>();
+    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...wanted.flatMap((e) => namedPages(e, host))]) {
+      if (spelled.has(plainUrl(url))) continue;
+      spelled.add(plainUrl(url));
+      urls.push(url);
+    }
+    const reach = urls.map((url) => ({ url, ids: new Set(VIEWPORTS.flatMap((vp) => versionPlans(reading, vp, url).plans.map((p) => p.experimentId))) }));
+    const left = new Set(wanted.map((e) => e.id));
+    let taken = todayBy.get(host)?.size ?? 0;
+    for (const { url, ids } of reach) {
+      if (!left.size || taken >= limits.pagesPerStore) break;
+      const these = wanted.filter((e) => left.has(e.id) && ids.has(e.id));
+      if (!these.length) continue;
+      asks.push({ host, url, tests: these.map((e) => ({ experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id) })) });
+      taken++;
+      for (const e of these) left.delete(e.id);
+    }
+    for (const id of left) {
+      if (reach.some((r) => r.ids.has(id))) counts.later++;
+      else counts.nowhere++;
+    }
+  }
+
+  if (asks.length > limits.pages) {
+    const cut = asks.splice(limits.pages);
+    counts.later += cut.reduce((n, a) => n + a.tests.length, 0);
+    notes.push(`${cut.length} more page(s) left for the next run`);
+  }
+  return { asks, counts, notes };
+}
+
+/** What a capture made of one page, as src/ab-capture.ts reads it back. */
+export type CaptureDone = {
+  status: 'captured' | 'partial' | 'failed' | 'skipped';
+  reason: string | null;
+  blocks: number;
+  /** The capture's own words about the tests' versions (its "A/B versions" lines). */
+  notes: string[];
+  /** The version pictures in the new manifest. */
+  shots: Shot[];
+};
+
+/** One ledger line for each test the page was asked for. */
+export function judgeCapture(ask: CaptureAsk, done: CaptureDone, when: Date): CaptureTry[] {
+  const day = when.toISOString().slice(0, 10);
+  const at = when.toISOString();
+  return ask.tests.map((t): CaptureTry => {
+    const base = { day, at, host: ask.host, experimentId: t.experimentId, url: ask.url };
+    if (done.status === 'skipped') return { ...base, outcome: 'skipped', pictures: 0, reason: done.reason ?? 'not asked for' };
+    if (done.status === 'failed' || done.blocks === 0) return { ...base, outcome: 'failed', pictures: 0, reason: done.reason ?? 'no block could be captured' };
+    const mine = done.shots.filter((s) => s.experimentId === t.experimentId);
+    const versions = t.variations.filter((v) => mine.some((s) => s.variationId === v)).length;
+    if (versions === t.variations.length) return { ...base, outcome: 'pictured', pictures: mine.length };
+    return { ...base, outcome: versions ? 'partly' : 'not-pictured', pictures: mine.length, reason: done.notes.join('; ') || done.reason || 'no picture was made' };
+  });
+}
+
+/** Only a capture that pictured a version of a test it was asked for replaces the page's last capture. */
+export const worthKeeping = (lines: CaptureTry[]) => lines.some((l) => l.outcome === 'pictured' || l.outcome === 'partly');

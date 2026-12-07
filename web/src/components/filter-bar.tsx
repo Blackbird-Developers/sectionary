@@ -4,12 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Lock, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { BAR_FILTERS, FILTERS, countSelected, type FilterKey, type Selected } from "@/lib/filters";
+import { BAR_FILTERS, FILTERS, countSelected, filterLocked, optionsOf, type FilterKey, type Selected } from "@/lib/filters";
 import { useAccess } from "@/lib/account";
 import { ProOnly } from "@/components/view-limit";
-
-/** The filters Free and signed-out viewers keep (the API drops the rest; server/plans.ts). The viewport is the Web / Mobile switch, open to everyone. */
-const FREE_FILTERS: ReadonlySet<FilterKey> = new Set<FilterKey>(["host", "block", "vp"]);
 
 type Facets = Record<string, { value: string; count: number }[]>;
 
@@ -61,7 +58,7 @@ export function FilterBar({
 }) {
   const [open, setOpen] = useState<FilterKey | null>(null);
   const access = useAccess();
-  const locked = (key: FilterKey) => !FREE_FILTERS.has(key) && !access.can("filters");
+  const locked = (key: FilterKey) => filterLocked(key, access);
   const [needle, setNeedle] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const chips = useRef(new Map<FilterKey, HTMLButtonElement>());
@@ -91,7 +88,7 @@ export function FilterBar({
 
   const options = useMemo(() => {
     if (!spec) return [];
-    const list = facets[spec.key] ?? [];
+    const list = optionsOf(spec, facets);
     const rank = spec.order;
     const ordered = rank
       ? [...list].sort((a, b) => rank.indexOf(a.value) - rank.indexOf(b.value))
@@ -173,9 +170,15 @@ export function FilterBar({
       {spec && (
         <div id="filter-panel" role="group" aria-label={spec.label} className="absolute inset-x-0 top-full z-10 mt-2 rounded-lg border bg-popover p-1 text-popover-foreground shadow-[0_12px_32px_-8px_rgb(0_0_0/0.35)]">
           {locked(spec.key) ? (
-            <ProOnly title={`The ${spec.label} filter comes with Pro`} signedIn={access.signedIn}>
-              Free filters by Store and Block type. Pro adds every filter: page, viewport, platform, theme, apps, industry, country, video and colour.
-            </ProOnly>
+            spec.key === "ab" ? (
+              <ProOnly title="The A/B test filter comes with Pro" signedIn={access.signedIn}>
+                Find the blocks stores are testing right now, and those a test has changed. Included in Pro and in the 7-day trial.
+              </ProOnly>
+            ) : (
+              <ProOnly title={`The ${spec.label} filter comes with Pro`} signedIn={access.signedIn}>
+                Free filters by Store and Block type. Pro adds every filter: page, viewport, platform, theme, apps, industry, country, video, colour and A/B test.
+              </ProOnly>
+            )
           ) : (<>
           {spec.searchable && (facets[spec.key] ?? []).length > 8 && (
             <input
@@ -216,9 +219,11 @@ export function FilterBar({
                     </span>
                     {swatch && <span aria-hidden className="size-3 shrink-0 rounded-full border" style={{ background: swatch }} />}
                     <span className="truncate">{spec.format(option.value)}</span>
-                    <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {option.count.toLocaleString("en-US")}
-                    </span>
+                    {option.count !== null && (
+                      <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {option.count.toLocaleString("en-US")}
+                      </span>
+                    )}
                   </button>
                 );
               })

@@ -21,6 +21,7 @@ import { resolve } from "node:path";
 import { PutObjectCommand, S3Client, type ObjectCannedACL } from "@aws-sdk/client-s3";
 import { chromium } from "playwright";
 import sharp from "sharp";
+import { blockTestReports } from "../src/ab-guard.js";
 import { missingS3Settings, s3ClientConfig } from "../src/s3-settings.js";
 
 for (const file of [process.env.SECTIONARY_ENV, "/etc/sectionary/sectionary.env", resolve(import.meta.dirname, "../.env")]) {
@@ -44,7 +45,10 @@ step(`capturing ${url} at 1440px`);
 const browser = await chromium.launch();
 let png: Buffer;
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  // As in every capture: a testing tool on the page never hears of this visit (src/ab-guard.ts).
+  await blockTestReports(context);
+  const page = await context.newPage();
   await page.goto(url, { waitUntil: "load", timeout: 30_000 });
   png = await page.screenshot({ fullPage: false });
 } finally {

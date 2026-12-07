@@ -1,0 +1,117 @@
+{
+  "status": "live",
+  "totals": {
+    "live": 1,
+    "ended": 0
+  },
+  "count": 1,
+  "facets": {
+    "industry": [
+      {
+        "value": "supplements-wellness",
+        "count": 1
+      }
+    ],
+    "platform": [
+      {
+        "value": "shopify",
+        "count": 1
+      }
+    ],
+    "page": [
+      {
+        "value": "home",
+        "count": 1
+      }
+    ],
+    "block": [
+      {
+        "value": "custom-video-home",
+        "count": 1
+      }
+    ],
+    "type": [
+      {
+        "value": "content",
+        "count": 1
+      }
+    ]
+  },
+  "offset": 0,
+  "next": null,
+  "tests": [
+    {
+      "id": "5a1c0de5-ab7e-4c11-9d2e-000000000001",
+      "tool": "Intelligems",
+      "type": "content",
+      "status": "live",
+      "title": "Headline test on the home page",
+      "pages": [
+        "Home page"
+      ],
+      "audience": {
+        "countries": [
+          "IE",
+          "GB"
+        ],
+        "excludedCountries": [],
+        "devices": [],
+        "otherRules": 0
+      },
+      "firstLiveAt": "2026-12-04T08:00:01.000Z",
+      "lastSeenAt": "2026-12-04T08:00:01.000Z",
+      "endedAt": null,
+      "days": 1,
+      "variations": [
+        {
+          "name": "Control: Supplement",
+          "control": true,
+          "share": 50,
+          "changes": [],
+          "picture": {
+            "src": "https://cdn.test/sisterlylab.com/home/versions/d-02-6606d517-1.webp",
+            "thumb": "https://cdn.test/sisterlylab.com/home/versions/d-02-6606d517-1_thumb.webp",
+            "width": 2880,
+            "height": 1322
+          }
+        },
+        {
+          "name": "Multivitamin",
+          "control": false,
+          "share": 50,
+          "changes": [
+            {
+              "kind": "text",
+              "from": [
+                "Doctor Formulated Supplement for Women"
+              ],
+              "to": [
+                "Doctor Formulated Multivitamin for Women"
+              ]
+            }
+          ],
+          "picture": {
+            "src": "https://cdn.test/sisterlylab.com/home/versions/d-02-6606d517-2.webp",
+            "thumb": "https://cdn.test/sisterlylab.com/home/versions/d-02-6606d517-2_thumb.webp",
+            "width": 2880,
+            "height": 1322
+          }
+        }
+      ],
+      "captured": 0,
+      "outcome": null,
+      "block": {
+        "blockId": "5a1c0de5-b10c-4e00-8a00-000000000002",
+        "pageUrl": "https://sisterlylab.com/",
+        "pageType": "home",
+        "viewport": "desktop",
+        "capturedAt": "2026-12-04T10:45:00.000Z"
+      },
+      "store": {
+        "host": "sisterlylab.com",
+        "brand": "Sisterly",
+        "industry": "supplements-wellness"
+      }
+    }
+  ]
+}

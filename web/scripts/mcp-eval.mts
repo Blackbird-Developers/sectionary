@@ -308,12 +308,12 @@ const LIBRARY_CALLS: [string, Record<string, unknown>][] = [
   ["blimp_search_blocks", { query: "footer" }], ["blimp_get_block", { id: styled.id }], ["blimp_search_stores", {}],
   ["blimp_get_store", { host: "myzoobox.com" }], ["blimp_get_store_design", { host: "myzoobox.com" }],
   ["blimp_get_page_profile", { host: "myzoobox.com", page_type: "product" }], ["blimp_get_store_flow", { host: "myzoobox.com" }],
-  ["blimp_get_benchmark", { page_type: "home" }], ["blimp_find_similar_blocks", { id: styled.id }],
+  ["blimp_get_benchmark", { page_type: "home" }], ["blimp_find_similar_blocks", { id: styled.id }], ["blimp_list_ab_tests", {}],
 ];
 
 const freeClient = await accountClient("free@blimp.test", 0);
 const freeTools = (await freeClient.listTools()).tools.map((t) => t.name);
-check("Free: connects and lists all ten tools (no 402)", freeTools.length === tools.length, `${freeTools.length} tools`);
+check(`Free: connects and lists all ${tools.length} tools (no 402)`, freeTools.length === tools.length, `${freeTools.length} tools`);
 const freeTax = await freeClient.callTool({ name: "blimp_list_taxonomy", arguments: {} });
 check("Free: blimp_list_taxonomy answers", !freeTax.isError && Boolean(freeTax.structuredContent), textOf(freeTax).slice(0, 200));
 const freeAnswers = await Promise.all(LIBRARY_CALLS.map(async ([name, args]) => ({ name, r: await freeClient.callTool({ name, arguments: args }) })));

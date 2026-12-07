@@ -20,6 +20,7 @@ const PAGES = [
   { href: "/", label: "Blocks", hint: "Every page section" },
   { href: "/flows", label: "Flows", hint: "Home page to cart" },
   { href: "/sites", label: "Sites", hint: "Every store" },
+  { href: "/tests", label: "A/B tests", hint: "What stores are testing" },
   { href: "/boards", label: "Boards", hint: "What you saved" },
 ];
 

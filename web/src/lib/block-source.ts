@@ -40,6 +40,8 @@ export type WallQuery = Omit<BlocksQuery, "vp"> & {
   video?: string;
   /** Comma-separated colour buckets. */
   color?: string;
+  /** "live", "ended", or both: blocks an A/B test changes (the API's only: the sample records no tests). */
+  ab?: string;
 };
 
 export const DEFAULT_LIMIT = 60;
@@ -107,6 +109,8 @@ function dimensions(query: WallQuery): Dimension[] {
         return bucket ? [bucket] : [];
       },
     },
+    // No A/B tests are recorded in the sample: asked for, no block matches.
+    { key: "ab", wanted: values(query.ab), faceted: true, of: () => [] },
     {
       key: "q",
       wanted: q ? [q] : [],

@@ -41,8 +41,8 @@ function trail(pathname: string): string[] {
   return [...stack, pathname]; // arriving forward
 }
 
-/** The four sections of the top bar and tab bar, by their href, and the staff's review queue. */
-export type Section = "/" | "/flows" | "/sites" | "/boards" | "/review";
+/** The five sections of the top bar and tab bar, by their href, and the staff's review queue. */
+export type Section = "/" | "/flows" | "/sites" | "/tests" | "/boards" | "/review";
 
 /** Store and flow pages (/sites/<host>, /sites/<host>/flow) belong to whichever section led there. */
 const isDetail = (pathname: string) => /^\/sites\/[^/]+/.test(pathname);
@@ -50,7 +50,7 @@ const isDetail = (pathname: string) => /^\/sites\/[^/]+/.test(pathname);
 /** The section a page belongs to on its own, ignoring how the person got there. */
 function ownSection(pathname: string): Section | null {
   if (pathname === "/") return "/";
-  for (const s of ["/flows", "/sites", "/boards", "/review"] as const) if (pathname === s || pathname.startsWith(`${s}/`)) return s;
+  for (const s of ["/flows", "/sites", "/tests", "/boards", "/review"] as const) if (pathname === s || pathname.startsWith(`${s}/`)) return s;
   return null;
 }
 
@@ -88,6 +88,7 @@ export function pageLabel(pathname: string): string {
   if (pathname === "/sites") return "Sites";
   if (/^\/sites\/[^/]+\/flow$/.test(pathname)) return "Flow";
   if (pathname.startsWith("/sites/")) return decodeURIComponent(pathname.split("/")[2] ?? "Store");
+  if (pathname === "/tests") return "A/B tests";
   if (pathname === "/boards") return "Boards";
   if (pathname.startsWith("/boards/") || pathname.startsWith("/b/")) return "Board";
   if (pathname === "/account") return "Account";

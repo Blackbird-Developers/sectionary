@@ -7,7 +7,10 @@ import type { CrawlerMoment } from './moments.js';
 import type { RawClip } from './clips.js';
 import type { BlockStyleC, OutlineNodeC, PageStylesC } from './style-script.js';
 import type { CaptureSettings } from './capture-page.js';
-import type { BlockStyle, ManifestBlock, ManifestCapture, ManifestMoment, ManifestPage, ManifestSite, OutlineNode, PageStyles } from '../web/src/contracts/manifest.js';
+import type { BlockStyle, ManifestAbVersion, ManifestBlock, ManifestCapture, ManifestMoment, ManifestPage, ManifestSite, OutlineNode, PageStyles } from '../web/src/contracts/manifest.js';
+import type { CrawlerAbVersion } from './ab-versions.js';
+import type { observeStore } from './ab-observe.js';
+import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 
 type CrawlerBlock = BlockInfo & { viewport: 'desktop' | 'mobile'; file: string | null; error?: string; moment?: CrawlerMoment['kind']; style?: BlockStyleC; outline?: OutlineNodeC[]; motionHint?: RawClip['motionHint']; clip?: CrawlerClip };
 /** What capture-page.ts attachClips writes on a block (src/clips.ts and clip-encode.ts). */
@@ -26,3 +29,7 @@ export const _capture = (c: CaptureSettings): ManifestCapture => c;
 export const _pageStyles = (p: PageStylesC): PageStyles => p;
 export const _blockStyle = (s: BlockStyleC): BlockStyle => s;
 export const _outline = (o: OutlineNodeC): OutlineNode => o;
+// A/B test observations (web/src/contracts/ab-tests.ts): what the tests pass writes, one line per store.
+export const _abObservation = (o: Awaited<ReturnType<typeof observeStore>>): AbObservation | null => o;
+// Pictures of each version of an A/B test (src/ab-versions.ts): what the capture writes under the manifest's abVersions.
+export const _abVersion = (v: CrawlerAbVersion): ManifestAbVersion => v;

@@ -246,6 +246,8 @@ export async function processManifest(manifestPath: string, root: string, storag
   const refs = [
     ...(["desktop", "mobile"] as const).map((vp) => manifest.viewports[vp]).flatMap((v) => (v && "file" in v && v.file ? [v.file] : [])),
     ...manifest.blocks.flatMap((b) => (b.file ? [b.file] : [])),
+    // Pictures of each version of an A/B test (src/ab-versions.ts), encoded and keyed like the block pictures.
+    ...(manifest.abVersions ?? []).flatMap((v) => (v.file ? [v.file] : [])),
   ];
   const page: PageImages = { version: 1, sliceHeight, images: {} };
   let failedHere = 0;

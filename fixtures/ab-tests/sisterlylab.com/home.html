@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- Trimmed from https://sisterlylab.com/ as the tests pass read it on 2026-12-04: the Intelligems
+     script tag and the home page's hero headline, verbatim; the rest of the page (429 KB) is left out. -->
+<html class="no-js" lang="en">
+<head>
+<script type="module" fetchpriority="high" async src="https://cdn.intelligems.io/esm/35ea50811ed0/bundle.js" data-em-disable></script>
+</head>
+<body>
+<div class="block-padding title-wrapper title-wrapper--no-top-margin"><style>
+              .hero-h1-test__b { display: none; }
+              html.ig-h1-b .hero-h1-test__a { display: none; }
+              html.ig-h1-b .hero-h1-test__b { display: inline; }
+              html.ig-h1-wait .hero-h1-test { visibility: hidden; }
+            </style>
+            <script>
+              (function () {
+                var d = document.documentElement;
+
+                try { if (performance.getEntriesByName('ig:initial-run-done').length) return; } catch (e) {}
+                d.classList.add('ig-h1-wait');
+                var show = function () { d.classList.remove('ig-h1-wait'); };
+                window.addEventListener('ig:initialRunDone', show);
+                setTimeout(show, 2000);
+              })();
+            </script>
+            <h1 class="title inline-richtext hero-h1-test h1">
+              <span class="hero-h1-test__a">Doctor Formulated Supplement for Women</span>
+              <span class="hero-h1-test__b">Doctor Formulated Multivitamin for Women</span>
+            </h1>
+</div>
+</body>
+</html>

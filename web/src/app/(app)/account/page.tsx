@@ -9,6 +9,7 @@ import QRCode from "qrcode";
 import { otpauthUrl, twoStepConfigured } from "@/server/totp";
 import { pendingSetupSecret, recoveryCodesLeft } from "@/server/two-step";
 import { TwoStepCard } from "@/components/two-step-card";
+import { FollowEmailCard } from "@/components/following-tests";
 import { viewsToday } from "@/server/views";
 import { openBillingPortal, signOutAction, signOutEverywhereAction } from "./actions";
 import { SignInForm, TermsNote } from "@/components/sign-in-form";
@@ -132,6 +133,11 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
         configured={twoStepConfigured()}
         note={params.two_step === "unavailable" ? "Two-step sign-in could not start just now. Try again in a minute." : undefined}
       />
+      </div>
+
+      {/* The email about the stores the account follows (A/B tests, Following). Draws nothing before migration 29 runs. */}
+      <div id="emails" className="scroll-mt-20 empty:hidden">
+        <FollowEmailCard />
       </div>
 
       {apiKeys && (

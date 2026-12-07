@@ -1,0 +1,402 @@
+// Capture when a test starts (A/B test tracking): after the day's tests pass, the pages of each live A/B test
+// whose versions the capture can picture (src/ab-versions.ts) and no capture has pictured yet, once. A test that
+// starts and ends between two crawls of its store is pictured all the same, and its block keeps the pictures.
+//
+//   npm run ab-capture                                       today's pass (data/ab-tests/<today>.jsonl)
+//   npm run ab-capture -- --pass data/ab-tests/2026-12-07.jsonl
+//   npm run ab-capture -- --dry-run                          the plan only: which pages, for which tests; visits nothing
+//
+//   --hosts a.com,b.com   only these stores of the pass
+//   --limit 40            pages in this run, at most
+//   --parallel 2          stores captured at the same time (one store's pages go one after the other)
+//   --out data            where captures go, as the crawl's --out
+//   --styles --clips --sliders --product --play --interact
+//                         as the crawl's (src/crawl.ts): give the ones the crawl runs with, so a page's new capture
+//                         is as complete as its last one
+//   --force               ignore the crawl's lock, as the crawl's --force
+//
+// Which pages, and how often: src/ab-capture-plan.ts. At most two pages a store a day and forty a run; a test is tried
+// at most twice, never twice in one day, and once its versions are pictured it is never asked for again. Every
+// try is a line in <out>/ab-captures.jsonl (the ledger), with what came of it.
+//
+// A page is captured as the crawl captures it (src/capture-page.ts: both widths, filed under the store's own
+// name, through the Shopify lane of src/polite.ts), into a folder beside the captures first. Only a capture that
+// pictured a version is kept: the page's last capture moves to <out>-archive/replaced-<day>/<host>/<page>
+// (nothing is deleted), the new one takes its place, and once imported it waits in Incoming like any recapture.
+// Any other is thrown away and the page keeps its last capture. It takes the crawl's lock (<out>/crawl.lock), so
+// it never runs beside a crawl, and `npm run crawl -- --stop` stops it too.
+//
+// The crawler's rules hold (docs/bot-page.md): robots.txt and the block list, the testing tool's reports of the
+// visit blocked (src/ab-guard.ts), nothing typed or submitted, nothing pressed beyond what the crawl's own flags
+// above press, and no visit for a test once its versions are pictured.
+import { chromium, type Browser } from 'playwright';
+import { appendFile, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { AbObservation } from '../web/src/contracts/ab-tests.js';
+import type { Manifest } from '../web/src/contracts/manifest.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, plainHost, planCaptures, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
+import { buildIndex } from './build-index.js';
+import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
+import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
+
+installFetchCrashGuard();
+
+type Options = {
+  pass: string | null;
+  hosts: string[];
+  limit: number;
+  parallel: number;
+  out: string;
+  dryRun: boolean;
+  force: boolean;
+  styles: boolean;
+  clips: boolean;
+  sliders: boolean;
+  product: boolean;
+  play: boolean;
+  interact: boolean;
+};
+
+function parseArgs(argv: string[]): Options {
+  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--pass') o.pass = argv[++i];
+    else if (a === '--hosts') o.hosts = (argv[++i] ?? '').split(',').map(plainHost).filter(Boolean);
+    else if (a === '--limit') o.limit = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === '--parallel') o.parallel = Math.max(1, Number(argv[++i]) || 1);
+    else if (a === '--out') o.out = argv[++i];
+    else if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--force') o.force = true;
+    else if (a === '--styles') o.styles = true;
+    else if (a === '--clips') o.clips = true;
+    else if (a === '--sliders') o.sliders = true;
+    else if (a === '--product') o.product = true;
+    else if (a === '--play') o.play = true;
+    else if (a === '--interact') o.interact = true;
+    else {
+      console.error(`Unknown option ${a}. See the top of src/ab-capture.ts.`);
+      process.exit(1);
+    }
+  }
+  return o;
+}
+
+/** The lines of a JSON-lines file; none when it is not there. A line cut short by a crash is passed over. */
+async function readLines<T>(file: string): Promise<T[]> {
+  let text = '';
+  try {
+    text = await readFile(file, 'utf8');
+  } catch (e) {
+    if ((e as { code?: string }).code !== 'ENOENT') throw e;
+  }
+  const out: T[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      out.push(JSON.parse(line) as T);
+    } catch {
+      // cut short
+    }
+  }
+  return out;
+}
+
+// ---- What this machine has captured ----------------------------------------------
+
+/** Old captures live beside the captures folder, never inside it, as src/crawl.ts keeps them: the importer reads every manifest under it. */
+export function archiveRoot(out: string): string {
+  const abs = path.resolve(out);
+  return path.join(path.dirname(abs), `${path.basename(abs)}-archive`);
+}
+
+async function folders(dir: string): Promise<string[]> {
+  try {
+    return (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+
+async function readManifest(file: string): Promise<Manifest | null> {
+  try {
+    return JSON.parse(await readFile(file, 'utf8')) as Manifest;
+  } catch {
+    return null;
+  }
+}
+
+const shotsOf = (m: Manifest): Shot[] => (m.abVersions ?? []).filter((v) => v.file).map((v) => ({ experimentId: v.experimentId, variationId: v.variationId }));
+
+/**
+ * Every capture of these stores on this machine: the captures folder, and the older ones in the archive (moved
+ * there by the crawl's --recapture, whole stores, as <host> or <host>-<time>, and by this script, page by page).
+ */
+export async function knownPages(out: string, hosts: string[]): Promise<KnownPage[]> {
+  const archive = archiveRoot(out);
+  const runs = await Promise.all((await folders(archive)).map(async (run) => ({ run, stores: await folders(path.join(archive, run)) })));
+  const found: KnownPage[] = [];
+  for (const host of hosts) {
+    const dirs = [path.join(out, host)];
+    for (const { run, stores } of runs) {
+      for (const d of stores) if (d === host || (d.startsWith(`${host}-`) && /^\d+$/.test(d.slice(host.length + 1)))) dirs.push(path.join(archive, run, d));
+    }
+    for (const dir of dirs) {
+      for (const page of await folders(dir)) {
+        const m = await readManifest(path.join(dir, page, 'manifest.json'));
+        if (m?.page?.url) found.push({ host, url: m.page.url, shots: shotsOf(m) });
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * A capture made into the staging folder, judged (src/ab-capture-plan.ts judgeCapture) and then put in its
+ * place: one that pictured a version replaces the page's last capture, which moves to the archive as
+ * replaced-<day>/<host>/<page> (a second the same day gets the time after its name); any other is thrown away
+ * and the page keeps its last capture. Returns the ledger's lines for it, and the page's folder when it was kept.
+ */
+export async function settleCapture(input: { out: string; staging: string; day: string; ask: CaptureAsk; result: PageResult | null; error: string | null; when: Date }): Promise<{ lines: CaptureTry[]; kept: boolean; dir: string | null }> {
+  const { out, staging, day, ask, result: r } = input;
+  const slug = r?.slug ?? pageSlug(new URL(ask.url));
+  const staged = path.join(staging, ask.host, slug);
+  const m = r ? await readManifest(path.join(staged, 'manifest.json')) : null;
+  const lines = judgeCapture(
+    ask,
+    r
+      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => l.includes('A/B versions:')).map((l) => l.trim()), shots: m ? shotsOf(m) : [] }
+      : { status: 'failed', reason: input.error, blocks: 0, notes: [], shots: [] },
+    input.when,
+  );
+  const kept = !!m && worthKeeping(lines);
+  const dest = path.join(out, ask.host, slug);
+  if (kept) {
+    if (existsSync(dest)) {
+      const aside = path.join(archiveRoot(out), `replaced-${day}`, ask.host, slug);
+      await mkdir(path.dirname(aside), { recursive: true });
+      await rename(dest, existsSync(aside) ? `${aside}-${Date.now()}` : aside);
+    }
+    await mkdir(path.dirname(dest), { recursive: true });
+    await rename(staged, dest);
+  } else {
+    await rm(staged, { recursive: true, force: true }).catch(() => {});
+  }
+  for (const l of lines) l.kept = kept;
+  return { lines, kept, dir: kept ? dest : null };
+}
+
+// ---- One crawler at a time -----------------------------------------------------
+
+/** The crawl's own lock (src/crawl.ts takeLock): one crawler at a time on this machine, whichever it is. */
+function takeLock(file: string, force: boolean): void {
+  if (existsSync(file)) {
+    let held: { pid: number; startedAt: string } | null = null;
+    try {
+      held = JSON.parse(readFileSync(file, 'utf8')) as { pid: number; startedAt: string };
+    } catch {
+      /* unreadable lock: take over */
+    }
+    if (held) {
+      let alive = true;
+      try {
+        process.kill(held.pid, 0); // signal 0 only asks "does this process exist?"
+      } catch {
+        alive = false;
+      }
+      if (alive && !force) {
+        console.error(`A crawl is running (pid ${held.pid}, started ${held.startedAt}). Two crawlers from one IP get both throttled.\nIf that process is really gone, run again with --force.`);
+        process.exit(1);
+      }
+      console.log(alive ? `--force: ignoring the lock held by pid ${held.pid}.` : `The last run (pid ${held.pid}) ended without cleaning up. Taking over.`);
+    }
+  }
+  writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }));
+}
+
+function dropLock(file: string): void {
+  try {
+    unlinkSync(file);
+  } catch {
+    /* already gone */
+  }
+}
+
+// ---- The run ---------------------------------------------------------------------
+
+const BROWSER_GONE = /browser:|has been closed|Target closed|Browser closed|disconnected|crashed/i;
+const testName = (t: CaptureAsk['tests'][number]) => (t.name ? `"${t.name}"` : 'a test');
+
+async function main(): Promise<void> {
+  const o = parseArgs(process.argv.slice(2));
+  const day = new Date().toISOString().slice(0, 10);
+  const passFile = o.pass ?? path.join('data', 'ab-tests', `${day}.jsonl`);
+  if (!existsSync(passFile)) {
+    console.error(`No tests pass at ${passFile}. Run npm run ab-pass first, or name a pass with --pass.`);
+    process.exit(1);
+  }
+  let observations = await readLines<AbObservation>(passFile);
+  if (o.hosts.length) observations = observations.filter((x) => o.hosts.includes(plainHost(x.host)));
+  const polite = await Politeness.fromConfig();
+  const ledger = path.join(o.out, 'ab-captures.jsonl');
+  const tries = await readLines<CaptureTry>(ledger);
+  const hosts = [...new Set(observations.filter((x) => picturableTests(x).length).map((x) => plainHost(x.host)))];
+  const known = await knownPages(o.out, hosts);
+  const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit } });
+
+  const c = plan.counts;
+  console.log(`A/B captures ${day}, from ${passFile}: ${plan.asks.length} page(s) to capture, for ${plan.asks.reduce((n, a) => n + a.tests.length, 0)} test(s).`);
+  const rest = [
+    c.pictured && `${c.pictured} pictured already`,
+    c.today && `${c.today} tried today`,
+    c.givenUp && `${c.givenUp} tried ${AB_CAPTURE_LIMITS.tries} times (given up)`,
+    c.nowhere && `${c.nowhere} on no page where the capture would picture it`,
+    c.later && `${c.later} left for the next run`,
+  ].filter(Boolean);
+  if (rest.length) console.log(`  other tests: ${rest.join(', ')}`);
+  for (const n of plan.notes) console.log(`  ${n}`);
+  for (const a of plan.asks) console.log(`  ${a.url} · ${a.tests.map((t) => `${testName(t)} (${t.variations.length} versions)`).join(', ')}`);
+  if (o.dryRun) {
+    console.log('Dry run: nothing was visited.');
+    return;
+  }
+  if (!plan.asks.length) return;
+
+  await mkdir(o.out, { recursive: true });
+  const lock = path.join(o.out, 'crawl.lock');
+  const stopFile = path.join(o.out, 'crawl.stop');
+  takeLock(lock, o.force);
+  dropLock(stopFile); // a stop request left over from an earlier run
+  // New captures wait beside the captures folder until they are judged, never inside it: an import running
+  // meanwhile would take them. A run that was killed leaves its folder behind, cleared here.
+  const staging = path.join(archiveRoot(o.out), '.staging');
+  await rm(staging, { recursive: true, force: true });
+  // Chromium's scratch profile goes next to the captures, as the crawl's does.
+  const tmp = path.resolve(o.out, '.tmp');
+  await mkdir(tmp, { recursive: true });
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR = tmp;
+
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out: staging, styles: o.styles, clips: o.clips, sliders: o.sliders, product: o.product, play: o.play, interact: o.interact, abVersions: true };
+
+  // One browser for the run, replaced when it dies. Playwright's own Ctrl+C handling is off: it would kill the browser under the page in flight.
+  let browser: Browser | null = null;
+  let launching: Promise<Browser> | null = null;
+  const getBrowser = async (): Promise<Browser> => {
+    if (browser && browser.isConnected()) return browser;
+    if (!launching) {
+      const dead = browser;
+      browser = null;
+      launching = (async () => {
+        await dead?.close().catch(() => {});
+        const b = await chromium.launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+        browser = b;
+        launching = null;
+        return b;
+      })().catch((e) => {
+        launching = null;
+        throw e;
+      });
+    }
+    return launching;
+  };
+
+  let stopping = false;
+  const stop = () => {
+    if (stopping) {
+      dropLock(lock);
+      process.exit(130);
+    }
+    stopping = true;
+    console.log('\nStopping: the pages in flight finish first. Ctrl+C again to quit now.');
+  };
+  const isStopping = () => {
+    if (!stopping && existsSync(stopFile)) stop();
+    return stopping;
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+
+  let writes = Promise.resolve();
+  const write = (lines: CaptureTry[]) => (writes = writes.then(() => appendFile(ledger, lines.map((l) => `${JSON.stringify(l)}\n`).join(''))));
+
+  /** One page: captured aside, judged, then kept in place of its last capture or thrown away. */
+  async function captureOne(ask: CaptureAsk): Promise<{ r: PageResult | null; lines: CaptureTry[]; kept: boolean; dir: string | null }> {
+    const opts: CaptureOptions = { ...capture, host: ask.host, lane: laneFor('shopify') }; // Intelligems runs on Shopify stores only
+    let r: PageResult | null = null;
+    let error: string | null = null;
+    try {
+      r = await capturePage(await getBrowser(), ask.url, opts, polite);
+      if (r.status === 'failed' && r.reason && BROWSER_GONE.test(r.reason) && !isStopping()) r = await capturePage(await getBrowser(), ask.url, opts, polite);
+    } catch (e) {
+      error = (e as Error).message.split('\n')[0];
+    }
+    const settled = await settleCapture({ out: o.out, staging, day, ask, result: r, error, when: new Date() });
+    await write(settled.lines);
+    return { r, ...settled };
+  }
+
+  // A store's pages one after the other; stores side by side.
+  const stores = new Map<string, CaptureAsk[]>();
+  for (const a of plan.asks) stores.set(a.host, [...(stores.get(a.host) ?? []), a]);
+  const queue = [...stores.values()];
+  const total = plan.asks.length;
+  let finished = 0;
+  const keptDirs: string[] = [];
+  const worker = async () => {
+    for (let asks = queue.shift(); asks && !isStopping(); asks = queue.shift()) {
+      for (const ask of asks) {
+        if (isStopping()) break;
+        const t0 = Date.now();
+        const one = await captureOne(ask);
+        finished++;
+        if (one.dir) keptDirs.push(one.dir);
+        const what = one.lines.map((l) => `${testName(ask.tests.find((t) => t.experimentId === l.experimentId)!)}: ${l.outcome}${l.pictures ? ` (${l.pictures} picture(s))` : ''}${l.reason && l.outcome !== 'pictured' ? ` · ${l.reason.slice(0, 160)}` : ''}`);
+        console.log(`[${finished}/${total}] ${ask.url} · ${one.r ? `${one.r.status} · ${one.r.blocks} blocks` : 'failed'} · ${what.join(' · ')} · ${one.kept ? 'kept' : 'not kept'} · ${((Date.now() - t0) / 1000).toFixed(0)}s`);
+      }
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: Math.min(o.parallel, queue.length) }, worker));
+    await writes;
+  } finally {
+    await (browser as Browser | null)?.close().catch(() => {});
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    dropLock(lock);
+    dropLock(stopFile);
+  }
+
+  const kept = [...new Set(keptDirs)];
+  if (kept.length) await buildIndex(o.out).catch(() => 0);
+  console.log(`\n${finished} page(s) captured${stopping ? ' (stopped early)' : ''}: ${kept.length} kept with version pictures, ${finished - kept.length} thrown away (each page keeps its last capture). The tries are in ${ledger}.`);
+  if (!kept.length) return;
+  console.log(`\nNext, as after a crawl: the kept pages' pictures, then the pages into the database, where they wait in Incoming (run "ab-capture ${day}").`);
+  for (const line of nextSteps(kept, day)) console.log(line);
+}
+
+/**
+ * What to run, from the repository root, once a run kept pages: their pictures, then the pages into the database.
+ * The image pipeline and the importer each go through the whole folder they are given, so these name the pages
+ * kept rather than all of the captures folder; one run label, so the day's pages wait together in Incoming.
+ */
+export function nextSteps(dirs: string[], day: string): string[] {
+  const arg = (from: string, dir: string) => {
+    const p = path.relative(from, dir).split(path.sep).join('/');
+    return /\s/.test(p) ? `"${p}"` : p;
+  };
+  return [
+    ...dirs.map((d) => `npm run image-process -- ${arg('.', d)}`),
+    'cd platform',
+    ...dirs.map((d) => `npm run import -- ${arg('platform', d)} --run "ab-capture ${day}"`),
+  ];
+}
+
+// Run from the command line; imported by its tests, it runs nothing.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
