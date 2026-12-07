@@ -49,8 +49,8 @@ does three things:
   worked. Nothing else a shell does (`;`, `|`, `>`) is accepted.
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
-  - `import`, `retakes`, `recipes`, `ab-library`, `ab-import` and `ab-report`
-    run in `platform/`.
+  - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
+    `retake-run` and `retake-dispatch` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -69,6 +69,40 @@ After that the run ends green with a note, and the task carries on by itself:
 stops a crawl. The pages in flight finish first. ECS waits two minutes at most,
 then ends the task, and the stores still running go back in line at the next
 start.
+
+## Instant retakes
+
+Pressing **Retake page** in the review queue (or **Retake** in Incoming) starts
+the retake in AWS at once. Nobody runs a command for it.
+
+1. The retake review opens, and the database queues a job for its page
+   (migration 0035, the trigger on `block_reviews`).
+2. The dispatcher, the always-on service `sectionary-retake-dispatch`, sees
+   the job within 5 seconds. It starts the `sectionary-crawler` task (its
+   newest revision) with `retake-run --run <id>`. One run at a time: pages sent
+   while a run is going join it.
+3. The run plans the page from the reviewers' notes (the same plan as
+   `retakes --plan`), captures it into its own folder under `data/retakes/`,
+   uploads the pictures and imports it. Its own folder has its own lock, so a
+   retake runs while a long crawl goes on.
+4. The new capture waits in Incoming, like any capture.
+
+While it runs, the page's card shows the step, the time left and a bar. When it
+ends, a toast says so: **Retake done** (with a link to Incoming), or **Retake
+failed** with the reason and **Try again**. The time left starts from measured
+times (about 4 minutes for one page: 1½ to start the task, about 1 a page, and
+under 1 to upload and import) and then follows the typical retake of late.
+
+- **It follows the same rules** as `retakes`: a page whose retakes did not fix
+  it twice waits for a person, and the job says so instead of capturing it.
+- **A run that stops answering** (no heartbeat for 3 minutes, or its task
+  stopped) is closed by the dispatcher, and its pages fail with a note. Try
+  again queues them anew.
+- **Logs:** the run's under `crawler/`, the dispatcher's under `dispatch/`, both
+  in `/ecs/sectionary-crawler`.
+- **The dispatcher runs the crawler image it was set up with.** The runs
+  themselves always use the newest. After a change to `retake-dispatch`, run
+  the setup script again to move the dispatcher to the newest image.
 
 ## What is kept between runs
 
@@ -203,6 +237,11 @@ roles, security groups and file systems.
    `PASS <url>` when Chromium, the upload and CloudFront all work. It touches no
    store and no database.
 5. **Carry the computer's queue over** before the first crawl (above).
+6. **Instant retakes.** Once the Crawler workflow has run on a commit with the
+   retake code (any command, `crawl --report` will do), run
+   `bash crawler-setup.sh` again. It makes the role and the service
+   `sectionary-retake-dispatch` on that image. Migration 0035 must be applied
+   first (`cd platform && npm run db:migrate`).
 
 ## Cost
 
@@ -211,6 +250,9 @@ roles, security groups and file systems.
 - **EFS** costs about 33 cents a GB a month for files in use. Files untouched
   for 30 days move to Infrequent Access, which costs far less, and move back the
   first time they are read. Reading and writing cost a few cents a GB.
+- **Instant retakes:** the dispatcher is always on, at 0.25 vCPU and 1 GB:
+  about 14 dollars a month with its public address. Each retake run is a crawler task for a few
+  minutes, about 1 cent a page.
 - **The rest is small:** ECR keeps the last 10 images, about 1.5 GB each, and
   the logs are kept 30 days.
 
@@ -219,3 +261,6 @@ roles, security groups and file systems.
 Only Lane A runs the crawler against third-party stores (CONTRIBUTING.md). That
 does not change: in AWS the crawler still runs from one place, and starting the
 workflow is Lane A's job. Once it runs here, no computer crawls.
+
+The one exception is a retake a reviewer asks for (Instant retakes): the review
+starts it, one page at a time, through the same crawler and the same rules.

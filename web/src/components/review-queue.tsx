@@ -11,6 +11,7 @@ import { useWidth } from "@/lib/use-width";
 import { RetagPicker, ReviewLine } from "@/components/flag-control";
 import { SiteQueue } from "@/components/site-review-queue";
 import { DesignRateQueue } from "@/components/design-rate-queue";
+import { pokeRetakes, RetakeProgress, RetakeWatcher } from "@/components/retake-watcher";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
@@ -133,6 +134,8 @@ export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
         </Link>
       </div>
       {tab === "queue" ? <Queue /> : tab === "sites" ? <SiteQueue /> : tab === "design" ? <DesignRateQueue /> : <MyReviews />}
+      {/* Instant retakes (migration 0035): how each page's retake is getting on, and a toast when one is done. */}
+      <RetakeWatcher />
     </div>
   );
 }
@@ -247,6 +250,8 @@ function Queue() {
     setLast(key);
     setNotice(null);
     refreshCounts(600);
+    // A retake opened (Retake page, One more try, or a hide that needs one): its run starts in AWS within seconds.
+    if (out.retake || out.review.action === "retake") pokeRetakes();
     move(1);
   };
 
@@ -449,6 +454,8 @@ function Tile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
           <span className="block truncate text-[12px] text-muted-foreground">{whyOf(entry)}</span>
         )}
       </button>
+      {/* The page's retake on its way: the step, the time left and a bar, then done or failed. */}
+      <RetakeProgress host={b.host} url={b.pageUrl} compact className="px-0.5" />
     </li>
   );
 }
@@ -806,6 +813,7 @@ function Decision({
 
       {/* The decision itself, pinned under whatever the panel holds: the four things that can be done are always in reach. */}
       <div className="flex shrink-0 flex-col gap-2 border-t p-3">
+        <RetakeProgress host={entry.block.host} url={entry.block.pageUrl} />
         {confirm && !entry.result && <p className="text-[12px] text-pretty text-destructive">{confirm.message} Press H again to hide it anyway.</p>}
         {(hint ?? notice) && (
           <p role="status" className="text-[12px] text-pretty text-muted-foreground">

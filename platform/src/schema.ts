@@ -266,3 +266,25 @@ export const benchmarks = pgTable("benchmarks", {
   n: integer("n").notNull(), p25: real("p25"), p50: real("p50"), p75: real("p75"), shares: jsonb("shares"),
   computedAt: timestamp("computed_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.industry, t.pageType, t.viewport, t.metric] })]);
+
+// Instant retakes (migration 0035): a run in AWS (the sectionary-crawler task, command retake-run), one unfinished at a time,
+// and a job per page retake on its way, queued when a retake opens and done once its new capture is imported.
+export const retakeRuns = pgTable("retake_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), status: text("status").notNull().default("starting"), taskArn: text("task_arn"), note: text("note"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("retake_runs_live_uidx").on(sql`(${t.finishedAt} IS NULL)`).where(sql`finished_at IS NULL`)]);
+
+export const retakeJobs = pgTable("retake_jobs", {
+  id: uuid("id").primaryKey().defaultRandom(), host: text("host").notNull(), url: text("url").notNull(),
+  reviewId: uuid("review_id").references(() => blockReviews.id, { onDelete: "set null" }), requestedById: uuid("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+  // 'queued', 'starting', 'capturing', 'uploading', 'importing', then 'done' (captureId waits in Incoming) or 'failed' (note says why).
+  state: text("state").notNull().default("queued"), runId: uuid("run_id").references(() => retakeRuns.id, { onDelete: "set null" }),
+  attempt: smallint("attempt"), recipe: text("recipe"), note: text("note"), captureId: uuid("capture_id").references(() => captures.id, { onDelete: "set null" }),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(), startedAt: timestamp("started_at", { withTimezone: true }),
+  etaAt: timestamp("eta_at", { withTimezone: true }), finishedAt: timestamp("finished_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("retake_jobs_active_uidx").on(t.host, t.url).where(sql`state NOT IN ('done', 'failed')`),
+  index("retake_jobs_queued_idx").on(t.requestedAt).where(sql`state = 'queued'`), index("retake_jobs_updated_idx").on(t.updatedAt),
+]);

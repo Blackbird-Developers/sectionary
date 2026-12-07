@@ -22,7 +22,11 @@
 #     person hands the task a file, such as a computer's queue for queue-copy-in (docs/CRAWLER-AWS.md);
 #   - the secret sectionary/crawler;
 #   - on the deploy role sectionary-github-deploy: the policy sectionary-crawler-github-policy, and sessions of up to
-#     six hours, so a GitHub run can follow a long crawl.
+#     six hours, so a GitHub run can follow a long crawl;
+#   - instant retakes: role sectionary-retake-dispatch (may start the crawler task, and nothing else) and the always-on
+#     ECS service sectionary-retake-dispatch (0.25 vCPU, 1 GB, about $14 a month), which starts a retake run within
+#     seconds of a page being sent for a retake. It runs the newest sectionary-crawler image: so the Crawler workflow
+#     must have run once since the retake code was merged, and this script runs again to move it to a newer image.
 # Then it prints the four repository variables the Crawler workflow needs.
 set -euo pipefail
 export AWS_REGION=eu-west-1 AWS_DEFAULT_REGION=eu-west-1 AWS_PAGER=""
@@ -32,6 +36,7 @@ SECRET=sectionary/crawler
 LOG_GROUP=/ecs/sectionary-crawler
 HANDOVER=sectionary-crawler-handover-944851228389
 DEPLOY_ROLE=sectionary-github-deploy
+DISPATCH=sectionary-retake-dispatch
 SESSION=21600
 CHECK=no
 case "${1:-}" in
@@ -149,6 +154,39 @@ cat > "$DIR/sectionary-crawler-github-policy.json" <<'JSON'
   ]
 }
 JSON
+cat > "$DIR/sectionary-crawler-dispatch-policy.json" <<'JSON'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartARetakeRun",
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": [
+        "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler",
+        "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler:*"
+      ],
+      "Condition": { "ArnEquals": { "ecs:cluster": "arn:aws:ecs:eu-west-1:944851228389:cluster/sectionary" } }
+    },
+    {
+      "Sid": "FollowIt",
+      "Effect": "Allow",
+      "Action": "ecs:DescribeTasks",
+      "Resource": "arn:aws:ecs:eu-west-1:944851228389:task/sectionary/*"
+    },
+    {
+      "Sid": "PassOnlyTheTwoCrawlerRoles",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::944851228389:role/sectionary-crawler-task",
+        "arn:aws:iam::944851228389:role/sectionary-crawler-execution"
+      ],
+      "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
+    }
+  ]
+}
+JSON
 
 step "Account and region"
 [ "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT" ] || fail "this is not account $ACCOUNT"
@@ -191,6 +229,11 @@ fi
 has_secret=no
 aws secretsmanager describe-secret --secret-id "$SECRET" >/dev/null 2>&1 && has_secret=yes
 session=$(aws iam get-role --role-name "$DEPLOY_ROLE" --query Role.MaxSessionDuration --output text)
+has_dispatch_role=no
+aws iam get-role --role-name "$DISPATCH" >/dev/null 2>&1 && has_dispatch_role=yes
+dispatch_service=$(aws ecs describe-services --cluster sectionary --services "$DISPATCH" \
+  --query "services[?status=='ACTIVE'] | [0].runningCount" --output text 2>/dev/null || echo None)
+crawler_image=$(aws ecs describe-task-definition --task-definition "$NAME" --query 'taskDefinition.containerDefinitions[0].image' --output text 2>/dev/null || echo None)
 
 said() { if [ "$1" = yes ] || { [ "$1" != no ] && [ "$1" != None ]; }; then echo "there${2:+ ($2)}"; else echo "to make"; fi; }
 step "What is there"
@@ -205,6 +248,9 @@ note "access point $NAME:            $(said "$AP" "$AP")"
 note "S3 bucket $HANDOVER: $(said $has_bucket)"
 note "secret $SECRET:                $(said $has_secret)"
 note "deploy role's longest session:         $((session / 60)) minutes (wanted: $((SESSION / 60)))"
+note "role $DISPATCH:         $(said $has_dispatch_role)"
+note "service $DISPATCH:      $(said "$dispatch_service" "$dispatch_service running")"
+note "newest crawler image:   ${crawler_image##*/}"
 note "The policies are written again either way."
 if [ "$CHECK" = yes ]; then
   step "Check only: nothing was asked and nothing changed."
@@ -348,6 +394,57 @@ if [ "$session" -lt "$SESSION" ]; then
   note "its sessions may now last $((SESSION / 3600)) hours (it was $((session / 60)) minutes), so a run can follow a long crawl"
 else
   note "its sessions may last $((session / 60)) minutes already"
+fi
+
+step "Instant retakes: the dispatcher $DISPATCH starts a retake run when a page is sent for a retake"
+role "$DISPATCH" "Instant retakes: starts the sectionary-crawler task when a page is sent for a retake (docs/CRAWLER-AWS.md)"
+inline "$DISPATCH" "$NAME-dispatch-policy"
+if [ "$crawler_image" = None ] || [ -z "$crawler_image" ]; then
+  note "there is no $NAME task yet: run the Crawler workflow once (crawl --report), then this again, to start the dispatcher"
+else
+  secret_arn=$(aws secretsmanager describe-secret --secret-id "$SECRET" --query ARN --output text)
+  # The crawler's image and execution role, its own role, and no file system: CRAWLER_STATE points at a scratch
+  # folder, not /mnt/crawler. A new IAM role can take a few seconds to be usable, hence the retries.
+  jq -n --arg family "$DISPATCH" --arg image "$crawler_image" --arg secret "$secret_arn:DATABASE_URL::" \
+    --arg subnets "$SUBNETS" --arg sg "$TASK_SG" --arg logs "$LOG_GROUP" --arg account "$ACCOUNT" '{
+      family: $family,
+      taskRoleArn: "arn:aws:iam::\($account):role/\($family)",
+      executionRoleArn: "arn:aws:iam::\($account):role/sectionary-crawler-execution",
+      networkMode: "awsvpc", requiresCompatibilities: ["FARGATE"],
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
+      cpu: "256", memory: "1024",
+      containerDefinitions: [{
+        name: "dispatch", image: $image, essential: true, stopTimeout: 30,
+        command: ["retake-dispatch"],
+        environment: [
+          { name: "AWS_REGION", value: "eu-west-1" },
+          { name: "CRAWLER_STATE", value: "/tmp/crawler-state" },
+          { name: "CRAWLER_SUBNETS", value: $subnets },
+          { name: "CRAWLER_SECURITY_GROUP", value: $sg },
+          { name: "RETAKE_CLUSTER", value: "sectionary" },
+          { name: "RETAKE_TASK_FAMILY", value: "sectionary-crawler" }
+        ],
+        secrets: [{ name: "DATABASE_URL", valueFrom: $secret }],
+        logConfiguration: { logDriver: "awslogs", options: { "awslogs-group": $logs, "awslogs-region": "eu-west-1", "awslogs-stream-prefix": "dispatch" } }
+      }]
+    }' > "$DIR/dispatch-task.json"
+  for try in 1 2 3 4 5 6; do
+    revision=$(aws ecs register-task-definition --cli-input-json "file://$DIR/dispatch-task.json" --query taskDefinition.taskDefinitionArn --output text 2>"$DIR/err") && break
+    [ "$try" = 6 ] && fail "could not register the $DISPATCH task: $(cat "$DIR/err")"
+    sleep 10
+  done
+  note "task ${revision##*/} registered, on the image ${crawler_image##*/}"
+  network="awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$TASK_SG],assignPublicIp=ENABLED}"
+  if [ "$dispatch_service" != None ] && [ -n "$dispatch_service" ]; then
+    aws ecs update-service --cluster sectionary --service "$DISPATCH" --task-definition "$revision" --desired-count 1 \
+      --network-configuration "$network" --force-new-deployment >/dev/null
+    note "service $DISPATCH moved to it"
+  else
+    aws ecs create-service --cluster sectionary --service-name "$DISPATCH" --task-definition "$revision" --desired-count 1 \
+      --launch-type FARGATE --network-configuration "$network" \
+      --deployment-configuration "minimumHealthyPercent=0,maximumPercent=100" >/dev/null
+    note "service $DISPATCH made: one small task, always on; its log is in $LOG_GROUP under dispatch/"
+  fi
 fi
 
 step "For GitHub, the repository's variables"

@@ -7,6 +7,7 @@ import type { Block } from "@/contracts/block";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { FlagControl } from "@/components/flag-control";
+import { pokeRetakes, RetakeProgress, RetakeWatcher } from "@/components/retake-watcher";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { issueLabel } from "@/lib/review-rules";
@@ -209,6 +210,8 @@ export function IncomingQueue() {
             onMove={move} onDecided={(o) => { onDecided(o); }} />
         )}
       </Dialog>
+      {/* Instant retakes (migration 0035): a page sent for a retake is captured again in AWS within minutes. */}
+      <RetakeWatcher />
     </div>
   );
 }
@@ -284,6 +287,7 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
         <p className="text-muted-foreground">{against(page)} · {count(page.blocks, "block")}</p>
         {issues.length > 0 && <p className="flex flex-wrap gap-1">{issues.map((i) => <Chip key={i} tone="bad">{i}</Chip>)}</p>}
         {page.status !== "pending" && !result && <p className="text-muted-foreground">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewNote ? `: ${page.reviewNote}` : ""}</p>}
+        <RetakeProgress host={page.host} url={page.url} compact />
       </div>
     </button>
   );
@@ -343,6 +347,7 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
       const out = await incomingApi.decide(page.id, body);
       setAsk(null);
       onDecided(out);
+      if (out.status === "retake") pokeRetakes();
       void load();
     } catch (e) {
       // The capture is the one users see and has nothing to fall back to: say what taking it down does, and ask again.
@@ -476,6 +481,7 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
             </form>
           ) : (
             <>
+              <RetakeProgress host={page.host} url={page.url} />
               <div className="flex flex-wrap gap-2">
                 <Button disabled={busy || status === "approved"} onClick={approve}><Check /> Approve <Key>A</Key></Button>
                 <Button variant="outline" disabled={busy || status === "retake"} onClick={() => start("retake")}><RotateCcw /> Retake <Key>R</Key></Button>
