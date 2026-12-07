@@ -3,7 +3,7 @@ import type { Block } from "@/contracts/block";
 import type { BlockStyle, OutlineNode } from "@/contracts/manifest";
 import { BLOCKS_SRC } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 
 type Sql = ReturnType<typeof database>;
 
@@ -269,11 +269,11 @@ export async function facetCounts(sql: Sql, f: BlockFilters, ids?: string[]): Pr
   );
   const parts = [sql`SELECT '#total' AS key, NULL::text AS value, count(*)::int AS count FROM r WHERE ${others(null)}`, ...FILTER_KEYS.map(facet), ...near];
   // The A/B test state of each block joined in (valueOf "ab"): a hash join, however many blocks tests change.
-  const rows = await sql`WITH r AS MATERIALIZED (
+  const rows = await limited(sql`WITH r AS MATERIALIZED (
       SELECT ${columns} FROM wall_shown w
       LEFT JOIN unnest(${pgArray(ab.ids)}::uuid[], ${pgArray(ab.states)}::text[]) AS ab(id, state) ON ab.id = w.id
       ${ids ? sql`WHERE w.id=ANY(${pgArray(ids)}::uuid[])` : sql``}
-    ) ${parts.reduce((all, next) => sql`${all} UNION ALL ${next}`)}`;
+    ) ${parts.reduce((all, next) => sql`${all} UNION ALL ${next}`)}`);
 
   const tallies = new Map<string, Map<string, number>>();
   const nearMiss: Record<string, number> = {};

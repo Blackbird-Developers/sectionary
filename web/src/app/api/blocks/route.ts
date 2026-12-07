@@ -1,4 +1,4 @@
-import { apiError, database, PUBLIC_CACHE } from "@/server/db";
+import { apiError, database, forRequest, limited, PUBLIC_CACHE } from "@/server/db";
 import { cachedJson, keyOf } from "@/server/response-cache";
 import { blockColumns, facetCounts, readFilters, toBlock, wallJoins, wallWhere, withColours } from "@/server/blocks";
 import { withAbTests } from "@/server/ab-tests";
@@ -52,8 +52,9 @@ export async function GET(request: Request) {
     const gated = await allowedFilters(request, readFilters(url));
     // An answer every visitor gets alike is kept in memory (server/response-cache.ts):
     // on AWS no CDN keeps it, and building one takes the database seconds.
+    // A personal answer is this browser's alone: its reads stop when it leaves (db.ts forRequest).
     if (gated.personal) {
-      const { body, headers } = await answer(url, sql, gated.f);
+      const { body, headers } = await forRequest(request, () => answer(url, sql, gated.f));
       return Response.json(body, { headers: { ...PRIVATE, ...headers } });
     }
     return await cachedJson(keyOf(url), PUBLIC_CACHE, () => answer(url, sql, gated.f), request);
@@ -118,9 +119,9 @@ async function answer(url: URL, sql: ReturnType<typeof database>, filters: Block
       ORDER BY ${turn}, w.store_order, w.id LIMIT ${limit} OFFSET ${offset}`;
   // Without facets the total is its own count, run alongside the page rather than after it.
   const [rows, counts, counted] = await Promise.all([
-    rowsQuery,
+    limited(rowsQuery),
     first ? facetCounts(sql, f) : null,
-    first ? null : sql`SELECT count(*)::int AS total FROM wall_shown w WHERE ${wallWhere(sql, f)}`,
+    first ? null : limited(sql`SELECT count(*)::int AS total FROM wall_shown w WHERE ${wallWhere(sql, f)}`),
   ]);
   const total = counts?.total ?? (counted![0].total as number);
   const items = rows.map(toBlock);

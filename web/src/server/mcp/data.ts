@@ -1,4 +1,4 @@
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 import { blockJoins, blockWhere, LIVE, UUID, withColours, type BlockFilters } from "@/server/blocks";
 import { searchBlocks, type ExtraWhere } from "@/server/search";
 import { latestPages, STORE_SHOWN, TIER_ORDER, toStore } from "@/server/sites";
@@ -163,8 +163,8 @@ export async function findBlocks(s: BlockSearch): Promise<{ items: McpBlock[]; t
   const where = extra ? sql`${blockWhere(sql, f)} AND ${extra}` : blockWhere(sql, f);
   const order = f.host?.length ? sql`s.host, p.type, p.url, b.viewport, b.block_index, b.id` : DESIGN_FIRST(sql);
   const [rows, [{ total }]] = await Promise.all([
-    sql`SELECT ${MCP_COLUMNS(sql)} FROM ${blockJoins(sql)} WHERE ${where} ORDER BY ${order} LIMIT ${s.limit} OFFSET ${s.offset}`,
-    sql`SELECT count(*)::int AS total FROM ${blockJoins(sql)} WHERE ${where}`,
+    limited(sql`SELECT ${MCP_COLUMNS(sql)} FROM ${blockJoins(sql)} WHERE ${where} ORDER BY ${order} LIMIT ${s.limit} OFFSET ${s.offset}`),
+    limited(sql`SELECT count(*)::int AS total FROM ${blockJoins(sql)} WHERE ${where}`),
   ]);
   return { items: rows.map((r) => toMcpBlock(r, s.origin, s.full)), total, hasMore: s.offset + rows.length < total };
 }
@@ -257,7 +257,7 @@ export async function libraryFacts(): Promise<{
   const [pageTypes, platforms, [counts]] = await Promise.all([
     sql`SELECT type AS value, count(*)::int AS n FROM pages WHERE live_capture_id IS NOT NULL GROUP BY type ORDER BY n DESC`,
     sql`SELECT platform AS value, count(*)::int AS n FROM sites WHERE platform IS NOT NULL AND ${STORE_SHOWN(sql)} GROUP BY platform ORDER BY n DESC`,
-    sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved'`,
+    limited(sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved'`),
   ]);
   return {
     pageTypes: pageTypes.map((r) => ({ value: String(r.value), pages: Number(r.n) })),

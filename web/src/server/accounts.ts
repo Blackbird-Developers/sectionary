@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Account, Plan } from "@/contracts/api";
-import { database, pgArray } from "@/server/db";
+// Sign-in and account checks have connections of their own, so slow block lists never hold them up (db.ts).
+import { authDatabase as database, pgArray } from "@/server/db";
 
 // Accounts and sessions (SEC-27). Supabase proves the email address (see
 // supabase-auth.ts); from then on the browser holds our own session: a random

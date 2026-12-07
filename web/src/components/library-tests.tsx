@@ -49,8 +49,8 @@ type Answer = {
   next: number | null;
 };
 
-const ask = (query: string, offset = 0) =>
-  fetch(`/api/tests?${query}${offset ? `${query ? "&" : ""}offset=${offset}` : ""}`).then(
+const ask = (query: string, offset = 0, signal?: AbortSignal) =>
+  fetch(`/api/tests?${query}${offset ? `${query ? "&" : ""}offset=${offset}` : ""}`, { signal }).then(
     async (r) => ({ status: r.status, data: r.ok ? ((await r.json()) as LibraryTests) : null }),
     () => ({ status: 0, data: null }),
   );
@@ -75,9 +75,12 @@ export function LibraryTestsView() {
   useEffect(() => {
     if (!API_MODE || following) return;
     let alive = true;
-    ask(query).then(({ status: code, data }) => alive && setAnswer({ key: query, status: code, data, tests: data?.tests ?? [], next: data?.next ?? null }));
+    // Leaving drops the request too, so the server stops its reads instead of finishing them for nobody.
+    const leave = new AbortController();
+    ask(query, 0, leave.signal).then(({ status: code, data }) => alive && setAnswer({ key: query, status: code, data, tests: data?.tests ?? [], next: data?.next ?? null }));
     return () => {
       alive = false;
+      leave.abort();
     };
   }, [query, following]);
 

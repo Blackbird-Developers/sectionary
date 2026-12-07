@@ -1,6 +1,6 @@
 import type postgres from "postgres";
 import { anyBlockJoins, blockColumns, LIVE, toBlock, UUID } from "@/server/blocks";
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 import { refreshWallSoon } from "@/server/wall";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
@@ -562,8 +562,8 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
   }[q.source];
   const limit = Math.min(Math.max(Math.trunc(q.limit ?? 20), 1), 50), offset = Math.max(Math.trunc(q.offset ?? 0), 0);
   const [picked, [{ total }]] = await Promise.all([
-    sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
-    sql`SELECT count(*)::int AS total ${pile.from}`,
+    limited(sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`),
+    limited(sql`SELECT count(*)::int AS total ${pile.from}`),
   ]);
   const ids = [...new Set(picked.map((r) => r.block_id as string))];
   if (!ids.length) return { items: [], total: total as number };

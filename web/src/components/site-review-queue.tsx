@@ -143,10 +143,10 @@ export function SiteQueue() {
     return () => window.clearTimeout(countsTimer.current);
   }, [refreshCounts]);
   const query = useCallback(
-    (offset: number) => {
+    (offset: number, signal?: AbortSignal) => {
       const params = new URLSearchParams({ source, limit: String(BATCH), offset: String(offset) });
       if (host) params.set("host", host);
-      return siteReviewApi.queue(params);
+      return siteReviewApi.queue(params, signal);
     },
     [source, host],
   );
@@ -155,7 +155,9 @@ export function SiteQueue() {
 
   useEffect(() => {
     let alive = true;
-    query(0).then(
+    // Leaving drops the request too, so the server stops its reads instead of finishing them for nobody.
+    const leave = new AbortController();
+    query(0, leave.signal).then(
       (r) => {
         if (!alive) return;
         setEntries(r.items);
@@ -170,6 +172,7 @@ export function SiteQueue() {
     );
     return () => {
       alive = false;
+      leave.abort();
     };
   }, [query, queryKey]);
 
