@@ -1,4 +1,4 @@
--- Migration 29: following stores (A/B test tracking brief, "Later": an alert when a followed store starts or
+-- Migration 34: following stores (A/B test tracking brief, "Later": an alert when a followed store starts or
 -- ends a test, and a section in the weekly digest).
 --
 -- store_follows          One row per account and store it follows. Any signed-in account may follow up to 200

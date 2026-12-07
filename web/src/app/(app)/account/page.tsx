@@ -135,7 +135,7 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
       />
       </div>
 
-      {/* The email about the stores the account follows (A/B tests, Following). Draws nothing before migration 29 runs. */}
+      {/* The email about the stores the account follows (A/B tests, Following). Draws nothing before migration 34 runs. */}
       <div id="emails" className="scroll-mt-20 empty:hidden">
         <FollowEmailCard />
       </div>

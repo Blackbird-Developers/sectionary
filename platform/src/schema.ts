@@ -97,13 +97,13 @@ export const users = pgTable("users", {
   lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
   // May review blocks (migration 22). Set by hand; checked on the server by every review route.
   isStaff: boolean("is_staff").notNull().default(false),
-  // Following stores (migration 29): when the account last looked at its alerts, what it gets by email about the
+  // Following stores (migration 34): when the account last looked at its alerts, what it gets by email about the
   // stores it follows ('weekly', 'daily' or 'off') and when the last of those emails went out.
   alertsSeenAt: timestamp("alerts_seen_at", { withTimezone: true }), followEmail: text("follow_email").notNull().default("weekly"),
   followEmailAt: timestamp("follow_email_at", { withTimezone: true }), ...timestamps,
 }, (t) => [uniqueIndex("users_email_uidx").on(sql`lower(${t.email})`), index("users_paddle_customer_idx").on(t.paddleCustomerId), index("users_paddle_subscription_idx").on(t.paddleSubscriptionId),
   check("users_follow_email_check", sql`${t.followEmail} IN ('weekly', 'daily', 'off')`)]);
-// The stores an account follows (migration 29): alerts when one starts or ends an A/B test, and the weekly digest.
+// The stores an account follows (migration 34): alerts when one starts or ends an A/B test, and the weekly digest.
 export const storeFollows = pgTable("store_follows", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }),
