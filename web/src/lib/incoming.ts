@@ -23,6 +23,8 @@ export type IncomingPage = {
   host: string; url: string; type: string; title: string | null;
   capturedAt: string; importedAt: string; run: string | null;
   status: CaptureStatus; pile: IncomingPile; findings: IncomingFinding[];
+  /** The crawler's answer to a retake of the page that nobody has judged yet (waiting pages only). */
+  retaken: boolean;
   blocks: number; desktop: string | null; mobile: string | null;
   /** It is the capture users see of its page (approved, and the newest approved one). */
   isLive: boolean;
@@ -36,6 +38,8 @@ export type IncomingStore = { host: string; brand: string; /** No page of the st
 export type IncomingRun = { run: string; pages: number; stores: number; problems: number; unsure: number; clean: number; since: string; overdue: number };
 export type IncomingSummary = {
   waiting: number; problems: number; unsure: number; clean: number;
+  /** Waiting pages that are the crawler's answer to a retake nobody has judged yet: shown first. */
+  retaken: number;
   /** When the capture that has waited longest was imported, and how many have waited over `overdueDays`. */
   oldest: string | null; overdue: number; overdueDays: number;
   runs: IncomingRun[];

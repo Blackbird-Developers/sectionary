@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, RotateCcw, Undo2, X } from "lucide-react";
 import type { Block } from "@/contracts/block";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { FlagControl } from "@/components/flag-control";
-import { pokeRetakes, RetakeProgress, RetakeWatcher } from "@/components/retake-watcher";
+import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
+import { PileCards, type Pile } from "@/components/pile-cards";
+import { pokeReviewSteps } from "@/components/review-frame";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { issueLabel } from "@/lib/review-rules";
@@ -17,11 +18,11 @@ import {
 } from "@/lib/incoming";
 
 /**
- * /review/incoming · the staff screen where new captures wait (block-review brief section 8).
- * Nothing the harvester brings in is shown to users until a page is approved here.
+ * /review/incoming · step 1 of Blocks (lib/review-steps.ts): the staff screen where new captures wait
+ * (block-review brief section 8). Nothing the harvester brings in is shown to users until a page is approved here.
  *
- * Sorted before a person looks: by harvest run, then into three piles (problems found, AI unsure,
- * looks clean), then by store. A page opens large: its full-page screenshot with every block cut
+ * Sorted before a person looks: pages back from a retake first (their own pile while there are any), then by
+ * harvest run, into three piles (problems found, AI unsure, looks clean), then by store. A page opens large: its full-page screenshot with every block cut
  * drawn over it, at desktop and mobile width, and for a recapture the version users see now beside
  * it. In that view the keyboard decides: A approve, R retake, X reject, arrows to move, Esc to close.
  * Retake and reject ask why. A block cut can be picked to hide it from the wall or fix its type
@@ -35,6 +36,15 @@ const PILE_ABOUT: Record<IncomingPile, string> = {
   unsure: "Pages with a block an AI review was not sure of.",
   clean: "Pages nothing was found on. An AI pass does not run on new captures yet, so this means the capture rules found nothing: spot-check a few, then approve the rest by store or by run.",
 };
+/** "back": the pages back from a retake, whatever their pile. */
+type PileKey = IncomingPile | "back";
+const PILE_CARDS: Record<PileKey, Pile<PileKey>> = {
+  back: { key: "back", label: "Back from a retake", sub: "Did the retake fix the page?" },
+  problems: { key: "problems", label: PILE_LABEL.problems, sub: "Something was found. Look first." },
+  unsure: { key: "unsure", label: PILE_LABEL.unsure, sub: "The AI was not sure of a block." },
+  clean: { key: "clean", label: PILE_LABEL.clean, sub: "Nothing found. Spot-check, approve." },
+};
+const BACK_ABOUT = "Pages the crawler captured again after a retake. Approve one if the retake fixed the page. Retake it again if not: after 2 tries it waits for a person in step 3, Retakes.";
 const STORES = 12;
 const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const daysSince = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
@@ -45,7 +55,13 @@ export function IncomingQueue() {
   const [summary, setSummary] = useState<IncomingSummary | null>(null);
   const [view, setView] = useState<View>("pending");
   const [run, setRun] = useState<string | null>(null);
-  const [pile, setPile] = useState<IncomingPile>("problems");
+  const [pile, setPileTo] = useState<PileKey>("problems");
+  // Pages back from a retake are looked at first: their pile opens by itself while there are any, until one is picked.
+  const picked = useRef(false);
+  const setPile = (key: PileKey) => {
+    picked.current = true;
+    setPileTo(key);
+  };
   const [stores, setStores] = useState<IncomingStore[]>([]);
   const [total, setTotal] = useState(0);
   // Which view, pile and run the loaded stores answer; until it matches what is asked for, the list is loading.
@@ -56,12 +72,16 @@ export function IncomingQueue() {
   const [bulk, setBulk] = useState<{ busy: boolean; said: string | null }>({ busy: false, said: null });
   const [attempt, setAttempt] = useState(0);
 
-  const refreshSummary = useCallback(() => incomingApi.summary().then(setSummary, () => {}), []);
+  const refreshSummary = useCallback(() => incomingApi.summary().then((s) => {
+    setSummary(s);
+    if (!picked.current && s.retaken > 0) setPileTo("back");
+    picked.current = true;
+  }, () => {}), []);
   useEffect(() => { void refreshSummary(); }, [refreshSummary]);
 
   const params = useCallback((offset: number) => {
     const q = new URLSearchParams({ limit: String(STORES), offset: String(offset) });
-    if (view === "pending") { q.set("pile", pile); if (run != null) q.set("run", run); } else q.set("status", view);
+    if (view === "pending") { if (pile === "back") q.set("back", "1"); else q.set("pile", pile); if (run != null) q.set("run", run); } else q.set("status", view);
     return q;
   }, [view, pile, run]);
 
@@ -86,6 +106,7 @@ export function IncomingQueue() {
   const onDecided = (outcome: IncomingOutcome) => {
     setResults((r) => ({ ...r, [outcome.id]: outcome }));
     void refreshSummary();
+    pokeReviewSteps();
   };
 
   /** Approve every clean page of a store or of the run shown, a batch per request until none is left. */
@@ -106,6 +127,7 @@ export function IncomingQueue() {
       setBulk({ busy: false, said: `Stopped after ${approved}: ${(e as Error).message}` });
     }
     void refreshSummary();
+    pokeReviewSteps();
     setAttempt((x) => x + 1);
   };
 
@@ -114,9 +136,8 @@ export function IncomingQueue() {
   const cleanHere = shown ? shown.clean : 0;
 
   return (
-    <div className="flex flex-col gap-3 py-2">
+    <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-end gap-x-6 gap-y-2 border-b">
-        <h1 className="pb-2 font-heading text-[20px] font-extrabold tracking-[-0.03em]">Incoming</h1>
         <div role="tablist" aria-label="Incoming" className="flex gap-5">
           {(["pending", "rejected", "retake", "approved"] as const).map((v) => (
             <button key={v} type="button" role="tab" aria-selected={view === v} onClick={() => setView(v)}
@@ -127,9 +148,6 @@ export function IncomingQueue() {
             </button>
           ))}
         </div>
-        <Link href="/review" className="ml-auto mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-          Back to the review queue
-        </Link>
       </div>
 
       {summary && <Waiting summary={summary} />}
@@ -143,12 +161,16 @@ export function IncomingQueue() {
               {runs.map((r) => <Pill key={r.run} on={run === r.run} onClick={() => setRun(r.run)} label={r.run || "No run"} n={r.pages} />)}
             </div>
           )}
-          <div className="flex flex-wrap items-center gap-1.5">
-            {INCOMING_PILES.map((p) => <Pill key={p} on={pile === p} onClick={() => setPile(p)} label={PILE_LABEL[p]} n={shown ? shown[p] : undefined} />)}
-          </div>
+          <PileCards
+            label="Incoming piles"
+            todo={[...((summary?.retaken ?? 0) > 0 || pile === "back" ? [PILE_CARDS.back] : []), ...INCOMING_PILES.map((p) => PILE_CARDS[p])]}
+            value={pile}
+            counts={shown ? { back: summary?.retaken ?? 0, problems: shown.problems, unsure: shown.unsure, clean: shown.clean } : null}
+            onPick={setPile}
+          />
           <div className="flex flex-wrap items-start justify-between gap-3">
             <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">
-              {PILE_ABOUT[pile]}{runs.length === 1 && <> Harvest run: <span className="text-foreground">{runs[0].run || "no run"}</span>.</>}
+              {pile === "back" ? BACK_ABOUT : PILE_ABOUT[pile]}{runs.length === 1 && <> Harvest run: <span className="text-foreground">{runs[0].run || "no run"}</span>.</>}
             </p>
             {pile === "clean" && cleanHere > 0 && (
               <Button size="sm" disabled={bulk.busy} onClick={() => void approveClean(run != null ? { run } : runs.length === 1 ? { run: runs[0].run } : {}, cleanHere)}
@@ -175,7 +197,7 @@ export function IncomingQueue() {
         <p className="rounded-xl border bg-card p-10 text-center text-[14px] text-muted-foreground">Loading…</p>
       ) : stores.length === 0 ? (
         <p className="rounded-xl border bg-card p-10 text-center text-[14px] text-muted-foreground">
-          {view === "pending" ? (summary?.waiting ? `Nothing in “${PILE_LABEL[pile]}”${run != null ? " for this run" : ""}.` : "Nothing waits for approval.") : "Nothing here in the last fortnight."}
+          {view === "pending" ? (summary?.waiting ? `Nothing in “${PILE_CARDS[pile].label}”${run != null ? " for this run" : ""}.` : "Nothing waits for approval.") : "Nothing here in the last fortnight."}
         </p>
       ) : (
         <div className="flex flex-col gap-5">
@@ -210,8 +232,6 @@ export function IncomingQueue() {
             onMove={move} onDecided={(o) => { onDecided(o); }} />
         )}
       </Dialog>
-      {/* Instant retakes (migration 0035): a page sent for a retake is captured again in AWS within minutes. */}
-      <RetakeWatcher />
     </div>
   );
 }
@@ -285,7 +305,12 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
           <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{pathOf(page.url)}</span>
         </p>
         <p className="text-muted-foreground">{against(page)} · {count(page.blocks, "block")}</p>
-        {issues.length > 0 && <p className="flex flex-wrap gap-1">{issues.map((i) => <Chip key={i} tone="bad">{i}</Chip>)}</p>}
+        {(page.retaken || issues.length > 0) && (
+          <p className="flex flex-wrap gap-1">
+            {page.retaken && <Chip tone="new">Back from a retake</Chip>}
+            {issues.map((i) => <Chip key={i} tone="bad">{i}</Chip>)}
+          </p>
+        )}
         {page.status !== "pending" && !result && <p className="text-muted-foreground">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewNote ? `: ${page.reviewNote}` : ""}</p>}
         <RetakeProgress host={page.host} url={page.url} compact />
       </div>
