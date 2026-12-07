@@ -146,6 +146,50 @@ an invalid request and retried by the next run.
 `npm test` covers parsing, validation, the cost cap, partial failures and
 idempotent storage (against PGlite with every migration applied).
 
+## A/B tests (AB-04, AB-05)
+
+Migration `0032_ab_tests.sql` adds `ab_observations` (one row per store per
+pass), `ab_experiments`, `ab_variations` and `ab_version_shots`. The crawler's
+tests pass writes `data/ab-tests/<day>.jsonl` (the shape is
+`web/src/contracts/ab-tests.ts`, the sample
+`fixtures/ab-tests/observations.jsonl`; the daily run is in the root README,
+"The A/B tests pass"). `ab_version_shots` holds our own pictures of each
+version of a test, made during a capture (the manifest's `abVersions`):
+`npm run import` writes them with the capture's blocks, one row per picture,
+and replaces them when the capture is imported again.
+
+```
+npm run ab-library               # ../data/ab-tests/library.csv: the stores for the pass (library, less block list and take-downs)
+npm run ab-import                # every .jsonl under ../data/ab-tests, or -- <file or folder>; safe to re-run
+npm run ab-report                # readable tools, stores testing, refusals, the tools worth a reader next
+npm run ab-report -- --stores    # and each store testing now, test by test (--json for the numbers alone)
+```
+
+The importer takes each store's passes oldest first: first and last seen,
+`ended` after three passes in a row that could tell and did not find the test,
+the configuration kept only when it changed. It deletes every row of a store on
+the block list or with a take-down request that was not rejected. The web
+app's role reads no row of the tables (RLS on, no policy) and not the raw
+`config` column at all: it reads the view `ab_tests_shown`, which applies the
+brief's display rules (content, redirect and theme tests that were live for
+shoppers; never price, shipping or offer; never a store with a take-down
+request; never the tools' ids or the configuration). The pictures it reads
+through the view `ab_version_shots_shown`, which keeps only pictures of tests
+`ab_tests_shown` shows and gives our ids, never the tools'. The block viewer's
+A/B test badge and panel read both through `GET /api/blocks/[id]/tests`, the
+store page's "A/B tests" tab through `GET /api/sites/[host]/tests`, the
+library's "A/B tests" page through `GET /api/tests`, and the wall's A/B test filter through `GET /api/blocks`
+with `ab` (it reads `wall_shown` for the blocks the tests change; docs/CONTRACTS.md). What a store kept once a test
+ended is read from the first approved capture of its pages after the end, when the API answers (no table of its
+own). Write the report's numbers down before more screens are
+built on it (brief, "Done means").
+
+Migration `0033_store_follows.sql` adds `store_follows` (the stores each account follows, at most 200, gone with the
+account or the store) and three `users` columns for what it hears about them: `alerts_seen_at` (when it last looked
+at its alerts), `follow_email` (`weekly`, the default, `daily` or `off`) and `follow_email_at` (the last email sent).
+The web app's role may add and remove follows; the alerts and the email read the tests through `ab_tests_shown`
+like every other screen (docs/CONTRACTS.md, "Following stores").
+
 ## Suggested first week (M1)
 
 1. Supabase project for Sectionary, separate from Next Level (SEC-34, with

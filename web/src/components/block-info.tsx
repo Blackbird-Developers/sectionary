@@ -7,6 +7,8 @@ import { BriefPanel } from "@/components/brief-panel";
 import { ProOnly } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { TimeMachineControls, type TimeMachine } from "@/components/time-machine";
+import { BlockTestsPanel } from "@/components/block-tests";
+import type { BlockTests } from "@/contracts/api";
 import { cn } from "@/lib/utils";
 import { labelFor, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
 import { useBlockType } from "@/lib/reviews";
@@ -20,7 +22,8 @@ import { PraiseMark } from "@/components/block-card";
 // viewer needs for its screenshot (zoom and copy). Taken out of the detail
 // dialog (SEC-18), which the viewer replaced.
 
-export type Tab = "details" | "brief" | "history";
+/** "tests" is the A/B test tab, added by the viewer only for a block whose store has a test to show. */
+export type Tab = "details" | "brief" | "history" | "tests";
 export const TABS: [Tab, string][] = [
   ["details", "Details"],
   ["brief", "Copy as brief"],
@@ -35,10 +38,11 @@ type TechProps = {
 };
 
 /**
- * What "More info" shows: the tabs (details, brief, time machine), then the
- * details list, tech stack and captures. The detail dialog and the block
- * viewer's side panel both use it. `tabs` narrows the tabs (a shared board
- * shows only the details); `children` goes at the end of the details.
+ * What "More info" shows: the tabs (details, brief, time machine, and A/B
+ * tests when the store has some to show), then the details list, tech stack
+ * and captures. The detail dialog and the block viewer's side panel both use
+ * it. `tabs` narrows the tabs (a shared board shows only the details);
+ * `children` goes at the end of the details.
  */
 export function BlockInfoPanel({
   block: focus,
@@ -51,6 +55,7 @@ export function BlockInfoPanel({
   counts,
   onFilter,
   tabs = TABS,
+  abTests = null,
   children,
 }: {
   block: Block;
@@ -62,6 +67,8 @@ export function BlockInfoPanel({
   captureAt: number;
   onCaptureAt: (at: number) => void;
   tabs?: [Tab, string][];
+  /** The store's A/B tests seen from this block; the tests tab needs it. */
+  abTests?: BlockTests | null;
   children?: React.ReactNode;
 } & TechProps) {
   const access = useAccess();
@@ -100,6 +107,11 @@ export function BlockInfoPanel({
               A ready-to-paste brief of this block for Claude Code, Cursor or a designer. Included in Pro and in the 7-day trial.
             </ProOnly>
           )}
+        </div>
+      )}
+      {tab === "tests" && abTests && (
+        <div role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" className="flex min-h-0 flex-1 flex-col">
+          <BlockTestsPanel tests={abTests} host={focus.host} />
         </div>
       )}
       {tab === "history" && (

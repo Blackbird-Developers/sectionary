@@ -59,6 +59,13 @@ until a store is captured with `--styles`.
 | `blimp_get_store_flow` | v2. Home, collection, product and cart, each with its sections top to bottom (at most 20 per page) |
 | `blimp_get_benchmark` | v2. What is typical (L4) per industry, page type and viewport: quartiles or shares, always with `n`; refuses under 10 stores and says why |
 | `blimp_find_similar_blocks` | v2. Blocks like one from other stores, one per store: by embedding when there is one, else by section type |
+| `blimp_list_ab_tests` | v2.3. The A/B tests stores run, live (the default) or ended in the last 180 days, by store, industry, the pages a test runs on, or type: what each version changes, the split, who sees it, when it was seen live, the block it changes, and for an ended test what the store kept (`outcome`, from our first capture after it ended: an observation, never a result). Content, redirect and theme tests only. At most 20, cursor paging |
+
+The A/B tests come from the store pages' "A/B tests" tabs (`docs/CONTRACTS.md`,
+"A/B test observations"), in the server's snake_case
+(`web/src/server/mcp/ab-tests.ts`), versions named by letter as the app names
+them. Price, shipping and offer tests, a testing tool's ids and its
+configuration never reach the tool.
 
 ## Review tools (staff keys only)
 
@@ -134,7 +141,7 @@ route through auth, plan gate and rate limits. Ten questions pinned to the
 fixtures, with answers computed from the manifests rather than the server's
 code; then the HTTP API is checked against the same answers, and every
 response for source. Last, Free, trial and Pro accounts call the same route:
-Free connects, gets the taxonomy and only upgrade messages from the nine
+Free connects, gets the taxonomy and only upgrade messages from the ten
 library tools (no store, block or design value in any of them); the trial gets
 answers with its end date; Pro gets answers with neither note. All pass. These are scripted calls: they prove the tools
 and data can answer, not that a given model picks the right calls.

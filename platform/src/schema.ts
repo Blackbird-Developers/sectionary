@@ -96,8 +96,19 @@ export const users = pgTable("users", {
   planEventAt: timestamp("plan_event_at", { withTimezone: true }), paddleCustomerId: text("paddle_customer_id"), paddleSubscriptionId: text("paddle_subscription_id"),
   lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
   // May review blocks (migration 22). Set by hand; checked on the server by every review route.
-  isStaff: boolean("is_staff").notNull().default(false), ...timestamps,
-}, (t) => [uniqueIndex("users_email_uidx").on(sql`lower(${t.email})`), index("users_paddle_customer_idx").on(t.paddleCustomerId), index("users_paddle_subscription_idx").on(t.paddleSubscriptionId)]);
+  isStaff: boolean("is_staff").notNull().default(false),
+  // Following stores (migration 29): when the account last looked at its alerts, what it gets by email about the
+  // stores it follows ('weekly', 'daily' or 'off') and when the last of those emails went out.
+  alertsSeenAt: timestamp("alerts_seen_at", { withTimezone: true }), followEmail: text("follow_email").notNull().default("weekly"),
+  followEmailAt: timestamp("follow_email_at", { withTimezone: true }), ...timestamps,
+}, (t) => [uniqueIndex("users_email_uidx").on(sql`lower(${t.email})`), index("users_paddle_customer_idx").on(t.paddleCustomerId), index("users_paddle_subscription_idx").on(t.paddleSubscriptionId),
+  check("users_follow_email_check", sql`${t.followEmail} IN ('weekly', 'daily', 'off')`)]);
+// The stores an account follows (migration 29): alerts when one starts or ends an A/B test, and the weekly digest.
+export const storeFollows = pgTable("store_follows", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.userId, t.siteId] }), index("store_follows_site_idx").on(t.siteId)]);
 export const sessions = pgTable("sessions", {
   tokenHash: text("token_hash").primaryKey(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), userAgent: text("user_agent"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
@@ -202,6 +213,52 @@ export const designRatings = pgTable("design_ratings", {
   captureIds: uuid("capture_ids").array().notNull().default([]), settles: boolean("settles").notNull().default(false),
   status: text("status").notNull().default("active"), ...timestamps,
 }, (t) => [index("design_ratings_site_idx").on(t.siteId, t.createdAt), index("design_ratings_reviewer_idx").on(t.reviewerId, t.createdAt)]);
+
+// A/B test tracking, the recording step (migration 0032): what the daily tests pass found on each store, and the experiments and
+// variations worked out from it by npm run ab-import. Shown nowhere yet; the web app's role reads no row and never ab_observations.config.
+export const abObservations = pgTable("ab_observations", {
+  id: uuid("id").primaryKey().defaultRandom(), siteId: uuid("site_id").references(() => sites.id, { onDelete: "cascade" }), host: text("host").notNull(),
+  observedAt: timestamp("observed_at", { withTimezone: true }).notNull(), run: text("run"),
+  // 'ok' | 'unreadable' | 'no-tool' | 'refused' | 'error'
+  status: text("status").notNull(), reason: text("reason"), pageUrl: text("page_url"), toolsSeen: text("tools_seen").array().notNull().default([]),
+  tool: text("tool"), build: text("build"), configHash: text("config_hash"),
+  // Secrets removed by the reader; kept only when it differs from the store's previous configuration.
+  config: jsonb("config"), liveCount: integer("live_count").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("ab_observations_host_time_uidx").on(t.host, t.observedAt), index("ab_observations_site_idx").on(t.siteId, t.observedAt), index("ab_observations_time_idx").on(t.observedAt)]);
+export const abExperiments = pgTable("ab_experiments", {
+  id: uuid("id").primaryKey().defaultRandom(), siteId: uuid("site_id").references(() => sites.id, { onDelete: "cascade" }), host: text("host").notNull(),
+  tool: text("tool").notNull(), toolId: text("tool_id").notNull(), name: text("name"), exclusionGroup: text("exclusion_group"),
+  // 'content' | 'price' | 'shipping' | 'offer' | 'redirect' | 'theme' | 'unknown'; price, shipping and offer tests are never shown.
+  type: text("type").notNull().default("unknown"), toolType: text("tool_type"),
+  pages: jsonb("pages").notNull().default([]), audience: jsonb("audience").notNull().default({}),
+  // 'live' | 'preview' | 'ended' | 'paused-or-unknown'
+  status: text("status").notNull(),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }), lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+  // Live for shoppers, not in preview: no screen shows a test without it (the view ab_tests_shown, not mirrored here).
+  firstLiveAt: timestamp("first_live_at", { withTimezone: true }),
+  firstNotedAt: timestamp("first_noted_at", { withTimezone: true }).notNull(), lastNotedAt: timestamp("last_noted_at", { withTimezone: true }).notNull(),
+  misses: integer("misses").notNull().default(0), endedAt: timestamp("ended_at", { withTimezone: true }), ...timestamps,
+}, (t) => [uniqueIndex("ab_experiments_tool_id_uidx").on(t.host, t.tool, t.toolId), index("ab_experiments_site_idx").on(t.siteId, t.status), index("ab_experiments_status_idx").on(t.status, t.type)]);
+export const abVariations = pgTable("ab_variations", {
+  id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").notNull().references(() => abExperiments.id, { onDelete: "cascade" }),
+  toolId: text("tool_id").notNull(), name: text("name").notNull(), control: boolean("control").notNull().default(false), share: real("share"),
+  changes: jsonb("changes").notNull().default([]),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull(), lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(), ...timestamps,
+}, (t) => [uniqueIndex("ab_variations_experiment_tool_id_uidx").on(t.experimentId, t.toolId)]);
+
+// Pictures of each version of a test, made by the crawler in its own browser (src/ab-versions.ts); the importer writes
+// them from the manifest's abVersions. The web app reads them only through the view ab_version_shots_shown (migration 0032).
+export const abVersionShots = pgTable("ab_version_shots", {
+  id: uuid("id").primaryKey().defaultRandom(), blockId: uuid("block_id").notNull().references(() => blocks.id, { onDelete: "cascade" }),
+  host: text("host").notNull(), tool: text("tool").notNull(), experimentToolId: text("experiment_tool_id").notNull(), variationToolId: text("variation_tool_id").notNull(),
+  captured: boolean("captured").notNull().default(false),
+  imageKey: text("image_key").notNull(), thumbnailKey: text("thumbnail_key"), imageWidth: integer("image_width"), imageHeight: integer("image_height"), blurhash: text("blurhash"),
+  text: text("text"), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("ab_version_shots_uidx").on(t.blockId, t.tool, t.experimentToolId, t.variationToolId),
+  index("ab_version_shots_test_idx").on(t.host, t.tool, t.experimentToolId),
+]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

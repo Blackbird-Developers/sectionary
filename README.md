@@ -37,7 +37,13 @@ src/capture.ts        one-off capture CLI for a single store or URL
 src/page-script.ts    runs inside the page: block detection, platform/app detection, links
 src/discover.ts       which pages to capture: Shopify's JSON feeds, or the home page's links
 src/polite.ts         polite-crawler rules: bot UA, robots.txt, pacing, block list
-src/polite-check.ts   17 checks for the rules above (npm run polite-check)
+src/polite-check.ts   22 checks for the rules above (npm run polite-check)
+src/ab-pass.ts        the A/B tests pass: each store's home page and testing tool, two requests (npm run ab-pass)
+src/ab-intelligems.ts reads Intelligems' configuration into tests; ab-observe.ts, ab-tools.ts and ab-describe.ts beside it
+src/ab-versions.ts    during a capture, our own picture of each version of a test the page holds (npm run ab-versions-check)
+src/ab-guard.ts       in every capture, a testing tool's reports of the visit are blocked (npm run ab-versions-check)
+src/ab-capture.ts     after the pass, captures once a page where a new test runs, so its versions are pictured (npm run ab-capture)
+src/ab-capture-plan.ts  which pages for which tests, and what came of a capture; the ledger's lines
 src/harvest.ts        seed harvester: finds and ranks the stores to capture
 src/build-index.ts    folds manifests into data/index.js for the local viewer
 scripts/serve.js      local viewer server (npm run viewer -> http://localhost:4321)
@@ -78,6 +84,9 @@ in `%LOCALAPPDATA%\ms-playwright`. Secrets go in `.env` (git-ignored):
 | `npm run prune-seeds` | Holds back the rows of `seeds/stores.validated.csv` that are not stores (see "Seed quality" below) and writes them to `seeds/stores.heldback.csv` with the reason. `-- --dry` previews. Follow with `npm run export-stores`. |
 | `npm run sample-seeds -- --n 50` | Picks a varied set of stores for a pilot run into `seeds/pilot-50.csv`: Shopify capped at half, every other platform represented, industries rotated, clear store evidence first. Same input, same output. |
 | `npm run review-sheets` | Contact sheets of a crawl in `data/_review/`: the top of each store's home, product and collection page, desktop and mobile. The fast way to spot consent dialogs, popups, bot walls and geo-blocks. |
+| `npm run ab-pass -- --seed data/ab-tests/library.csv` | The A/B tests pass: for each store, its home page and, when that page loads a testing tool we can read (Intelligems), the tool's configuration. Two requests per store, at most once a day, through `src/polite.ts`. Writes `data/ab-tests/<day>.jsonl`; a store already in today's file is skipped. `--hosts a.com,b.com` for a few stores, `--limit`, `--parallel 4`. See "The A/B tests pass" below. |
+| `npm run ab-capture` | After the day's tests pass: for each live test whose versions the capture can picture (`src/ab-versions.ts`) and that no capture has pictured yet, captures a page it runs on once, as the crawl does, so no test's versions are missed between two crawls. Two pages a store a day, forty a run; a test is tried twice at most and never again once pictured (`data/ab-captures.jsonl`). A capture that pictured nothing is thrown away; one that did replaces the page's last capture, which moves to `data-archive/`. Takes the crawl's lock. Ends with the `image-process` and `import` commands for the pages it kept. `-- --dry-run` shows the plan and visits nothing; `--pass`, `--hosts`, `--limit`, and the crawl's `--styles`/`--clips` flags. |
+| `npm run ab-versions-check` | Checks the capture's A/B versions step (`src/ab-versions.ts`) on local pages in Chromium, with no network: both versions pictured, the page put back, no request made, a late popup kept out of the pictures, and the tests it must leave alone. Also that a testing tool's reports of the visit never leave the browser (`src/ab-guard.ts`): as the page loads, once it is up, and as it navigates away, measured at a local proxy that refuses everything. |
 | `npm run viewer` | Serves the local viewer at http://localhost:4321. |
 | `node scripts/export-sample.mjs myzoobox.com` | Copies captured blocks into `web/public/sample` for the web app. |
 | `cd web && npm run dev` | The web app locally (http://localhost:3000). `vercel deploy --prod --yes` deploys it. |
@@ -231,13 +240,86 @@ The better judge is the capture itself: a store where the crawler finds no
 product page with a price and an add-to-cart button is not a store. That
 check runs after the full capture (SEC-49).
 
+## The A/B tests pass
+
+Records which A/B tests the library's stores are running (A/B test tracking
+brief). The block viewer shows them: an "A/B testing" badge at the top right
+of a block whose store runs a test, and an "A/B test" panel with the versions,
+who sees them and for how long, within the brief's display rules (never price,
+shipping or offer tests). The store's page has an "A/B tests" tab: how the
+store tests (tests seen, how many went live each quarter, how long one
+typically runs, what they change and where), then every test it has run on a
+timeline, live first, each with its versions side by side and a way into the
+block it changes. The "A/B tests" page (`/tests`) lists the tests of every
+store in the library, live now or ended lately, under what they test most by
+page and by block, filtered by industry, platform, kind of page, block and
+type; the wall's "A/B test" filter finds the blocks themselves, those a live
+test changes or an ended one changed. Once a test has ended, our next capture of
+its pages shows which version the store kept ("Shipped version B" or "Kept
+the original", an observation, never a result), and a block that shows the
+shipped version says so. Agents get the same list from the MCP tool
+`blimp_list_ab_tests` (`docs/MCP.md`). A signed-in account can follow a store
+(Follow, on its page) and hear when it starts or ends a test: the "A/B tests"
+page's Following tab, a dot on the nav, and an email weekly or daily
+(`npm run follow-emails` in `web/` makes it; nothing sends it yet, see
+`docs/OPS.md`). One day's run, from the repository root:
+
+```
+cd platform && npm run ab-library && cd ..             # data/ab-tests/library.csv: library stores, less block list and take-downs
+npm run ab-pass -- --seed data/ab-tests/library.csv    # data/ab-tests/<day>.jsonl, one line per store
+npm run ab-capture                                     # a page of each new test captured once; prints the steps for what it kept
+npm run image-process -- data/<store>/<page>           # each page ab-capture kept: its pictures, as after a crawl
+cd platform && npm run ab-import && npm run ab-report  # into the database, then the numbers
+npm run import -- ../data/<store>/<page> --run "ab-capture <day>"   # (still in platform/) each page kept; it waits in Incoming
+```
+
+The pass makes two plain requests per store and nothing else: no browser, so
+nothing on the page runs and the visit never takes part in a store's test.
+It reads Intelligems only for now; the report counts the other tools it
+finds, to choose the next reader. A test is `ended` only after three passes in
+a row without it. Secrets are stripped from every configuration before it is
+written, and nothing is recorded for a store on the block list. The shapes are
+in `docs/CONTRACTS.md` ("A/B test observations").
+
+A picture of a version the page does not hold itself would need the testing
+tool to hold our browser in that version. How Intelligems does that, and
+whether such a visit is left out of a store's results, is in
+`docs/AB-PINNING.md` (AB-08). None of that is built.
+
+Every capture blocks a testing tool's reports of its visit (`src/ab-guard.ts`,
+Intelligems' only for now), so a capture is not counted as a visitor in a
+store's test: Intelligems' own bot check knows only Google's crawlers. Its
+script still loads and deals our browser a version, so the pictures show what a
+visitor sees. Why two layers, and what was measured: `docs/AB-PINNING.md`.
+
+The capture adds our own picture of each version where it can
+(`src/ab-versions.ts`). When a page holds every version of a live content test
+and each version is only classes on `<html>` or `<body>` (Intelligems class
+swaps, such as Sisterly's headline test), the capture shows each version in
+its own browser after the block pictures, pictures each block that changes,
+and puts the page back. No second visit, no request and nothing pressed, so the
+store's test is not touched. The panel shows the pictures under each version.
+A test whose versions need the tool's own code is left alone, as are other
+tools for now. `--no-ab-versions` on `capture` or `crawl` turns it off.
+
+A test can start and end between two crawls of its store, so the day's run
+does not wait for the crawl: after the pass, `npm run ab-capture` captures a
+page where each new test runs (the home page first, then the pages Blimp
+already has, then a page the test's own rules name), once, until its versions
+are pictured. The block panel keeps those pictures for good: a block shows the
+pictures of its own capture, else those of the newest earlier capture of its
+page that has them, with the day they were made ("Pictured by Blimp on …,
+while the test was live"), after the page is captured again and after the test
+is over. An ended test pictured on a page stays listed on that page's blocks;
+any other ended test is listed for 180 days.
+
 ## Why the crawler scripts go through `scripts/with-dns-pool.mjs`
 
 Node resolves host names on a pool of four threads. A crawler that meets a few
 dead domains (each lookup hanging for about ten seconds) blocks that pool, and
 every other request then times out looking like "robots unreachable". The
 launcher starts `tsx` with `UV_THREADPOOL_SIZE=64`, which has to happen before
-the process starts. `npm run validate`, `harvest` and `capture` use it; if you
+the process starts. `npm run validate`, `harvest`, `capture` and `ab-pass` use it; if you
 run `tsx` directly, export the variable first.
 
 ## Crawler conduct

@@ -4,13 +4,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Check, Layers, Lock, Search, SlidersHorizontal, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { BAR_FILTERS, countSelected, type FilterKey, type FilterSpec, type Selected } from "@/lib/filters";
+import { BAR_FILTERS, countSelected, filterLocked, optionsOf, type FilterKey, type FilterOption, type FilterSpec, type Selected } from "@/lib/filters";
 import { useAccess } from "@/lib/account";
 import { BlimpFlying } from "@/components/blimp-loader";
 import { rankStores } from "@/lib/store-match";
-
-/** The filters Free and signed-out viewers keep (the API drops the rest; server/plans.ts). Same set as the old bar. */
-const FREE_FILTERS: ReadonlySet<FilterKey> = new Set<FilterKey>(["host", "block", "vp"]);
 
 /** How many options a group shows before "Show more". */
 const FOLDED = 6;
@@ -214,7 +211,7 @@ export function FilterDrawer({
 
           <div className="flex-1 overflow-y-auto overscroll-contain px-6 pb-6">
             {BAR_FILTERS.map((spec) => (
-              <Group key={spec.key} spec={spec} options={facets[spec.key] ?? []} picked={selected[spec.key] ?? []} onToggle={onToggle} />
+              <Group key={spec.key} spec={spec} options={optionsOf(spec, facets)} picked={selected[spec.key] ?? []} onToggle={onToggle} />
             ))}
           </div>
 
@@ -249,12 +246,13 @@ function Group({
   onToggle,
 }: {
   spec: FilterSpec;
-  options: { value: string; count: number }[];
+  options: FilterOption[];
   picked: string[];
   onToggle: (key: FilterKey, value: string) => void;
 }) {
   const access = useAccess();
-  const locked = !FREE_FILTERS.has(spec.key) && !access.can("filters");
+  // Kept from it as the API keeps them (lib/filters.ts): Pro, or for the A/B test filter a plan with A/B tests.
+  const locked = filterLocked(spec.key, access);
   const [expanded, setExpanded] = useState(false);
   const [needle, setNeedle] = useState("");
 
@@ -360,7 +358,7 @@ function Group({
   );
 }
 
-function Option({ label, count, swatch, on, onClick }: { label: string; count: number; swatch?: string; on: boolean; onClick: () => void }) {
+function Option({ label, count, swatch, on, onClick }: { label: string; count: number | null; swatch?: string; on: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -380,7 +378,7 @@ function Option({ label, count, swatch, on, onClick }: { label: string; count: n
       </span>
       {swatch && <span aria-hidden className="size-4 shrink-0 rounded-full border" style={{ background: swatch }} />}
       <span className="min-w-0 truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-[12px] tabular-nums text-muted-foreground">{count.toLocaleString("en-US")}</span>
+      {count !== null && <span className="ml-auto shrink-0 text-[12px] tabular-nums text-muted-foreground">{count.toLocaleString("en-US")}</span>}
     </button>
   );
 }

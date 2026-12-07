@@ -1,0 +1,139 @@
+// Which pages the capture after the tests pass asks for, and what it makes of a capture (src/ab-capture-plan.ts).
+// No browser and no file: src/ab-capture.ts does the visiting, and src/ab-capture.test.ts checks its files.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AbExperiment, AbObservation, AbPageRule } from '../web/src/contracts/ab-tests.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, planCaptures, plainUrl, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+
+const experiment = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => ({
+  id, name: `Test ${id}`, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [],
+  audience: { countries: [], excludedCountries: [], devices: [], rules: [] },
+  variations: [
+    { id: `${id}-a`, name: 'Control', control: true, share: 50, changes: [] },
+    { id: `${id}-b`, name: 'New', control: false, share: 50, changes: [{ kind: 'class', on: 'html', className: `ig-${id}` }] },
+  ],
+  ...over,
+});
+const observation = (host: string, ...experiments: AbExperiment[]): AbObservation => ({
+  host, observedAt: '2026-12-07T08:00:00.000Z', status: 'ok', pageUrl: `https://${host}/`, toolsSeen: ['intelligems'],
+  reading: { tool: 'intelligems', build: null, scriptUrl: 'https://cdn.intelligems.io/esm/x/bundle.js', configHash: 'x', config: {}, experiments, traces: [] },
+});
+const on = (...pages: AbPageRule[]) => ({ pages });
+const path = (match: string, value: string): AbPageRule => ({ on: 'path', match, value });
+const tried = (experimentId: string, day: string, outcome: CaptureTry['outcome'], host = 'shop.test'): CaptureTry => ({ day, at: `${day}T09:00:00.000Z`, host, experimentId, url: `https://${host}/`, outcome, pictures: 0 });
+const DAY = '2026-12-07';
+const plan = (observations: AbObservation[], known: KnownPage[] = [], tries: CaptureTry[] = [], more: Partial<Parameters<typeof planCaptures>[0]> = {}) =>
+  planCaptures({ observations, known, tries, day: DAY, ...more });
+const urls = (asks: CaptureAsk[]) => asks.map((a) => `${a.url} ${a.tests.map((t) => t.experimentId).join(',')}`);
+
+test('a live test whose versions are classes, never pictured: its store home page, once for all such tests there', () => {
+  const p = plan([observation('shop.test', experiment('e1'), experiment('e2', on(path('equals', '/'))))]);
+  assert.deepEqual(urls(p.asks), ['https://shop.test/ e1,e2']);
+  assert.deepEqual(p.asks[0].tests[0], { experimentId: 'e1', name: 'Test e1', variations: ['e1-a', 'e1-b'] });
+  assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
+});
+
+test('only tests a capture could picture: never one in preview, a price, shipping or offer test, nor one that needs the tool', () => {
+  const needsTool = experiment('e4');
+  needsTool.variations[1].changes.push({ kind: 'script' });
+  const p = plan([observation('shop.test', experiment('e1', { preview: true }), experiment('e2', { type: 'price' }), experiment('e3', { type: 'shipping' }), needsTool)]);
+  assert.deepEqual(p.asks, []);
+  assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
+  // A store that was not read, or without a tool: nothing.
+  assert.deepEqual(plan([{ host: 'x.test', observedAt: DAY, status: 'no-tool', toolsSeen: [] }]).asks, []);
+});
+
+test('pictured already, by any capture of the store kept here or by an earlier try: not asked for again', () => {
+  const every: KnownPage = { host: 'shop.test', url: 'https://shop.test/', shots: [{ experimentId: 'e1', variationId: 'e1-a' }, { experimentId: 'e1', variationId: 'e1-b' }] };
+  assert.deepEqual(plan([observation('shop.test', experiment('e1'))], [every]).asks, []);
+  assert.equal(plan([observation('shop.test', experiment('e1'))], [every]).counts.pictured, 1);
+  // One version only: still wanted.
+  const one: KnownPage = { ...every, shots: [every.shots[0]] };
+  assert.deepEqual(urls(plan([observation('shop.test', experiment('e1'))], [one]).asks), ['https://shop.test/ e1']);
+  // The ledger says so (the capture moved on since).
+  assert.deepEqual(plan([observation('shop.test', experiment('e1'))], [], [tried('e1', '2026-12-01', 'pictured')]).asks, []);
+});
+
+test('a test is tried at most twice, never twice in a day', () => {
+  const o = [observation('shop.test', experiment('e1'))];
+  assert.equal(plan(o, [], [tried('e1', DAY, 'failed')]).counts.today, 1);
+  assert.equal(plan(o, [], [tried('e1', DAY, 'failed')]).asks.length, 0);
+  assert.equal(plan(o, [], [tried('e1', '2026-12-06', 'not-pictured')]).asks.length, 1);
+  assert.equal(plan(o, [], [tried('e1', '2026-12-05', 'failed'), tried('e1', '2026-12-06', 'partly')]).counts.givenUp, 1);
+  assert.equal(plan(o, [], [tried('e1', '2026-12-05', 'failed'), tried('e1', '2026-12-06', 'partly')]).asks.length, 0);
+  // Another store's tries are its own.
+  assert.equal(plan(o, [], [tried('e1', DAY, 'failed', 'other.test')]).asks.length, 1);
+  assert.equal(AB_CAPTURE_LIMITS.tries, 2);
+});
+
+test('the page: home first, then the pages captured before, then a page the test names exactly; none where it does not run', () => {
+  const known: KnownPage[] = [{ host: 'shop.test', url: 'https://shop.test/products/tee', shots: [] }];
+  const p = plan([observation('shop.test',
+    experiment('product', on(path('starts-with', '/products/'))),
+    experiment('landing', on(path('equals', '/pages/summer'))),
+    experiment('blog', on(path('starts-with', '/blogs/'))),
+  )], known);
+  assert.deepEqual(urls(p.asks), ['https://shop.test/products/tee product', 'https://shop.test/pages/summer landing']);
+  assert.equal(p.counts.nowhere, 1); // no blog page known, and the rule names none
+  // An address rule names a page too, on the store's own site only.
+  const byUrl = plan([observation('shop.test', experiment('e1', on({ on: 'url', match: 'equals', value: 'https://www.shop.test/pages/x?ref=1' })), experiment('e2', on({ on: 'url', match: 'equals', value: 'other.test/pages/x' })))]);
+  assert.deepEqual(urls(byUrl.asks), ['https://shop.test/pages/x e1']);
+  // Never a checkout or a customer's own page.
+  assert.deepEqual(plan([observation('shop.test', experiment('e1', on(path('equals', '/account'))), experiment('e2', on(path('equals', '/checkouts/cn/1'))))]).asks, []);
+  // A test for phones only is still asked for: the capture takes both widths.
+  assert.equal(plan([observation('shop.test', experiment('e1', { audience: { countries: [], excludedCountries: [], devices: ['mobile'], rules: [] } }))]).asks.length, 1);
+});
+
+test('a page Blimp knows keeps its own address: two spellings of one page are one page', () => {
+  const known: KnownPage[] = [{ host: 'shop.test', url: 'https://www.shop.test/pages/summer/', shots: [] }];
+  const p = plan([observation('shop.test', experiment('e1', on(path('equals', '/pages/summer'))))], known);
+  assert.deepEqual(urls(p.asks), ['https://www.shop.test/pages/summer/ e1']);
+  assert.equal(plainUrl('https://WWW.Shop.test/pages/summer/#top'), 'https://shop.test/pages/summer');
+});
+
+test('limits: two pages a store, forty a run, the rest left for the next run; a store on the block list is left alone', () => {
+  const many = observation('shop.test', ...['a', 'b', 'c'].map((x) => experiment(x, on(path('equals', `/pages/${x}`)))));
+  const p = plan([many]);
+  assert.equal(p.asks.length, AB_CAPTURE_LIMITS.pagesPerStore);
+  assert.equal(p.counts.later, 1);
+  // Two pages a store a day, whichever run asked for them: a page tried today for another test counts.
+  const again = plan([many], [], [{ ...tried('x', DAY, 'pictured'), url: 'https://shop.test/pages/x' }]);
+  assert.deepEqual(urls(again.asks), ['https://shop.test/pages/a a']);
+  assert.equal(again.counts.later, 2);
+  assert.equal(plan([many], [], [{ ...tried('x', '2026-12-06', 'pictured'), url: 'https://shop.test/pages/x' }]).asks.length, 2, 'yesterday\'s do not');
+  const stores = Array.from({ length: 5 }, (_, i) => observation(`s${i}.test`, experiment('e1')));
+  const cut = plan(stores, [], [], { limits: { ...AB_CAPTURE_LIMITS, pages: 3 } });
+  assert.deepEqual(cut.asks.map((a) => a.host), ['s0.test', 's1.test', 's2.test']);
+  assert.equal(cut.counts.later, 2);
+  assert.deepEqual(cut.notes, ['2 more page(s) left for the next run']);
+  const blocked = plan([observation('shop.test', experiment('e1'))], [], [], { blocked: (h) => h === 'shop.test' });
+  assert.deepEqual(blocked.asks, []);
+  assert.deepEqual(blocked.notes, ['shop.test: on the block list, left alone']);
+});
+
+test('what a capture made: a line per test, and it is kept only when it pictured a version', () => {
+  const ask: CaptureAsk = { host: 'shop.test', url: 'https://shop.test/', tests: [{ experimentId: 'e1', name: null, variations: ['a', 'b'] }, { experimentId: 'e2', name: null, variations: ['c', 'd'] }] };
+  const when = new Date('2026-12-07T10:00:00.000Z');
+  const lines = judgeCapture(ask, {
+    status: 'captured', reason: null, blocks: 12, notes: ['desktop A/B versions: a test that changes no block of this page'],
+    shots: [{ experimentId: 'e1', variationId: 'a' }, { experimentId: 'e1', variationId: 'b' }, { experimentId: 'e1', variationId: 'b' }],
+  }, when);
+  assert.deepEqual(lines.map((l) => [l.experimentId, l.outcome, l.pictures]), [['e1', 'pictured', 3], ['e2', 'not-pictured', 0]]);
+  assert.equal(lines[1].reason, 'desktop A/B versions: a test that changes no block of this page');
+  assert.equal(lines[0].day, '2026-12-07');
+  assert.equal(worthKeeping(lines), true);
+  const partly = judgeCapture({ ...ask, tests: [ask.tests[0]] }, { status: 'partial', reason: 'mobile: timeout', blocks: 6, notes: [], shots: [{ experimentId: 'e1', variationId: 'a' }] }, when);
+  assert.deepEqual(partly.map((l) => [l.outcome, l.reason]), [['partly', 'mobile: timeout']]);
+  assert.equal(worthKeeping(partly), true);
+  // Nothing pictured, a page with no block, a failure, a page robots.txt keeps us from: thrown away.
+  for (const [done, outcome] of [
+    [{ status: 'captured', reason: null, blocks: 9, notes: [], shots: [] }, 'not-pictured'],
+    [{ status: 'captured', reason: null, blocks: 0, notes: [], shots: [{ experimentId: 'e1', variationId: 'a' }] }, 'failed'],
+    [{ status: 'failed', reason: 'page-timeout', blocks: 0, notes: [], shots: [] }, 'failed'],
+    [{ status: 'skipped', reason: 'robots.txt', blocks: 0, notes: [], shots: [] }, 'skipped'],
+  ] as const) {
+    const l = judgeCapture({ ...ask, tests: [ask.tests[0]] }, { ...done, notes: [...done.notes], shots: [...done.shots] }, when);
+    assert.equal(l[0].outcome, outcome, JSON.stringify(done));
+    assert.equal(worthKeeping(l), false);
+  }
+});

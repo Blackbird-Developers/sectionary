@@ -225,6 +225,34 @@ export type Manifest = {
   moments?: ManifestMoment[];
   /** How the crawler made the capture. Absent on manifests written before it existed. */
   capture?: ManifestCapture;
+  /** Pictures of each version of the store's A/B tests (additive, docs/CONTRACTS.md). Absent when none was made. */
+  abVersions?: ManifestAbVersion[];
+};
+
+/**
+ * A picture of one version of a store's A/B test, made in the crawler's own browser (src/ab-versions.ts): when the
+ * page holds every version of a content test and the tool picks one with classes on <html> or <body>, the crawler
+ * puts each version's classes on the page it has open and pictures every block that changed. No second visit.
+ * One entry per block and version, the version the block's own screenshot shows included.
+ */
+export type ManifestAbVersion = {
+  tool: "intelligems";
+  /** The tool's own ids of the test and of this version, as the tests pass records them. Never shown. */
+  experimentId: string;
+  variationId: string;
+  viewport: Viewport;
+  /** The block the version changes: its `ref` in this manifest, at this viewport. */
+  ref: string;
+  /** True for the version the block's own screenshot shows (the one the tool gave the crawler). */
+  captured: boolean;
+  /** Path relative to the manifest's folder (versions/<d|m>-<NN>-<test>-<n>.jpg), or null when the picture failed. */
+  file: string | null;
+  /** CSS pixels. */
+  width: number;
+  height: number;
+  /** The block's visible text in this version, at most 400 characters. */
+  text: string;
+  error?: string;
 };
 
 // ---------------------------------------------------------------------------

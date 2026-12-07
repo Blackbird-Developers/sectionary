@@ -94,3 +94,33 @@ What the code cannot do for itself. Do these once, in order, after
    the browser console open; once nothing is reported, make it enforced.
 
 The rate limits the app applies itself are listed in AUTH-AND-BILLING.md.
+
+## Email about followed stores
+
+An account that follows stores gets an email about their A/B tests, weekly
+(the default) or daily, only when there is news (docs/CONTRACTS.md,
+"Following stores"). What is built: `npm run follow-emails` in `web/` reads
+the database in `DATABASE_URL`, makes every email that is due and writes each
+one (`.html` and `.txt`, with its headers) to a folder: a dry run that sends
+nothing and changes nothing. With `--send` it stops: no sender is set up yet.
+What sending needs, in order:
+
+1. **A sender in the job.** Amazon SES, the account that already sends the
+   sign-in codes (login@getblimp.ai, AUTH-AND-BILLING.md). The web app has no
+   AWS SDK; `@aws-sdk/client-sesv2` is the plain way (a new dependency), each
+   email sent with its `List-Unsubscribe` and `List-Unsubscribe-Post` headers,
+   then marked sent (`markFollowEmailSent`). Its own address, such as
+   alerts@getblimp.ai, on the domain SES has verified.
+2. **Its settings.** `AUTH_ENCRYPTION_KEY` (the same as the web app's: the
+   "Stop these emails" links are signed with it, and the job refuses to run
+   without it), `NEXT_PUBLIC_SITE_URL` for the links, and a `DATABASE_URL`
+   whose role may read `users` and `store_follows` and update `users` (the web
+   app's role can).
+3. **A schedule.** Once a day, after the A/B tests pass is imported, so a day's
+   news goes out the same day. An EventBridge schedule running the web image's
+   `npm run follow-emails -- --send` is the AWS shape.
+4. **Bounces and complaints.** An address that bounces or marks the email as
+   spam has its `follow_email` set to `off`, from SES's notifications.
+5. **The privacy page.** It still describes the waitlist ("we email you once,
+   when your invite is ready"). Before the first email goes out, it says what
+   following stores keeps and sends, and how to stop it.

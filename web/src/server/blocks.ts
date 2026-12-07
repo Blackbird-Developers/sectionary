@@ -68,18 +68,26 @@ export function toBlock(r: Record<string, unknown>): Block & { thumb?: string; s
 export type TechFacet = "platform" | "theme" | "app";
 
 /**
- * Every filter the wall offers, in the order facets are reported. `video` and
- * `color` are not in contract v1 yet (see WallQuery in lib/block-source.ts):
+ * Every filter the wall offers, in the order facets are reported. `video`,
+ * `color` and `ab` are not in contract v1 yet (see WallQuery in lib/block-source.ts):
  * they are accepted here so the wall works the same on the API as on the sample.
  */
-export const FILTER_KEYS = ["page", "block", "vp", "platform", "theme", "app", "industry", "country", "host", "video", "color"] as const;
+export const FILTER_KEYS = ["page", "block", "vp", "platform", "theme", "app", "industry", "country", "host", "video", "color", "ab"] as const;
 export type FilterKey = (typeof FILTER_KEYS)[number];
+
+/**
+ * The wall's blocks that A/B tests change, and what each is to them ("live" or "ended", lib/ab-tests.ts blockState),
+ * as two lists of the same length: worked out from the A/B tests every few minutes (server/ab-tests.ts, withAbTests).
+ */
+export type AbWall = { ids: string[]; states: string[] };
 
 /**
  * A BlocksQuery's filters. `bg` is `color` resolved to the background colours
  * in those buckets (see withColours); blockWhere needs it whenever `color` is set.
+ * `abWall` is what the `ab` filter and its facet read (withAbTests); blockWhere
+ * needs it whenever `ab` is set, and without it the facet is empty.
  */
-export type BlockFilters = Partial<Record<FilterKey, string[]>> & { bg?: string[] };
+export type BlockFilters = Partial<Record<FilterKey, string[]>> & { bg?: string[]; abWall?: AbWall };
 
 /** BlocksQuery filters from a URL. Multi-value filters are comma-separated (see the contract); a block matches any of them. */
 export function readFilters(url: URL): BlockFilters {
@@ -97,7 +105,10 @@ export function readFilters(url: URL): BlockFilters {
  */
 type From = "joins" | "wall";
 
-/** What a block offers each filter, as a column. `app` is an array; every other one a single value. */
+/**
+ * What a block offers each filter, as a column. `app` is an array; every other one a single value. `ab` is the
+ * state facetCounts joins in as `ab.state`; there is no column for it anywhere else (condition reads its id lists).
+ */
 function valueOf(sql: Sql, key: FilterKey, from: From = "joins") {
   if (from === "wall") {
     switch (key) {
@@ -112,6 +123,7 @@ function valueOf(sql: Sql, key: FilterKey, from: From = "joins") {
       case "host": return sql`w.host`;
       case "video": return sql`(CASE WHEN w.videos>0 THEN 'yes' ELSE 'no' END)`;
       case "color": return sql`w.background`;
+      case "ab": return sql`ab.state`;
     }
   }
   switch (key) {
@@ -126,6 +138,7 @@ function valueOf(sql: Sql, key: FilterKey, from: From = "joins") {
     case "host": return sql`s.host`;
     case "video": return sql`(CASE WHEN b.videos>0 THEN 'yes' ELSE 'no' END)`;
     case "color": return sql`b.background`;
+    case "ab": return sql`NULL::text`;
   }
 }
 
@@ -136,6 +149,13 @@ function valueOf(sql: Sql, key: FilterKey, from: From = "joins") {
  */
 function condition(sql: Sql, f: BlockFilters, key: FilterKey, from: From = "joins") {
   if (!f[key]) return null;
+  if (key === "ab") {
+    if (!f.abWall) throw new Error("ab filter used before withAbTests");
+    // The ids in the states asked for: a set the database hashes once, not a list read again for every row.
+    const wanted = new Set(f.ab);
+    const ids = f.abWall.ids.filter((_, i) => wanted.has(f.abWall!.states[i]));
+    return sql`${from === "wall" ? sql`w.id` : sql`b.id`} IN (SELECT unnest(${pgArray(ids)}::uuid[]))`;
+  }
   if (key === "app") return sql`coalesce(${valueOf(sql, "app", from)} && ${pgArray(f.app!)}::text[], false)`;
   if (key === "color") {
     if (!f.bg) throw new Error("color filter used before withColours");
@@ -229,9 +249,11 @@ export type FacetCounts = { facets: Record<string, Facet[]>; nearMiss: Record<st
  * block counts toward filter D's facets when it clears every filter but D, and
  * it is a near miss for D when D is set and is the only filter it fails.
  * `ids` narrows the set (search passes its candidates). `f` must have been
- * through withColours.
+ * through withColours, and through withAbTests for the A/B test facet, which
+ * is counted only when that filter is set.
  */
 export async function facetCounts(sql: Sql, f: BlockFilters, ids?: string[]): Promise<FacetCounts> {
+  const ab = f.abWall ?? { ids: [], states: [] };
   const ok = (key: FilterKey) => sql(`ok_${key}`);
   const others = (key: FilterKey | null) =>
     FILTER_KEYS.filter((k) => k !== key).reduce((all, k) => sql`${all} AND ${ok(k)}`, sql`true`);
@@ -246,8 +268,10 @@ export async function facetCounts(sql: Sql, f: BlockFilters, ids?: string[]): Pr
     (key) => sql`SELECT '#near' AS key, ${key}::text AS value, count(*)::int AS count FROM r WHERE ${others(key)} AND NOT ${ok(key)}`,
   );
   const parts = [sql`SELECT '#total' AS key, NULL::text AS value, count(*)::int AS count FROM r WHERE ${others(null)}`, ...FILTER_KEYS.map(facet), ...near];
+  // The A/B test state of each block joined in (valueOf "ab"): a hash join, however many blocks tests change.
   const rows = await sql`WITH r AS MATERIALIZED (
       SELECT ${columns} FROM wall_shown w
+      LEFT JOIN unnest(${pgArray(ab.ids)}::uuid[], ${pgArray(ab.states)}::text[]) AS ab(id, state) ON ab.id = w.id
       ${ids ? sql`WHERE w.id=ANY(${pgArray(ids)}::uuid[])` : sql``}
     ) ${parts.reduce((all, next) => sql`${all} UNION ALL ${next}`)}`;
 
