@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 import { day, Empty, NoAnswer, NotConnected, Section, StatusPill, Table, VersionLink, when } from "@/components/model-versions";
 import { EVENT_LABEL, pct, titleOf } from "@/lib/model-versions";
 import { currentUser } from "@/server/auth";
+import { LearnedTabs, ReviewFrame } from "@/components/review-frame";
 import { aiDatabase, readOverviews, type Overview, type Version } from "@/server/model-versions";
 
 export const metadata: Metadata = { title: "Blimp's model", robots: { index: false } };
@@ -33,23 +33,23 @@ export default async function ModelPage({ searchParams }: Props) {
       })
     : null;
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-8 py-4 text-[14px] leading-relaxed">
-      <header className="flex flex-col gap-2">
-        <Link href="/review" className="inline-flex w-fit items-center gap-1 rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <ArrowLeft className="size-3.5" aria-hidden /> Review blocks
-        </Link>
-        <h1 className="font-heading text-[24px] font-extrabold tracking-[-0.03em]">Blimp&apos;s model</h1>
-        <p className="text-muted-foreground">
-          Blimp&apos;s own model, version by version: where each version stands, how often it agrees with what people decided, and what happened to it.
-          It learns only from the team&apos;s decisions. A new version goes into shadow only when it beats the live one on the same test items, and live
-          after a week there. npm run ai trains, scores and moves the versions; this page only reads them.
-        </p>
-      </header>
-      {!sql ? <NotConnected />
-        : !models ? <NoAnswer />
-        : !models.length ? <Empty>No versions yet: npm run ai -- migrate records version 0, the capture rules.</Empty>
-        : models.map((m) => <ModelBody key={m.name} model={m} named={models.length > 1} />)}
-    </div>
+    <ReviewFrame area="blocks" step="learned">
+      <LearnedTabs current="model" />
+      <div className="flex max-w-4xl flex-col gap-8 text-[14px] leading-relaxed">
+        <header className="flex flex-col gap-2">
+          <h2 className="font-heading text-[20px] font-extrabold tracking-[-0.03em]">Blimp&apos;s model</h2>
+          <p className="text-muted-foreground">
+            Blimp&apos;s own model, version by version: where each version stands, how often it agrees with what people decided, and what happened to it.
+            It learns only from the team&apos;s decisions. A new version goes into shadow only when it beats the live one on the same test items, and live
+            after a week there. npm run ai trains, scores and moves the versions; this page only reads them.
+          </p>
+        </header>
+        {!sql ? <NotConnected />
+          : !models ? <NoAnswer />
+          : !models.length ? <Empty>No versions yet: npm run ai -- migrate records version 0, the capture rules.</Empty>
+          : models.map((m) => <ModelBody key={m.name} model={m} named={models.length > 1} />)}
+      </div>
+    </ReviewFrame>
   );
 }
 

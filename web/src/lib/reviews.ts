@@ -40,7 +40,11 @@ export type QueueCounts = Record<QueueSource, number>;
 /** How long one waiting pile has waited: its oldest review (null when the pile is empty) and how many are over `overdueDays` old. */
 export type PileAge = { oldest: string | null; overdue: number };
 /** The age of the three piles that wait for someone, and whether the flags grow: how many came in and were decided in the last `flow.days`. */
-export type QueueAges = { open: PileAge; retakes: PileAge; "ai-unsure": PileAge; overdueDays: number; flow: { days: number; cameIn: number; decided: number } };
+export type QueueAges = {
+  open: PileAge; retakes: PileAge; "ai-unsure": PileAge; overdueDays: number; flow: { days: number; cameIn: number; decided: number };
+  /** Page retakes whose tries ran out (or an agent passed on): they wait for a person, not for the crawler. */
+  retakesNeedPerson: number;
+};
 
 /** An error from /api/reviews, with the checks that need a confirmation when code is CONFIRM_REQUIRED. */
 export class ReviewApiError extends Error {

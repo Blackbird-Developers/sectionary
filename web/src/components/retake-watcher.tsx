@@ -134,6 +134,14 @@ function useRetakes() {
   return useSyncExternalStore(subscribe, read, readOnServer);
 }
 
+/**
+ * The retakes as the watcher last heard them: the jobs on their way and those that ended in the last 20 minutes,
+ * newest first (null before the first answer). Asked only while a <RetakeWatcher /> is on the screen.
+ */
+export function useRetakeStatus(): RetakeStatus | null {
+  return useRetakes().status;
+}
+
 /** The time on the database's clock (its estimates are written by it), ticking every second while `on`. */
 function useNow(on: boolean, skew: number) {
   const [now, setNow] = useState(() => Date.now());

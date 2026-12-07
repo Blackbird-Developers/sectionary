@@ -33,6 +33,13 @@ const UNSURE = (sql: Sql) => sql`EXISTS (SELECT 1 FROM blocks ub JOIN block_revi
 /** A capture with no blocks at all is a failed one, whatever else was found. */
 const EMPTY = (sql: Sql) => sql`NOT EXISTS (SELECT 1 FROM blocks eb WHERE eb.capture_id=c.id)`;
 const PILE = (sql: Sql) => sql`CASE WHEN ${FOUND(sql)} OR ${EMPTY(sql)} THEN 'problems' WHEN ${UNSURE(sql)} THEN 'unsure' ELSE 'clean' END`;
+/**
+ * The capture is the crawler's answer to a retake of its page that nobody has judged yet: the importer closed the
+ * retake when this capture came in, and settleRetakes (server/recapture.ts) has not given it an outcome. These come
+ * first in Incoming, so a retake's result is looked at while it is fresh. Over aliases `c`, `p` and `s`.
+ */
+const RETAKEN = (sql: Sql) => sql`EXISTS (SELECT 1 FROM block_reviews rr WHERE rr.action='retake' AND rr.status='applied' AND rr.resolved_by='import'
+  AND rr.capture_key->>'host'=s.host AND rr.capture_key->>'url'=p.url AND rr.created_at < c.captured_at AND rr.outcome IS NULL AND rr.answer_capture_id IS NULL)`;
 
 const iso = (v: unknown) => (v ? new Date(v as string | Date).toISOString() : null);
 const day = (v: unknown) => (iso(v) ?? "").slice(0, 10);
@@ -43,10 +50,11 @@ export async function incomingSummary(): Promise<IncomingSummary> {
   const sql = database();
   const [rows, [{ behind }]] = await Promise.all([
     sql`WITH w AS (
-        SELECT c.created_at, coalesce(c.import_run, '') AS run, p.site_id, ${PILE(sql)} AS pile
-        FROM captures c JOIN pages p ON p.id=c.page_id WHERE c.review_status='pending')
+        SELECT c.created_at, coalesce(c.import_run, '') AS run, p.site_id, ${PILE(sql)} AS pile, ${RETAKEN(sql)} AS retaken
+        FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE c.review_status='pending')
       SELECT run, count(*)::int AS pages, count(DISTINCT site_id)::int AS stores,
         count(*) FILTER (WHERE pile='problems')::int AS problems, count(*) FILTER (WHERE pile='unsure')::int AS unsure, count(*) FILTER (WHERE pile='clean')::int AS clean,
+        count(*) FILTER (WHERE retaken)::int AS retaken,
         min(created_at) AS since, count(*) FILTER (WHERE created_at < now() - make_interval(days => ${OVERDUE_DAYS}))::int AS overdue
       FROM w GROUP BY run ORDER BY min(created_at)`,
     // Stores whose design profile and benchmarks have not caught up with an approval yet (design_stale, migration 0027).
@@ -56,7 +64,8 @@ export async function incomingSummary(): Promise<IncomingSummary> {
   if (behind > 0) rebuildDesignSoon();
   const runs: IncomingRun[] = rows.map((r) => ({ run: r.run as string, pages: r.pages, stores: r.stores, problems: r.problems, unsure: r.unsure, clean: r.clean, since: iso(r.since)!, overdue: r.overdue }));
   const sum = (key: "pages" | "problems" | "unsure" | "clean" | "overdue") => runs.reduce((n, r) => n + r[key], 0);
-  return { waiting: sum("pages"), problems: sum("problems"), unsure: sum("unsure"), clean: sum("clean"), oldest: runs[0]?.since ?? null, overdue: sum("overdue"),
+  const retaken = rows.reduce((n, r) => n + (r.retaken as number), 0);
+  return { waiting: sum("pages"), problems: sum("problems"), unsure: sum("unsure"), clean: sum("clean"), retaken, oldest: runs[0]?.since ?? null, overdue: sum("overdue"),
     overdueDays: OVERDUE_DAYS, runs, designBehind: behind as number };
 }
 
@@ -67,6 +76,7 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
     sql`SELECT c.id, c.captured_at, c.created_at, c.import_run, c.review_status, c.reviewed_by, c.reviewed_at, c.review_note, c.desktop, c.mobile,
         p.url, coalesce(c.incoming->'page'->>'type', p.type) AS type, coalesce(c.incoming->'page'->>'title', p.title) AS title, s.host,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=c.id) AS blocks, ${PILE(sql)} AS pile, p.live_capture_id=c.id AS is_live,
+        c.review_status='pending' AND ${RETAKEN(sql)} AS retaken,
         l.id AS live_id, l.captured_at AS live_at, l.desktop AS live_desktop, l.mobile AS live_mobile,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=l.id) AS live_blocks
       FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id LEFT JOIN captures l ON l.id=p.live_capture_id AND l.id<>c.id
@@ -92,7 +102,7 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
     const page: IncomingPage = {
       id: r.id as string, host: r.host as string, url: r.url as string, type: r.type as string, title: (r.title as string | null) ?? null,
       capturedAt: iso(r.captured_at)!, importedAt: iso(r.created_at)!, run: (r.import_run as string | null) ?? null,
-      status: r.review_status as CaptureStatus, pile: r.pile as IncomingPile,
+      status: r.review_status as CaptureStatus, pile: r.pile as IncomingPile, retaken: r.retaken === true,
       findings: r.blocks === 0 ? [{ reviewId: null, blockId: null, issue: "blank", comment: "No blocks were captured on this page.", by: "incoming check", unsure: false }, ...own] : own,
       blocks: r.blocks as number, desktop: shotOf(r.desktop as StoredViewport), mobile: shotOf(r.mobile as StoredViewport), isLive: r.is_live === true,
       live: r.live_id ? { id: r.live_id as string, capturedAt: iso(r.live_at)!, blocks: r.live_blocks as number, desktop: shotOf(r.live_desktop as StoredViewport), mobile: shotOf(r.live_mobile as StoredViewport) } : null,
@@ -105,26 +115,31 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
   return ids.map((id) => byId.get(id)).filter((p): p is IncomingPage => Boolean(p));
 }
 
-export type IncomingQuery = { status?: CaptureStatus; run?: string; pile?: IncomingPile; host?: string; limit?: number; offset?: number };
+export type IncomingQuery = { status?: CaptureStatus; run?: string; pile?: IncomingPile; host?: string; limit?: number; offset?: number;
+  /** Only the pages back from a retake nobody has judged yet, whatever their pile (waiting pages only). */
+  back?: boolean };
 
 /**
  * Captures grouped by store, a page of stores at a time: the waiting ones (the default), or what was
  * decided in the last fortnight under another status, newest decision first, so a mistake is found
- * and taken back. `run` keeps one harvest run, `pile` one of the three piles, `host` one store.
+ * and taken back. `run` keeps one harvest run, `pile` one of the three piles, `host` one store, `back` the pages
+ * back from a retake. Waiting pages back from a retake come first.
  * `total` counts stores, `pages` the captures behind them.
  */
 export async function incomingList(q: IncomingQuery): Promise<{ items: IncomingStore[]; total: number; pages: number }> {
   const sql = database();
   const status = q.status ?? "pending";
   const host = q.host?.trim().toLowerCase() || null;
-  const light = await sql`SELECT c.id, s.host, ${PILE(sql)} AS pile
+  const light = await sql`SELECT c.id, s.host, ${PILE(sql)} AS pile, ${status === "pending" ? sql`${RETAKEN(sql)}` : sql`false`} AS retaken
     FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
     WHERE c.review_status=${status}
       ${status === "pending" ? sql`` : sql`AND c.reviewed_by IS DISTINCT FROM 'migration 26' AND c.reviewed_at > now() - interval '14 days'`}
       ${q.run != null ? sql`AND coalesce(c.import_run, '')=${q.run}` : sql``} ${host ? sql`AND s.host=${host}` : sql``}
     ORDER BY ${status === "pending" ? sql`s.host` : sql`c.reviewed_at DESC`}, array_position(ARRAY['home', 'collection', 'product', 'cart']::text[], p.type) NULLS LAST, p.url
     LIMIT 20000`;
-  const kept = q.pile ? light.filter((r) => r.pile === q.pile) : light;
+  const piled = q.back ? light.filter((r) => r.retaken === true) : q.pile ? light.filter((r) => r.pile === q.pile) : light;
+  // Pages back from a retake first, and the stores they belong to: the rest keeps the order asked for.
+  const kept = [...piled.filter((r) => r.retaken === true), ...piled.filter((r) => r.retaken !== true)];
   const hosts: string[] = [];
   const idsOf = new Map<string, string[]>();
   for (const r of kept) {

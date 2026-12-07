@@ -552,7 +552,7 @@ export function registerReviewTools(
       try {
         const made = await suggestDesignTier({ kind: "agent", label: by.label }, { host: a.host, tier: a.tier, reasons: a.reasons, strengths: a.strengths ?? [], weaknesses: a.weaknesses ?? [] });
         return ok({ id: made.id, host: made.host ?? a.host, tier: made.tier ?? a.tier, status: made.status },
-          `Suggested tier ${a.tier} for ${made.host ?? a.host}. It waits in the Suggested pile at ${origin}/review?tab=design until a person rates the store.`);
+          `Suggested tier ${a.tier} for ${made.host ?? a.host}. It waits in the Suggested pile at ${origin}/review/design until a person rates the store.`);
       } catch (error) {
         if (error instanceof DesignError) return fail(error.message);
         throw error;

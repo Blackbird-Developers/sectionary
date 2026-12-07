@@ -12,7 +12,7 @@ const STATUSES: readonly CaptureStatus[] = ["pending", "approved", "rejected", "
 /**
  * GET /api/reviews/incoming · staff only. The captures waiting for approval (migration 0026),
  * grouped by store, a page of stores at a time: `{ items, total, pages }`. Filters: `run` (a
- * harvest run's label), `pile` (problems | unsure | clean), `host`; `status` (rejected | retake |
+ * harvest run's label), `pile` (problems | unsure | clean), `back=1` (only pages back from a retake), `host`; `status` (rejected | retake |
  * approved) lists what was decided in the last fortnight instead; `limit` (12 stores) and `offset`.
  * `?summary=1` answers how much waits and how old it is, run by run.
  */
@@ -24,7 +24,7 @@ export async function GET(request: Request) {
     if (q.get("summary")) return Response.json(await incomingSummary(), { headers });
     const status = (STATUSES as readonly string[]).includes(q.get("status") ?? "") ? (q.get("status") as CaptureStatus) : "pending";
     const pile = (INCOMING_PILES as readonly string[]).includes(q.get("pile") ?? "") ? (q.get("pile") as IncomingPile) : undefined;
-    const body = await incomingList({ status, pile, run: q.has("run") ? q.get("run")!.slice(0, 200) : undefined, host: q.get("host")?.trim().slice(0, 200) || undefined,
+    const body = await incomingList({ status, pile, back: q.get("back") === "1", run: q.has("run") ? q.get("run")!.slice(0, 200) : undefined, host: q.get("host")?.trim().slice(0, 200) || undefined,
       limit: Number(q.get("limit")) || undefined, offset: Number(q.get("offset")) || undefined });
     return Response.json(body, { headers });
   } catch (error) { return apiError(error); }

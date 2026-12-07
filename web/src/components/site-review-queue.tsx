@@ -15,6 +15,7 @@ import { BlockTiles, ChooseAll, useSiteBlocks } from "@/components/site-block-pi
 import { StoreIcon } from "@/components/store-icon";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
+import { PileCards, type Pile } from "@/components/pile-cards";
 import { PAGE_TYPE_LABEL } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { isSiteIssue, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
@@ -41,43 +42,47 @@ import { setSiteFlagged, siteReviewApi, type SiteQueueCounts, type SiteQueueItem
  * in the list under its pages, only those. A retake asks the crawler for every page again.
  */
 
-const PILES: { key: SiteQueueSource; label: string; about: string; empty: string }[] = [
+const PILES: (Pile<SiteQueueSource> & { about: string; empty: string })[] = [
   {
-    key: "open", label: "Flagged",
+    key: "open", label: "Flagged", sub: "Someone flagged the store",
     about: "Sites someone flagged from the Sites page or a site’s own page. Say whether each is of value, or what is wrong with it.",
     empty: "No flagged sites are waiting.",
   },
   {
-    key: "unreviewed", label: "Not yet reviewed",
+    key: "unreviewed", label: "Not yet reviewed", sub: "Nobody has judged it yet",
     about: "Every captured site nobody has judged yet, best ranked first. Nothing is wrong with them: this is for working through the library.",
     empty: "Every captured site has been reviewed.",
   },
   {
-    key: "hidden", label: "Hidden",
+    key: "hidden", label: "Hidden", sub: "Off the wall, kept under Sites",
     about: "Sites hidden from the wall: none of their blocks show on the Blocks page. Each still has its page under Sites. Open one to bring it back.",
     empty: "No site is hidden from the wall.",
   },
   {
-    key: "retakes", label: "Retakes waiting",
+    key: "retakes", label: "Retakes waiting", sub: "Waiting for the crawler",
     about: "Sites whose pages were sent to be captured again and are waiting for the crawler.",
     empty: "No site is waiting for a retake.",
   },
   {
-    key: "problem", label: "Has problems",
+    key: "problem", label: "Has problems", sub: "Worth having, something wrong",
     about: "Sites judged worth having but with something wrong: a broken capture, a bot wall, wrong details. They stay in the library until the problem is fixed.",
     empty: "No site is marked as having a problem.",
   },
   {
-    key: "not-valuable", label: "Not of value",
+    key: "not-valuable", label: "Not of value", sub: "Nothing to learn from",
     about: "Sites judged to have nothing a user would learn from. The verdict only records the judgement: to take one off the Blocks page, open it and hide it from the wall.",
     empty: "No site is marked as not of value.",
   },
   {
-    key: "valuable", label: "Of value",
+    key: "valuable", label: "Of value", sub: "Worth having, nothing wrong",
     about: "Sites judged worth having, with nothing wrong.",
     empty: "No site has been judged of value yet.",
   },
 ];
+/** What waits for a decision, then the lists to browse. */
+const TODO: readonly SiteQueueSource[] = ["open", "retakes"];
+const BROWSE: readonly SiteQueueSource[] = ["unreviewed", "hidden", "problem", "not-valuable", "valuable"];
+const pileOf = (key: SiteQueueSource) => PILES.find((p) => p.key === key)!;
 const BATCH = 12;
 const PAGE_ORDER = ["home", "collection", "product", "cart"];
 
@@ -239,23 +244,7 @@ export function SiteQueue() {
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {PILES.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            aria-pressed={source === p.key}
-            onClick={() => setSource(p.key)}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-              source === p.key ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {p.label}
-            {counts && <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{counts[p.key].toLocaleString("en-GB")}</span>}
-          </button>
-        ))}
-      </div>
+      <PileCards todo={TODO.map(pileOf)} browse={BROWSE.map(pileOf)} value={source} counts={counts} onPick={setSource} label="Site piles" />
       <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">{pile.about}</p>
       <div className="flex flex-wrap items-center gap-1.5">
         <input

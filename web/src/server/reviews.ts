@@ -504,9 +504,11 @@ export async function reviewAges(): Promise<QueueAges> {
   const [a] = await sql`SELECT ${pile(WAITING(sql))} AS open, ${pile(RETAKES(sql))} AS retakes, ${pile(UNSURE(sql))} AS unsure,
     (SELECT count(*)::int FROM block_reviews r WHERE r.action<>'retake' AND r.created_at > now() - make_interval(days => ${FLOW_DAYS}) AND ${waited}) AS came_in,
     (SELECT count(*)::int FROM block_reviews r WHERE r.action<>'retake' AND r.status IN ('applied', 'rejected')
-      AND r.resolved_at > now() - make_interval(days => ${FLOW_DAYS}) AND r.resolved_at > r.created_at) AS decided`;
+      AND r.resolved_at > now() - make_interval(days => ${FLOW_DAYS}) AND r.resolved_at > r.created_at) AS decided,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND r.action='retake' AND r.status='needs_person') AS need_person`;
   const age = (v: { oldest: string | null; overdue: number }) => ({ oldest: iso(v.oldest ? new Date(v.oldest) : null), overdue: Number(v.overdue) || 0 });
-  return { open: age(a.open), retakes: age(a.retakes), "ai-unsure": age(a.unsure), overdueDays: OVERDUE_DAYS, flow: { days: FLOW_DAYS, cameIn: a.came_in, decided: a.decided } };
+  return { open: age(a.open), retakes: age(a.retakes), "ai-unsure": age(a.unsure), overdueDays: OVERDUE_DAYS, flow: { days: FLOW_DAYS, cameIn: a.came_in, decided: a.decided },
+    retakesNeedPerson: a.need_person };
 }
 
 /**
@@ -543,7 +545,8 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
   });
   const pile = {
     open: reviews(WAITING(sql)),
-    retakes: reviews(RETAKES(sql)),
+    // The ones that need a person (their tries ran out) first: the rest wait for the crawler, not for anyone here.
+    retakes: { ...reviews(RETAKES(sql)), order: sql`(r.status='needs_person') DESC, r.created_at, r.id` },
     "ai-unsure": reviews(UNSURE(sql)),
     hidden: {
       from: sql`FROM block_reviews r CROSS JOIN LATERAL unnest(r.applied_blocks) x WHERE ${HIDES(sql)} AND ${byReview}`,
