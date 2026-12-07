@@ -84,7 +84,11 @@ the retake in AWS at once. Nobody runs a command for it.
 3. The run plans the page from the reviewers' notes (the same plan as
    `retakes --plan`), captures it into its own folder under `data/retakes/`,
    uploads the pictures and imports it. Its own folder has its own lock, so a
-   retake runs while a long crawl goes on.
+   retake runs while a long crawl goes on. A retake records everything a page
+   can show (`--clips --sliders --product --play --interact`): clips of what
+   moves, sliders and videos pressed, the product gallery and options, an FAQ
+   opened, cards hovered, quick views and filters. That makes a retake about
+   3.5 minutes a page.
 4. The new capture waits in Incoming, like any capture.
 
 While it runs, the page's card shows the step, the time left and a bar. When it

@@ -13,6 +13,7 @@ import { Politeness, botUserAgent, BOT_NAME, BOT_VERSION, DESKTOP_BASE_UA, MOBIL
 import { isEmptyCartBlock } from './empty-cart.js';
 import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
+import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
 import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, recordClips, recordSliderClips, type RawClip } from './clips.js';
 import { encodeClip } from './clip-encode.js';
 import { TIME_WARP_SCRIPT, setPageRate } from './time-warp.js';
@@ -580,8 +581,12 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     await page.evaluate(() => window.scrollTo(0, Math.min(document.documentElement.scrollHeight / 2, 3000))).catch(() => {});
     await page.waitForTimeout(250);
     let rescan = true;
-    // A recipe's picture wait: longer for each block, at most IMAGE_WAIT_TOTAL_MS for the viewport in all.
-    let pictureBudget = IMAGE_WAIT_TOTAL_MS;
+    // The waits for each block to load (src/block-settle.ts), all the viewport's blocks together: SETTLE.viewportMs,
+    // or IMAGE_WAIT_TOTAL_MS with a recipe's picture wait, which also lets one block wait longer.
+    let settleBudget = recipe?.imageWaitMs ? IMAGE_WAIT_TOTAL_MS : SETTLE.viewportMs;
+    const blockMax = Math.max(SETTLE.blockMs, recipe?.imageWaitMs ?? 0);
+    // A list that loads late is waiting on a request: the page's own requests are followed while the blocks are taken.
+    const net = watchRequests(page, ANALYTICS_HOSTS());
     for (const b of collected.blocks) {
       const file = `blocks/${vp[0]}-${String(b.index).padStart(2, '0')}-${slugify(b.typeHint)}.jpg`;
       const loc = page.locator(`[data-secref="${b.ref}"]`).first();
@@ -592,27 +597,12 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         await page.evaluate(hidePinned, { ref: b.ref, rescan: rescan || Boolean(recipe?.recheckOverlays) }).catch(() => 0);
         rescan = false;
         await loc.scrollIntoViewIfNeeded({ timeout: 10_000 });
-        // Lazy pictures start loading only now that the block is on screen. Give them a moment, otherwise
-        // the shot shows empty frames and spinners (shop.swatch.com: six of nine blocks were blank). A recipe's
-        // picture wait is longer, and a picture counts only once it has pixels: a placeholder is complete too.
-        const strict = Boolean(recipe?.imageWaitMs);
-        const waitMs = strict ? Math.max(3000, Math.min(recipe!.imageWaitMs!, pictureBudget)) : 3000;
-        const waited = Date.now();
-        await page
-          .waitForFunction(
-            ({ ref, strict }) => {
-              const el = document.querySelector(`[data-secref="${ref}"]`);
-              if (!el) return true;
-              return Array.from(el.querySelectorAll('img')).every((img) => {
-                const r = img.getBoundingClientRect();
-                return r.width < 40 || r.height < 40 || (img.complete && (!strict || img.naturalWidth > 2));
-              });
-            },
-            { ref: b.ref, strict },
-            { timeout: waitMs },
-          )
-          .catch(() => {});
-        if (strict) pictureBudget = Math.max(0, pictureBudget - (Date.now() - waited));
+        // Lazy pictures and late lists start loading only now that the block is on screen. Wait until it stops
+        // changing, its pictures show their real images and no loading sign is left (src/block-settle.ts),
+        // otherwise the shot shows empty frames and spinners (shop.swatch.com: six of nine blocks were blank;
+        // vollebak.com, 7 Dec 2026: the product list before its products came).
+        const settled = await waitUntilLoaded(page, b.ref, Math.max(SETTLE.minMs, Math.min(blockMax, settleBudget)), net);
+        settleBudget = Math.max(0, settleBudget - settled.ms);
         await page.waitForTimeout(120);
         await loc.screenshot({ path: path.join(pageDir, file), type: 'jpeg', quality: opts.quality, animations: 'disabled', timeout: 30_000 });
         // Too tall for a JPEG comes out as an empty file rather than an error.
@@ -622,6 +612,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         blocks.push({ ...b, viewport: vp, file: null, error: (e as Error).message.split('\n')[0], ...styled?.blocks[b.ref] });
       }
     }
+    net.stop();
     // A/B tests (src/ab-versions.ts): where the page holds every version of a live content test, a picture of each
     // changed block in each version, made here by switching the test's classes, then the page as the tool left it.
     // After the block pictures and before anything that changes the page. A failure never fails the page.
@@ -763,6 +754,8 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
       (opts.clips && opts.interact ? INTERACT_THRESHOLDS.pageMs + INTERACT_THRESHOLDS.candidateMs : 0) +
       // A recipe's waits, its slow scroll and its picture waits (src/recipe.ts).
       recipeExtraMs(opts.recipe) +
+      // The waits for each block to load (src/block-settle.ts).
+      SETTLE.viewportMs +
       // The A/B versions step's own budget, plus the pictures of a test that started just before it ran out.
       (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0);
     timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);

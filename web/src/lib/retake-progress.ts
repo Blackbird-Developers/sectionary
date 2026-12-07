@@ -30,14 +30,17 @@ export type RetakeStatus = { jobs: RetakeJob[]; typicalSeconds: number | null; n
 
 /**
  * Measured (7 Dec 2026): a run in AWS takes about 90 seconds to start (the crawl --report run), a page about a minute
- * to capture at both sizes (median 53 s, 9 in 10 under 77 s, over 4,249 pages), and the upload and import about half
- * a minute. A store's pages are captured one after another, stores side by side.
+ * to capture at both sizes (median 53 s, 9 in 10 under 77 s, over 4,249 pages). A retake does more: it records the
+ * clips, presses the sliders and play buttons, opens an FAQ and hovers the cards, and waits for each block to load,
+ * so about three and a half minutes a page. The first instant retake (vollebak.com, 7 Dec 2026, stills only) took
+ * 48 s to start, 2.5 min to capture, 48 s to upload and 77 s to import. A store's pages are captured one after
+ * another, stores side by side.
  */
-export const ESTIMATE = { startSeconds: 100, pageSeconds: 75, finishSeconds: 45 } as const;
+export const ESTIMATE = { startSeconds: 60, pageSeconds: 210, finishSeconds: 50, importSeconds: 80 } as const;
 
 /** How long a retake of these pages should take from now, once its run has started: the store with the most pages decides. */
 export function captureSeconds(pagesPerStore: readonly number[]): number {
-  return ESTIMATE.pageSeconds * Math.max(1, ...pagesPerStore) + ESTIMATE.finishSeconds;
+  return ESTIMATE.pageSeconds * Math.max(1, ...pagesPerStore) + ESTIMATE.finishSeconds + ESTIMATE.importSeconds;
 }
 
 /** The whole retake of one page, from the press of the button: the typical one lately, else the estimate. */
@@ -105,4 +108,45 @@ export function shortPage(host: string, url: string): string {
   } catch {
     return host;
   }
+}
+
+/** A site's retakes taken together, for its card in the Sites pile: how many of its pages are on their way and how long the last has left. */
+export type SiteRetakes = {
+  total: number;
+  active: number;
+  done: number;
+  failed: RetakeJob[];
+  /** Until the last page on its way should be done. */
+  secondsLeft: number;
+  /** 0 to 1, as for one page: under 0.95 until every page has ended. */
+  fraction: number;
+  line: string;
+};
+
+const siteOf = (host: string) => host.toLowerCase().replace(/^www\./, "");
+/** Whether two hosts are the same site ("www." and capitals aside). */
+export const sameSite = (a: string, b: string) => siteOf(a) === siteOf(b);
+const pagesWord = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`;
+
+/** The newest retake of each page of `host` (`jobs`: one per page, as the watcher keeps them), together. Null when the site has none lately. */
+export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeconds: number | null, now: number): SiteRetakes | null {
+  const mine = [...jobs].filter((j) => sameSite(j.host, host));
+  if (!mine.length) return null;
+  const going = mine.filter((j) => isActive(j.state));
+  const done = mine.filter((j) => j.state === "done").length;
+  const failed = mine.filter((j) => j.state === "failed");
+  const left = going.length ? Math.max(...going.map((j) => secondsLeft(j, typicalSeconds, now))) : 0;
+  const fraction = going.length ? Math.min(0.95, (done + failed.length + going.reduce((sum, j) => sum + fractionDone(j, typicalSeconds, now), 0)) / mine.length) : 1;
+  let line: string;
+  if (going.length) {
+    const ended = [done > 0 && `${done} done`, failed.length > 0 && `${failed.length} failed`].filter(Boolean);
+    line = `Retaking ${pagesWord(mine.length)}… ${[...ended, timeLeft(left)].join(" · ")}`;
+  } else if (!failed.length) {
+    line = done === 1 ? "Retake done: the new capture waits in Incoming." : `Retake done: ${done} new captures wait in Incoming.`;
+  } else if (!done) {
+    line = `Retake failed for ${failed.length === 1 ? "the page" : `all ${failed.length} pages`}.`;
+  } else {
+    line = `${done} of ${pagesWord(mine.length)} retaken, ${failed.length} failed.`;
+  }
+  return { total: mine.length, active: going.length, done, failed, secondsLeft: left, fraction, line };
 }

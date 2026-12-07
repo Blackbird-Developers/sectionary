@@ -768,3 +768,42 @@ export function hideFloatingAt(arg: { points: { x: number; y: number }[] }): str
   window.scrollTo(0, 0);
   return hid;
 }
+
+/**
+ * How far one block has got with loading (src/block-settle.ts asks several times a second before the block's
+ * picture). `key` changes while the block's size, its elements or its pictures change. A picture counts only where
+ * it is on screen and can be seen (a hidden second photo waits for a hover), and it is loaded once it shows its
+ * real image: not a 1-pixel stand-in, nor a tiny blurred one stretched over the frame. A broken picture counts as
+ * loaded, since waiting will not mend it. `loader` names a loading sign that can be seen: a skeleton, shimmer,
+ * spinner or loader, or anything marked aria-busy.
+ */
+export function blockLoadState(ref: string): { key: string; pictures: number; loaded: number; loader: string | null; tall: boolean } | null {
+  const el = document.querySelector(`[data-secref="${ref}"]`);
+  if (!el) return null;
+  type Visible = Element & { checkVisibility?: (o: Record<string, boolean>) => boolean };
+  const seen = (e: Element) => {
+    const v = e as Visible;
+    return !v.checkVisibility || v.checkVisibility({ opacityProperty: true, visibilityProperty: true, checkOpacity: true, checkVisibilityCSS: true });
+  };
+  const vh = window.innerHeight;
+  const box = el.getBoundingClientRect();
+  let pictures = 0;
+  let loaded = 0;
+  for (const img of Array.from(el.querySelectorAll('img'))) {
+    const r = img.getBoundingClientRect();
+    if (r.width < 40 || r.height < 40 || r.bottom <= 0 || r.top >= vh || !seen(img)) continue;
+    pictures++;
+    if (img.complete && (img.naturalWidth === 0 || (img.naturalWidth > 2 && img.naturalWidth * 8 >= r.width))) loaded++;
+  }
+  let loader: string | null = null;
+  const signs = el.querySelectorAll('[aria-busy="true"], [class*="skeleton" i], [class*="shimmer" i], [class*="spinner" i], [class*="loading" i], [class*="loader" i]');
+  for (const s of Array.from(signs).slice(0, 300)) {
+    const r = s.getBoundingClientRect();
+    if (r.width < 12 || r.height < 12 || r.bottom <= 0 || r.top >= vh || !seen(s)) continue;
+    const word = (s.getAttribute('class') ?? '').split(/\s+/).find((c) => /skeleton|shimmer|spinner|loading|loader/i.test(c));
+    loader = `${s.tagName.toLowerCase()}${word ? `.${word.slice(0, 60)}` : '[aria-busy]'}`;
+    break;
+  }
+  const key = [Math.round(box.height / 4), el.getElementsByTagName('*').length, pictures, loaded, loader ?? ''].join('|');
+  return { key, pictures, loaded, loader, tall: box.height > vh * 1.2 };
+}
