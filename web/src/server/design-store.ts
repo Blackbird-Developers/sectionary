@@ -42,6 +42,7 @@ export function toDesignRating(r: Record<string, unknown>, hideTier = false): De
     id: r.id as string, host: r.host as string, kind: r.kind as DesignRatingRecord["kind"],
     reviewer: { kind: r.reviewer_kind as "person" | "agent", label: r.reviewer_label as string },
     tier: !hideTier && isDesignTier(r.tier) ? r.tier : null, strengths: hideTier ? [] : ((r.strengths as string[] | null) ?? []),
+    weaknesses: hideTier ? [] : ((r.weaknesses as string[] | null) ?? []),
     note: hideTier ? null : ((r.note as string | null) ?? null), settles: Boolean(r.settles), status: r.status as DesignRatingRecord["status"],
     blockId: (r.block_id as string | null) ?? null, createdAt: iso(r.created_at)!,
   };
@@ -101,8 +102,8 @@ export async function rateIn(tx: Sql, by: Person, input: Record<string, unknown>
   const captures = await tx`SELECT live_capture_id AS id FROM pages WHERE site_id=${site.id} AND live_capture_id IS NOT NULL ORDER BY type, url`;
   if (!captures.length) throw new DesignError("No page of this store is live yet: there is nothing to rate.", 409, "NOT_RATEABLE");
   const settles = input.settle === true && Boolean(site.design_settle);
-  const [row] = await tx`INSERT INTO design_ratings (subject, site_id, host, kind, reviewer_kind, reviewer_id, reviewer_label, tier, strengths, note, capture_ids, settles)
-    VALUES ('site', ${site.id}, ${site.host}, 'rating', 'person', ${by.id}, ${by.label}, ${clean.tier}, ${arrayOf(clean.strengths)}::text[], ${clean.note},
+  const [row] = await tx`INSERT INTO design_ratings (subject, site_id, host, kind, reviewer_kind, reviewer_id, reviewer_label, tier, strengths, weaknesses, note, capture_ids, settles)
+    VALUES ('site', ${site.id}, ${site.host}, 'rating', 'person', ${by.id}, ${by.label}, ${clean.tier}, ${arrayOf(clean.strengths)}::text[], ${arrayOf(clean.weaknesses)}::text[], ${clean.note},
       ${arrayOf(captures.map((c) => c.id as string))}::uuid[], ${settles}) RETURNING *`;
   await tx`UPDATE design_ratings SET status=CASE WHEN tier=${clean.tier} THEN 'confirmed' ELSE 'dismissed' END, updated_at=now()
     WHERE site_id=${site.id} AND kind='suggestion' AND status='active'`;
@@ -176,10 +177,13 @@ export async function suggestIn(sql: Sql, by: Agent, input: Record<string, unkno
   if (reasons.length < 10) throw new DesignError("Say why, in a sentence or two: a person reads the reasons before deciding.", 400, "BAD_REQUEST");
   const given = Array.isArray(input.strengths) ? input.strengths : [];
   if (given.some((s) => !isStrength(s))) throw new DesignError("Unknown strength.", 400, "BAD_REQUEST");
+  const weak = Array.isArray(input.weaknesses) ? input.weaknesses : [];
+  if (weak.some((s) => !isStrength(s))) throw new DesignError("Unknown weak point.", 400, "BAD_REQUEST");
+  if (weak.some((s) => given.includes(s))) throw new DesignError("An area cannot be both a strength and a weak point.", 400, "BAD_REQUEST");
   const [site] = host ? await sql`SELECT s.id, s.host FROM sites s WHERE s.host=${host} AND ${RATEABLE(sql)} LIMIT 1` : [];
   if (!site) throw new DesignError("No store by that host that can be rated (it must be live, and judged of value or not judged yet).", 404, "NOT_FOUND");
-  const [row] = await sql`INSERT INTO design_ratings (subject, site_id, host, kind, reviewer_kind, reviewer_label, tier, strengths, note)
-    VALUES ('site', ${site.id}, ${site.host}, 'suggestion', 'agent', ${by.label}, ${tier}, ${arrayOf(given as string[])}::text[], ${reasons}) RETURNING *`;
+  const [row] = await sql`INSERT INTO design_ratings (subject, site_id, host, kind, reviewer_kind, reviewer_label, tier, strengths, weaknesses, note)
+    VALUES ('site', ${site.id}, ${site.host}, 'suggestion', 'agent', ${by.label}, ${tier}, ${arrayOf(given as string[])}::text[], ${arrayOf(weak as string[])}::text[], ${reasons}) RETURNING *`;
   return toDesignRating(row);
 }
 
