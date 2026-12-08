@@ -6,6 +6,7 @@ import { refreshWallSoon } from "@/server/wall";
 import { searchBlocks } from "@/server/search";
 import { userForRequest } from "@/server/accounts";
 import { accessOf, can, FREE_FILTERS, gatesOn } from "@/server/plans";
+import { clientIp, hit, limitKey, RateLimitError } from "@/server/rate-limit";
 import type { BlockFilters } from "@/server/blocks";
 
 /**
@@ -27,6 +28,40 @@ async function allowedFilters(request: Request, f: BlockFilters): Promise<{ f: B
 }
 const PRIVATE = { "Cache-Control": "private, no-store" };
 
+/** Longest search the wall takes, in characters. */
+const MAX_Q = 200;
+/**
+ * Deepest page offset. A search ranks a few hundred candidates at most
+ * (server/search.ts), so nothing lies past 1000; the plain wall reads its
+ * pages from an index, but an endless OFFSET still costs the database.
+ */
+const MAX_CURSOR = { search: 1000, wall: 10_000 };
+/**
+ * Search requests a visitor may send a minute (SEARCH_PER_MINUTE, default 240). Each new
+ * search runs three ranked queries and an embedding call; the wall sends several requests
+ * per search (blocks, counts, the other viewports ahead of time), so the default is roomy.
+ */
+const searchLimit = () => Math.max(1, Number(process.env.SEARCH_PER_MINUTE) || 240);
+
+/**
+ * A request the wall would never send: a search too long, a page too deep, or
+ * searches too fast from one visitor. Null when the request is fine.
+ */
+async function outOfBounds(url: URL, headers: Headers): Promise<Response | null> {
+  const q = url.searchParams.get("q")?.trim() ?? "";
+  const cursor = Number(url.searchParams.get("cursor")) || 0;
+  if (q.length > MAX_Q) return Response.json({ error: `Searches are up to ${MAX_Q} characters`, code: "INVALID" }, { status: 400 });
+  if (cursor > (q ? MAX_CURSOR.search : MAX_CURSOR.wall)) return Response.json({ error: "That page is past the end", code: "INVALID" }, { status: 400 });
+  if (!q) return null;
+  try {
+    await hit([{ key: limitKey("search-ip", clientIp(headers)), max: searchLimit(), windowSeconds: 60 }], "Too many searches. Wait a minute, then try again.");
+    return null;
+  } catch (error) {
+    if (!(error instanceof RateLimitError)) throw error;
+    return Response.json({ error: error.message, code: error.code }, { status: 429, headers: { ...PRIVATE, "retry-after": String(error.retryAfter) } });
+  }
+}
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -47,6 +82,8 @@ export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
+    const bad = await outOfBounds(url, request.headers);
+    if (bad) return bad;
     const sql = database();
     refreshWallSoon(sql);
     const gated = await allowedFilters(request, readFilters(url));

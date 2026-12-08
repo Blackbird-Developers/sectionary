@@ -94,7 +94,8 @@ the site runs without them, but **must be set before the switch**):
 | `PLAN_GATES`, `FREE_DAILY_VIEWS` | no paywall, everything open |
 | `PADDLE_PRICE_PRO_MONTH`/`_YEAR`, `PADDLE_PRICE_TEAM_MONTH`/`_YEAR` | checkout cannot sell anything |
 | `PADDLE_ENV` | `sandbox` |
-| `BRIEF_MODEL`, `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | Opus, 50, 10 |
+| `BRIEF_MODEL`, `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT`, `BRIEF_GLOBAL_DAILY_LIMIT` | Opus, 50, 10, 300 |
+| `SEARCH_PER_MINUTE` | 240 search requests per visitor a minute |
 
 To add them, write the full container settings (include `TRUSTED_PROXY_HOPS`
 and the secrets again, so nothing is lost) and run
@@ -167,6 +168,28 @@ screen in the middle of signing in, 2 Dec 2026). Three things stop that:
   added by someone with IAM access (`claude-mcp-user` cannot change roles).
   Until then the step warns and the deploy still succeeds; clear it by hand:
   `aws cloudfront create-invalidation --distribution-id E2RNISY36FQFB8 --paths "/*"`.
+
+### Only through CloudFront (origin lock)
+
+The service's own address (`*.ecs.eu-west-1.on.aws`) is public. A request sent
+straight there skips CloudFront, and the per-IP rate limits cannot tell who
+sent it. `web/src/proxy.ts` closes that once `ORIGIN_SECRET` is set. In order:
+
+1. Make a long random value (`openssl rand -base64 32`).
+2. CloudFront (the getblimp.ai distribution) → Origins → the ECS origin →
+   **Add custom header**: `x-origin-secret` = the value.
+3. Same distribution → the behaviours' **origin request policy**: include the
+   `CloudFront-Viewer-Address` header.
+4. Set `ORIGIN_SECRET` on the service to the same value (a secret, like the
+   others) and roll out. From then on the app answers 403 to anything without
+   the header, except `/api/health` (the load balancer's check), and rate limits
+   read the visitor from `CloudFront-Viewer-Address`. `TRUSTED_PROXY_HOPS` is
+   then only a fallback.
+5. Check: the site works on getblimp.ai, and
+   `curl -I https://<service address>/` answers 403.
+
+To change the value without downtime: set `ORIGIN_SECRET=old,new`, switch the
+CloudFront header to the new one, then set `ORIGIN_SECRET=new`.
 
 ### Supabase
 
@@ -257,4 +280,4 @@ From DigitalOcean Spaces (`sectionary-blocks`, FRA1) to AWS, 3 Nov 2026:
   cache (`PUBLIC_CACHE` in `web/src/server/db.ts`); the load balancer has none,
   so each visit asks the database (about two seconds). CloudFront in front of
   the service brings that back, and the custom domain with it. With
-  CloudFront, set `TRUSTED_PROXY_HOPS=2`.
+  CloudFront, turn on the origin lock (Only through CloudFront, above).
