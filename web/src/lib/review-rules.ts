@@ -316,6 +316,11 @@ export const RULES_REVIEWER = "capture rules";
 export const modelReviewer = (version: string) => `Blimp ${version}`;
 /** Any version's name as a reviewer, as a Postgres regular expression: reviewer_label ~ MODEL_REVIEWER_PATTERN. */
 export const MODEL_REVIEWER_PATTERN = "^Blimp [0-9]+(\\.[0-9]+)*$";
+const MODEL_REVIEWER = new RegExp(MODEL_REVIEWER_PATTERN);
+/** A version of Blimp's model as a reviewer (modelReviewer). An agent on the MCP is never named like one. */
+export const isModelReviewer = (reviewer: string | null | undefined) => typeof reviewer === "string" && MODEL_REVIEWER.test(reviewer);
+/** A machine that flags what it measured or predicted, with no person behind it: the capture rules, or Blimp's model. */
+export const isMachineReviewer = (reviewer: string | null | undefined) => reviewer === RULES_REVIEWER || isModelReviewer(reviewer);
 export type RuleIssue = "blank" | "whole-page" | "sliver";
 /**
  * The rules that may hide what they find, when the run that applies them asks for it (the importer's
@@ -325,13 +330,13 @@ export type RuleIssue = "blank" | "whole-page" | "sliver";
  */
 export const RULES_MAY_HIDE: readonly RuleIssue[] = ["blank", "sliver"];
 /**
- * A flag a capture rule made is decided by a person: an agent may keep it, send it for a retake or
- * hand it on, but not hide it, even as blank or sliver. Otherwise a rule's suspicion and an agent's
- * agreement would take a block off the wall with nobody having looked: hiding by rule under
- * another name. Flag-only (owner, 1 Dec 2026) means a person hides.
+ * A flag a capture rule or Blimp's model made is decided by a person: an agent may keep it, send it
+ * for a retake or hand it on, but not hide it, even as blank or sliver. Otherwise a machine's
+ * suspicion and an agent's agreement would take a block off the wall with nobody having looked:
+ * hiding by rule, or by model, under another name. Flag-only (owner, 1 Dec 2026) means a person hides.
  */
 export const agentMayHide = (review: { issue: string | null; reviewer: string }) =>
-  Boolean(review.issue && AGENT_MAY_HIDE.includes(review.issue)) && review.reviewer !== RULES_REVIEWER;
+  Boolean(review.issue && AGENT_MAY_HIDE.includes(review.issue)) && !isMachineReviewer(review.reviewer);
 
 export type RuleFacts = {
   viewport: string;

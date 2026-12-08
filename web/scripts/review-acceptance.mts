@@ -1366,6 +1366,20 @@ try {
         check("it hands the flag to a person with what it saw", !tried.isError && (await review(ruleFlag.id)).status === "needs_person" && !(await hidden(strip2.id)), tried.text);
         out = await patch(ruleFlag.id, { decision: "hide" });
         check("and a person hides it", out.hidden === true && (await hidden(strip2.id)) && out.review?.status === "applied", JSON.stringify(out).slice(0, 200));
+
+        // The same for a flag from Blimp's own model, as the daily check makes them (platform/src/ai-check.ts, docs/AI.md).
+        const modelBlock = (await one<Row>(`SELECT f.id, f.viewport, f.block_index FROM blocks f WHERE f.capture_id=(SELECT capture_id FROM blocks WHERE id=$1) AND f.id<>ALL($2::uuid[]) AND ${UNTOUCHED} LIMIT 1`,
+          [nowOf(fd), `{${[...[fa, fb, fc, fd, tall].map(nowOf), strip.id, strip2.id].join(",")}}`]))!;
+        const modelFlag = (await one<{ id: string }>(`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_label, action, issue, comment, status)
+          SELECT b.id, jsonb_build_object('host', s.host, 'url', p.url, 'viewport', b.viewport, 'index', b.block_index, 'top', b.top, 'height', b.height, 'type', coalesce(b.block_type, b.type_hint)),
+            'block', 'agent', 'Blimp 1.0', 'hide', 'blank', 'Blimp 1.0 is 80% sure.', 'open'
+          FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE b.id = $1 RETURNING id`, [modelBlock.id]))!;
+        const shown = await staffAgent.call("blimp_get_review", { id: modelFlag.id });
+        check("an agent is told a flag from Blimp's model is not its to hide either", shown.data?.review.agent_may_hide === false && !shown.data.decisions.some((d: string) => d.startsWith("hide"))
+          && /a flag from Blimp's model is hidden only by a person/.test(shown.text), shown.text.slice(-200));
+        tried = await staffAgent.call("blimp_resolve_review", { id: modelFlag.id, decision: "hide", note: "It looks blank." });
+        check("and cannot hide one, even as blank: the block stays on the wall", tried.isError && /made by Blimp's model \(Blimp 1\.0\)/.test(tried.text) && !(await hidden(modelBlock.id))
+          && (await review(modelFlag.id)).status === "open", tried.text);
       }
     }
   }

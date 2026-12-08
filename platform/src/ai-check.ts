@@ -1,7 +1,9 @@
 // The daily check (docs/AI.md): `npm run ai -- check`, every day through the Blimp AI workflow. Every trained version
 // of Blimp's model in shadow or live looks at the blocks captured since it went into shadow, in a SageMaker job that
 // trains nothing (predictingJob in ai-train.ts), and its answer for each block is kept in the model's database
-// (ai_checks, platform/ai-db/0002_checks.sql). Each block is looked at once per version.
+// (ai_checks, platform/ai-db/0002_checks.sql). Each block is looked at once per version: each day goes on from the
+// newest capture a version has looked at, a day back (LOOK_BACK_MS), and passes over what it has looked at already,
+// asking the model's database (newBlocks in ai-data.ts). Neither database is sent a list that grows every day.
 //
 //   shadow   It only answers. What it said is set beside what people decide on the same blocks, and beside what
 //            the capture rules said of them, so a person can tell whether it should go live.
@@ -24,7 +26,7 @@ import { PutObjectCommand } from "@aws-sdk/client-s3";
 import type postgres from "postgres";
 import { hiddenReason, modelReviewer, PAGE_ISSUES, RULES_REVIEWER } from "../../web/src/lib/review-rules.js";
 import { parsePredictions, pct, type Prediction } from "./ai-bench.js";
-import { newBlocks, trainIssue, TRAIN_ISSUES, type CheckItem, type Verdict } from "./ai-data.js";
+import { ID_PAGE, newBlocks, trainIssue, TRAIN_ISSUES, type CheckItem, type Verdict } from "./ai-data.js";
 import { titleOf, versions, type Model, type Refusal } from "./ai-models.js";
 import { checkKey, checkUri, getPredictions, type S3 } from "./ai-store.js";
 import { followTraining, jobName, outcomeLine, PREDICT_HOURS, startPredicting, type AwsSettings } from "./ai-train.js";
@@ -40,10 +42,18 @@ export const FLAG_AT = 0.6;
 export const FLAG_ONLY: readonly string[] = ["other"];
 /** The most new blocks a version looks at in a day: the oldest first, so a backlog is worked off over the days. */
 export const CHECK_LIMIT = 5000;
+/**
+ * Each day's look starts this long before the newest capture a version has looked at, and passes over the blocks it
+ * has looked at already: a capture whose import was still running at the last look, or that came into Incoming late,
+ * is not left behind. A block older than that which it never looked at stays unlooked at.
+ */
+export const LOOK_BACK_MS = 24 * 60 * 60 * 1000;
 
 /** Said on a flag the live version would have made a hide: the reviewer knows it was sure. */
 export const LAST_OF_STORE = "Not hidden by the model: it would leave the store with no blocks on the wall.";
 const DECIDED_FIRST = "Not done: someone reviewed or hid the block while the model was looking at it.";
+/** Said of a block the live version had acted on already, by a check that acted and then could not keep its answers. */
+export const DONE_BEFORE = "Done by an earlier check, which could not keep its answers that day.";
 
 export type Limits = { hideAt: number; flagAt: number };
 
@@ -66,8 +76,11 @@ export function answersOf(items: readonly CheckItem[], predictions: readonly Pre
   });
 }
 
-/** What the live version did to a block in the app, and why it did less than its answer asked. */
-export type Done = { action: "hidden" | "flagged"; note: string | null };
+/**
+ * What the live version did to a block in the app, and why it did less than its answer asked. `before`: an earlier
+ * check did it (DONE_BEFORE), not this one.
+ */
+export type Done = { action: "hidden" | "flagged"; note: string | null; before?: true };
 /** A block the live version acts on: hide it, or flag it for a person. */
 export type Act = { block: string; issue: string; why: string; hide: boolean };
 
@@ -75,7 +88,8 @@ export type Act = { block: string; issue: string; why: string; hide: boolean };
  * Act on the app's database as `reviewer` (modelReviewer), each block once, as the capture rules do (flagSuspects in
  * rule-flags.ts): flags as open reviews; hides as applied ones with the block off the wall, and a page retake for a
  * fault of the whole page unless one waits. A block hidden already or reviewed by anyone is left alone, and so are
- * a store's last blocks on the wall: those are flagged. Returns what was done to each block.
+ * a store's last blocks on the wall: those are flagged. Returns what was done to each block, and what `reviewer` had
+ * done already to a block it was asked to act on again: an earlier check that acted, then could not keep its answers.
  */
 export async function actOn(app: postgres.Sql, reviewer: string, acts: readonly Act[]): Promise<Map<string, Done>> {
   const done = new Map<string, Done>();
@@ -124,25 +138,38 @@ export async function actOn(app: postgres.Sql, reviewer: string, acts: readonly 
             AS a(id, issue, why) JOIN ${place()} ON b.id = a.id
           WHERE ${untouched()}
           RETURNING id, block_id, issue`;
-        if (!made.length) continue;
-        const why = new Map(toHide.map((a) => [a.block, hiddenReason(a.issue, a.why)]));
-        await tx`UPDATE blocks b SET wall_hidden = true, wall_hidden_reason = h.reason, wall_hidden_at = now(), updated_at = now()
-          FROM unnest(${uuidArray(made.map((m) => m.block_id))}::uuid[], ${textArray(made.map((m) => why.get(m.block_id)!))}::text[]) AS h(id, reason)
-          WHERE b.id = h.id AND NOT b.wall_hidden`;
-        for (const m of made) done.set(m.block_id, { action: "hidden", note: null });
-        // A fault of the whole page usually means it was captured wrongly: a retake of the page, once, as a person's hide opens.
-        const faults = made.filter((m) => PAGE_ISSUES.includes(m.issue));
-        if (faults.length) {
-          await tx`
-            INSERT INTO block_reviews (block_id, capture_key, scope, parent_id, reviewer_kind, reviewer_label, action, issue, comment, status)
-            SELECT DISTINCT ON (s.host, p.url) b.id, ${key()}, 'page', a.parent, 'agent', ${reviewer}, 'retake', a.issue,
-              'Opened automatically: a block ' || ${reviewer}::text || ' hid as ' || a.issue || ' usually means the page was captured wrongly.', 'open'
-            FROM unnest(${uuidArray(faults.map((m) => m.block_id))}::uuid[], ${uuidArray(faults.map((m) => m.id))}::uuid[], ${textArray(faults.map((m) => m.issue))}::text[])
-              AS a(id, parent, issue) JOIN ${place()} ON b.id = a.id
-            WHERE NOT EXISTS (SELECT 1 FROM block_reviews k WHERE k.action = 'retake' AND k.status IN ('open', 'needs_person')
-              AND k.capture_key->>'host' = s.host AND k.capture_key->>'url' = p.url)
-            ORDER BY s.host, p.url, b.block_index`;
+        if (made.length) {
+          const why = new Map(toHide.map((a) => [a.block, hiddenReason(a.issue, a.why)]));
+          await tx`UPDATE blocks b SET wall_hidden = true, wall_hidden_reason = h.reason, wall_hidden_at = now(), updated_at = now()
+            FROM unnest(${uuidArray(made.map((m) => m.block_id))}::uuid[], ${textArray(made.map((m) => why.get(m.block_id)!))}::text[]) AS h(id, reason)
+            WHERE b.id = h.id AND NOT b.wall_hidden`;
+          for (const m of made) done.set(m.block_id, { action: "hidden", note: null });
+          // A fault of the whole page usually means it was captured wrongly: a retake of the page, once, as a person's hide opens.
+          const faults = made.filter((m) => PAGE_ISSUES.includes(m.issue));
+          if (faults.length) {
+            await tx`
+              INSERT INTO block_reviews (block_id, capture_key, scope, parent_id, reviewer_kind, reviewer_label, action, issue, comment, status)
+              SELECT DISTINCT ON (s.host, p.url) b.id, ${key()}, 'page', a.parent, 'agent', ${reviewer}, 'retake', a.issue,
+                'Opened automatically: a block ' || ${reviewer}::text || ' hid as ' || a.issue || ' usually means the page was captured wrongly.', 'open'
+              FROM unnest(${uuidArray(faults.map((m) => m.block_id))}::uuid[], ${uuidArray(faults.map((m) => m.id))}::uuid[], ${textArray(faults.map((m) => m.issue))}::text[])
+                AS a(id, parent, issue) JOIN ${place()} ON b.id = a.id
+              WHERE NOT EXISTS (SELECT 1 FROM block_reviews k WHERE k.action = 'retake' AND k.status IN ('open', 'needs_person')
+                AND k.capture_key->>'host' = s.host AND k.capture_key->>'url' = p.url)
+              ORDER BY s.host, p.url, b.block_index`;
+          }
         }
+      }
+      // A block left alone because `reviewer` itself reviewed it: an earlier check acted on it, then could not keep its
+      // answers, so the block was asked about again. What it did then: a hide is its own (resolved by it, in force or
+      // brought back since by K); a flag is resolved by a person, or by nobody yet. What a new capture withdrew is not counted.
+      const left = part.filter((a) => !done.has(a.block)).map((a) => a.block);
+      if (left.length) {
+        const mine = await tx<{ block_id: string; hid: boolean }[]>`
+          SELECT DISTINCT ON (block_id) block_id, coalesce(resolved_by = reviewer_label, false) AS hid FROM block_reviews
+          WHERE reviewer_label = ${reviewer} AND scope = 'block' AND action = 'hide' AND block_id = ANY(${uuidArray(left)}::uuid[])
+            AND NOT (status = 'rejected' AND resolved_by = 'import')
+          ORDER BY block_id, created_at DESC`;
+        for (const r of mine) done.set(r.block_id, { action: r.hid ? "hidden" : "flagged", note: DONE_BEFORE, before: true });
       }
     }
   });
@@ -153,6 +180,23 @@ export async function actOn(app: postgres.Sql, reviewer: string, acts: readonly 
 export async function checkingSince(ai: postgres.Sql, m: Model): Promise<Date> {
   const [first] = await ai<{ at: Date }[]>`SELECT min(at) AS at FROM ai_model_events WHERE model_id = ${m.id} AND event = 'shadow'`;
   return first?.at ? new Date(first.at) : new Date(m.created_at);
+}
+
+/**
+ * Where a version's look at new blocks starts today: LOOK_BACK_MS before the newest capture it has looked at, or when
+ * it began looking (`since`) if that is later.
+ */
+export async function checkFrom(ai: postgres.Sql, m: Model, since: Date): Promise<Date> {
+  const [last] = await ai<{ at: Date | null }[]>`SELECT max(capture_created_at) AS at FROM ai_checks WHERE model_id = ${m.id}`;
+  if (!last?.at) return since;
+  const back = new Date(new Date(last.at).getTime() - LOOK_BACK_MS);
+  return back > since ? back : since;
+}
+
+/** Which of these blocks a version has looked at already, from the model's database: newBlocks asks a page at a time. */
+export function lookedAt(ai: postgres.Sql, m: Model): (ids: string[]) => Promise<Set<string>> {
+  return async (ids) => new Set((await ai<{ block_id: string }[]>`
+    SELECT block_id FROM ai_checks WHERE model_id = ${m.id} AND block_id = ANY(${uuidArray(ids)}::uuid[])`).map((r) => r.block_id));
 }
 
 /** A check's items in S3 under checks/<job>/, as a snapshot is kept: test.jsonl, then manifest.json, which says it is whole. */
@@ -178,13 +222,13 @@ export async function keepChecks(ai: postgres.Sql, o: { model: Model; job: strin
     const block = a.item.block.id;
     const done = o.done.get(block);
     return {
-      model_id: o.model.id, block_id: block, capture_id: a.item.capture, host: a.item.page.host, job: o.job, mode: o.model.status,
+      model_id: o.model.id, block_id: block, capture_id: a.item.capture, capture_created_at: a.item.at, host: a.item.page.host, job: o.job, mode: o.model.status,
       verdict: a.verdict, issue: a.verdict === "problem" ? a.issue : null, confidence: a.confidence,
       action: done?.action ?? "none", note: done ? done.note : o.acts.has(block) ? DECIDED_FIRST : null,
     };
   });
   for (let i = 0; i < rows.length; i += 1000) {
-    await ai`INSERT INTO ai_checks ${ai(rows.slice(i, i + 1000), "model_id", "block_id", "capture_id", "host", "job", "mode", "verdict", "issue", "confidence", "action", "note")}
+    await ai`INSERT INTO ai_checks ${ai(rows.slice(i, i + 1000), "model_id", "block_id", "capture_id", "capture_created_at", "host", "job", "mode", "verdict", "issue", "confidence", "action", "note")}
       ON CONFLICT (model_id, block_id) DO NOTHING`;
   }
 }
@@ -197,28 +241,41 @@ export type Agreement = {
 };
 
 /**
- * A version's answers (every block it looked at) beside the decisions people stand behind on the same blocks, about
- * the block's own screenshot, the newest on each; and the capture rules' beside them (a block they flagged or hid is
- * one they called a problem). Decisions about what the screenshot does not show (its type, a duplicate) are left
- * out, as the training data leaves them out.
+ * A version's answers (every block it looked at, since it began looking: `since`) beside the decisions people stand
+ * behind on the same blocks, about the block's own screenshot, the newest on each; and the capture rules' beside
+ * them (a block they flagged or hid is one they called a problem). Decisions about what the screenshot does not show
+ * (its type, a duplicate) are left out, as the training data leaves them out.
+ *
+ * It starts from people's decisions, never from the blocks the version looked at, a list that grows every day: the
+ * app's database is asked for the decisions made since `since` (one on a block's own capture is made after that
+ * capture, so after `since`), the model's database which of those blocks the version answered for, and the app's
+ * again what the rules said of those alone. Each list is as long as the decisions people made, sent a part at a time.
  */
-export async function agreementOf(app: postgres.Sql, ai: postgres.Sql, m: Model): Promise<Agreement> {
-  const said = await ai<{ block_id: string; verdict: Verdict | null; issue: string | null }[]>`
-    SELECT block_id, verdict, issue FROM ai_checks WHERE model_id = ${m.id} AND verdict IS NOT NULL`;
-  const a: Agreement = { looked: said.length, decided: 0, agreed: 0, rulesAgreed: 0, problems: 0, found: 0, sameFault: 0, rulesFound: 0, fine: 0, alarms: 0, rulesAlarms: 0 };
-  if (!said.length) return a;
-  const ids = uuidArray(said.map((s) => s.block_id));
+export async function agreementOf(app: postgres.Sql, ai: postgres.Sql, m: Model, since: Date): Promise<Agreement> {
+  const [{ looked }] = await ai<{ looked: number }[]>`SELECT count(*)::int AS looked FROM ai_checks WHERE model_id = ${m.id} AND verdict IS NOT NULL`;
+  const a: Agreement = { looked, decided: 0, agreed: 0, rulesAgreed: 0, problems: 0, found: 0, sameFault: 0, rulesFound: 0, fine: 0, alarms: 0, rulesAlarms: 0 };
+  if (!looked) return a;
   const people = await app<{ block_id: string; label: Verdict; issue: string | null }[]>`
     SELECT DISTINCT ON (f.block_id) f.block_id, f.label, f.issue FROM feedback_log f
-    WHERE f.source = 'block' AND f.by_person AND f.label IS NOT NULL AND f.about_block AND f.on_this_capture AND f.block_id = ANY(${ids}::uuid[])
+    WHERE f.source = 'block' AND f.by_person AND f.label IS NOT NULL AND f.about_block AND f.on_this_capture AND f.at >= ${since}
     ORDER BY f.block_id, f.at DESC, f.id DESC`;
-  const rules = new Set((await app<{ block_id: string }[]>`
-    SELECT DISTINCT block_id FROM block_reviews WHERE reviewer_label = ${RULES_REVIEWER} AND action = 'hide' AND block_id = ANY(${ids}::uuid[])`).map((r) => r.block_id));
-  const model = new Map(said.map((s) => [s.block_id, s]));
+  const model = new Map<string, { verdict: Verdict | null; issue: string | null }>();
+  const rules = new Set<string>();
+  for (let i = 0; i < people.length; i += ID_PAGE) {
+    const part = uuidArray(people.slice(i, i + ID_PAGE).map((p) => p.block_id));
+    const said = await ai<{ block_id: string; verdict: Verdict | null; issue: string | null }[]>`
+      SELECT block_id, verdict, issue FROM ai_checks WHERE model_id = ${m.id} AND verdict IS NOT NULL AND block_id = ANY(${part}::uuid[])`;
+    for (const s of said) model.set(s.block_id, s);
+    if (!said.length) continue;
+    for (const r of await app<{ block_id: string }[]>`
+      SELECT DISTINCT block_id FROM block_reviews WHERE reviewer_label = ${RULES_REVIEWER} AND action = 'hide'
+        AND block_id = ANY(${uuidArray(said.map((s) => s.block_id))}::uuid[])`) rules.add(r.block_id);
+  }
   for (const p of people) {
+    const mine = model.get(p.block_id);
+    if (!mine) continue;
     const issue = p.label === "problem" ? trainIssue(p.issue) : null;
     if (p.label === "problem" && !issue) continue;
-    const mine = model.get(p.block_id)!;
     const rulesSay = rules.has(p.block_id) ? "problem" : "fine";
     a.decided++;
     if (mine.verdict === p.label) a.agreed++;
@@ -277,8 +334,7 @@ export async function dailyCheck(d: CheckDeps, o: CheckOptions): Promise<Checked
   for (const m of looking) {
     const title = titleOf(m);
     const since = await checkingSince(d.ai, m);
-    const skip = (await d.ai<{ block_id: string }[]>`SELECT block_id FROM ai_checks WHERE model_id = ${m.id}`).map((r) => r.block_id);
-    const items = await newBlocks(d.app, { since, skip, limit: o.limit });
+    const items = await newBlocks(d.app, { from: await checkFrom(d.ai, m, since), limit: o.limit, seen: lookedAt(d.ai, m) });
     const row: Checked = { version: m.version, status: m.status, looked: 0, hidden: 0, flagged: 0, failed: false };
     out.push(row);
     if (!items.length) {
@@ -312,8 +368,10 @@ export async function dailyCheck(d: CheckDeps, o: CheckOptions): Promise<Checked
           const done = await actOn(d.app, modelReviewer(m.version), acts);
           await keepChecks(d.ai, { model: m, job, answers, done, acts: new Set(acts.map((a) => a.block)) });
           row.looked = answers.length;
-          row.hidden = [...done.values()].filter((x) => x.action === "hidden").length;
-          row.flagged = [...done.values()].filter((x) => x.action === "flagged").length;
+          const today = [...done.values()].filter((x) => !x.before);
+          row.hidden = today.filter((x) => x.action === "hidden").length;
+          row.flagged = today.filter((x) => x.action === "flagged").length;
+          const before = [...done.values()].filter((x) => x.before);
           const problems = answers.filter((a) => a.verdict === "problem");
           const unanswered = answers.filter((a) => a.verdict === null).length;
           const counts = new Map<string, number>();
@@ -324,6 +382,10 @@ export async function dailyCheck(d: CheckDeps, o: CheckOptions): Promise<Checked
             (u ? ` No answer for ${u} ${u === 1 ? "block: its picture" : "blocks: their pictures"} could not be fetched, and ${u === 1 ? "it is" : "they are"} not asked about again.` : ""));
           if (m.status === "live") {
             d.print(`As ${modelReviewer(m.version)} it hid ${row.hidden} from the wall and flagged ${row.flagged} for /review.`);
+            if (before.length) {
+              const hid = before.filter((x) => x.action === "hidden").length;
+              d.print(`It had acted on ${before.length} of them already (hid ${hid}, flagged ${before.length - hid}), in an earlier check that could not keep its answers: those are kept now.`);
+            }
             if (row.hidden) await refreshWall(d.app, d.print);
           } else {
             d.print("In shadow: it decided nothing.");
@@ -331,7 +393,7 @@ export async function dailyCheck(d: CheckDeps, o: CheckOptions): Promise<Checked
         }
       }
     }
-    for (const line of agreementLines(m, since, await agreementOf(d.app, d.ai, m))) d.print(line);
+    for (const line of agreementLines(m, since, await agreementOf(d.app, d.ai, m, since))) d.print(line);
   }
   return out;
 }

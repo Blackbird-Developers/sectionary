@@ -10,8 +10,8 @@ import postgres from "postgres";
 import { modelReviewer, RULES_REVIEWER } from "../../web/src/lib/review-rules.ts";
 import { withdrawRuleFlags } from "../../web/src/server/recapture.ts";
 import { score, type Prediction } from "./ai-bench.js";
-import { actionFor, dailyCheck, FLAG_AT, HIDE_AT, LAST_OF_STORE, type CheckDeps, type CheckOptions } from "./ai-check.js";
-import { cutSnapshot, type Example, type Snapshot } from "./ai-data.js";
+import { actionFor, actOn, dailyCheck, DONE_BEFORE, FLAG_AT, HIDE_AT, LAST_OF_STORE, LOOK_BACK_MS, type CheckDeps, type CheckOptions } from "./ai-check.js";
+import { cutSnapshot, newBlocks, type Example, type Snapshot } from "./ai-data.js";
 import { migrateAiDb } from "./ai-db.js";
 import { history, promote, registerVersion, reject, saveBenchmark, versions } from "./ai-models.js";
 import { MIN_NEW_DECISIONS, newDecisions, nextVersion, ROUND_BY, weeklyRound, type RoundDeps, type RoundOptions } from "./ai-round.js";
@@ -457,6 +457,77 @@ test("a version in shadow only answers, beside the live one; a job that fails ke
   // Turned down, it is not asked again.
   await reject(ai, { name: "blimp", version: "1.2", by: "ana", note: "Done with it." });
   assert.deepEqual((await dailyCheck(checkWith(cloud(right), []), CHECK) as { version: string }[]).map((c) => c.version), ["1.0"]);
+});
+
+test("what an earlier check did and could not keep is kept as its own doing, not as someone else's decision", async () => {
+  const s = await store("s.test", "pending");
+  const [x, y] = [await block(s), await block(s)];
+  // An earlier check acted on both, then failed before it kept its answers: the blocks are asked about again.
+  await actOn(sql, modelReviewer("1.0"), [
+    { block: x, issue: "blank", why: "Blimp 1.0 is 95% sure.", hide: true },
+    { block: y, issue: "overlay", why: "Blimp 1.0 is 70% sure.", hide: false },
+  ]);
+  const says: Record<string, Said> = { [x]: { verdict: "problem", issue: "blank", confidence: 0.95 }, [y]: { verdict: "problem", issue: "overlay", confidence: 0.7 } };
+  const lines: string[] = [];
+  const r = await dailyCheck(checkWith(cloud((_job, item) => says[item.block.id] ?? { verdict: "fine" }), lines), CHECK);
+  assert.deepEqual(r, [{ version: "1.0", status: "live", looked: 2, hidden: 0, flagged: 0, failed: false }], "nothing is done twice, nor counted as done today");
+  const kept = await ai<{ block_id: string; action: string; note: string }[]>`SELECT block_id, action, note FROM ai_checks WHERE block_id IN ${ai([x, y])}`;
+  assert.deepEqual(Object.fromEntries(kept.map((k) => [k.block_id, [k.action, k.note]])), { [x]: ["hidden", DONE_BEFORE], [y]: ["flagged", DONE_BEFORE] });
+  assert.ok(lines.includes("It had acted on 2 of them already (hid 1, flagged 1), in an earlier check that could not keep its answers: those are kept now."), lines.join("\n"));
+  const [{ count }] = await sql`SELECT count(*)::int AS count FROM block_reviews WHERE block_id IN ${sql([x, y])} AND reviewer_label = ${modelReviewer("1.0")} AND scope = 'block'`;
+  assert.equal(count, 2, "one review each, from the earlier check");
+});
+
+test("new blocks are read a page of ids at a time; what the version looked at is passed over, and only the blocks chosen are read whole", async () => {
+  const q = await store("q.test", "pending");
+  const ids: string[] = [];
+  for (let i = 0; i < 5; i++) ids.push(await block(q));
+  const [{ at }] = await sql<{ at: Date }[]>`SELECT created_at AS at FROM captures WHERE id = ${q.capture}`;
+  const order = [...ids].sort(); // one capture: its blocks by id
+  const looked = new Set([order[0], order[1], order[3]]);
+  const asked: string[][] = [];
+  const seen = async (page: string[]) => { asked.push(page); return new Set(page.filter((id) => looked.has(id))); };
+
+  const two = await newBlocks(sql, { from: at, limit: 2, page: 2, seen });
+  assert.deepEqual(two.map((i) => i.block.id).sort(), [order[2], order[4]]);
+  assert.deepEqual(asked, [[order[0], order[1]], [order[2], order[3]], [order[4]]], "in order, each id once, a page at a time");
+
+  asked.length = 0;
+  const one = await newBlocks(sql, { from: at, limit: 1, page: 2, seen });
+  assert.deepEqual([one.map((i) => i.block.id), asked.length], [[order[2]], 2], "it stops reading once it has chosen enough");
+  // Out of the way of the checks that follow: a capture turned down is neither live nor waiting.
+  await sql`UPDATE captures SET review_status = 'rejected' WHERE id = ${q.capture}`;
+});
+
+test("each day goes on from the newest capture the version looked at, a day back: a capture that came in late is still looked at, an older one is not", async () => {
+  const now = Date.now();
+  const hours = (n: number) => new Date(now + n * 3_600_000);
+  assert.ok(48 - 36 < LOOK_BACK_MS / 3_600_000 && 48 - 12 > LOOK_BACK_MS / 3_600_000, "36 hours is within a day of 48, 12 is not");
+  // As if the newest capture 1.0 has looked at came in two days from now: today's look starts a day before that.
+  const [newest] = await ai<{ id: number }[]>`SELECT c.id FROM ai_checks c JOIN ai_models m ON m.id = c.model_id WHERE m.version = '1.0' ORDER BY c.id DESC LIMIT 1`;
+  await ai`UPDATE ai_checks SET capture_created_at = ${hours(48)} WHERE id = ${newest.id}`;
+  // A capture that came in behind it (its import still running when the check looked), and one older than a day before it.
+  const late = await store("late.test", "pending");
+  const lateBlocks = [await block(late), await block(late)];
+  await sql`UPDATE captures SET created_at = ${hours(36)} WHERE id = ${late.capture}`;
+  const old = await store("old.test", "pending");
+  await block(old);
+  await sql`UPDATE captures SET created_at = ${hours(12)} WHERE id = ${old.capture}`;
+
+  const aws = cloud(right);
+  const first = await dailyCheck(checkWith(aws, []), CHECK);
+  assert.deepEqual(first, [{ version: "1.0", status: "live", looked: 2, hidden: 0, flagged: 0, failed: false }]);
+  const items = objects.get(`${BUCKET}/blimp/checks/${aws.jobs[0].name}/test.jsonl`)!.toString("utf8").trim().split("\n").map((l) => JSON.parse(l) as Item);
+  assert.deepEqual(items.map((i) => i.block.id).sort(), [...lateBlocks].sort(), "the late capture's blocks; not the one older than a day before the newest");
+  const kept = await ai<{ at: Date }[]>`SELECT capture_created_at AS at FROM ai_checks WHERE block_id IN ${ai(lateBlocks)}`;
+  assert.deepEqual(kept.map((k) => new Date(k.at).getTime()), [hours(36).getTime(), hours(36).getTime()], "kept with when its capture came in");
+
+  const again = cloud(right);
+  const lines: string[] = [];
+  assert.deepEqual(await dailyCheck(checkWith(again, lines), CHECK), [{ version: "1.0", status: "live", looked: 0, hidden: 0, flagged: 0, failed: false }]);
+  assert.deepEqual(again.jobs, [], "nothing it looked at is asked about again");
+  assert.match(lines[0], /^Blimp 1\.0 \(live\): no new blocks since \d{4}-\d{2}-\d{2} that it has not looked at\.$/);
+  await sql`UPDATE captures SET review_status = 'rejected' WHERE id IN ${sql([late.capture, old.capture])}`;
 });
 
 test("a version an earlier round trained but did not get to the gate is taken through it by the next round, which trains nothing new", async () => {

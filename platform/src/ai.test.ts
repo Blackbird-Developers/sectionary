@@ -102,8 +102,8 @@ before(async () => {
 after(async () => { await sql.end(); await ai.end(); await local.stop(); await aiLocal.stop(); });
 
 test("the model's database has its own migrations, each applied once, and the app's database has none of its tables", async () => {
-  assert.deepEqual(await migrateAiDb(ai), { applied: [], had: ["0001_versions.sql", "0002_checks.sql"] }, "a second run applies nothing");
-  assert.deepEqual((await ai`SELECT name FROM ai_migrations ORDER BY name`).map((r) => r.name), ["0001_versions.sql", "0002_checks.sql"]);
+  assert.deepEqual(await migrateAiDb(ai), { applied: [], had: ["0001_versions.sql", "0002_checks.sql", "0003_check_cursor.sql"] }, "a second run applies nothing");
+  assert.deepEqual((await ai`SELECT name FROM ai_migrations ORDER BY name`).map((r) => r.name), ["0001_versions.sql", "0002_checks.sql", "0003_check_cursor.sql"]);
   for (const table of ["ai_models", "ai_benchmarks", "ai_model_events", "ai_checks"]) {
     const [{ here }] = await sql`SELECT to_regclass(${table}) IS NOT NULL AS here`;
     assert.equal(here, false, `${table} is not in the app's database`);
