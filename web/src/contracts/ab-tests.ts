@@ -137,7 +137,7 @@ export type AbTrace = {
  * migration 0037), never by the tests pass. No class name, selector, address or code in any of it.
  */
 export type AbDescribed = {
-  /** One sentence: what a shopper sees differently in this version. */
+  /** One sentence: what a shopper sees differently in this version. Empty when Claude could not tell, or declined. */
   summary: string;
   /** Each change: the part of the page and what happens to it. */
   items: AbDescribedItem[];
@@ -147,8 +147,8 @@ export type AbDescribed = {
    */
   pricing: boolean;
   /**
-   * SHA-256 of what it was written from: the variation's part of the configuration, the version names, the
-   * prompt's version and the model. A variation is described again when it changes.
+   * SHA-256 of what it was written from: the variation's part of the configuration, the test's name and pages,
+   * the version names, the prompt's version and the model. A variation is described again when it changes.
    */
   hash: string;
   /** The model that wrote it, and when (ISO 8601). */
