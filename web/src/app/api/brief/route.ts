@@ -5,7 +5,8 @@ import { findBlock } from "@/server/blocks";
 import { BRIEF_SYSTEM, briefUserText, isBriefTarget, templateBrief } from "@/server/brief";
 import { userForRequest, type SessionUser } from "@/server/accounts";
 import { accessOf, can, isPaid, planRequired } from "@/server/plans";
-import { clientIp, hit, limitKey, RateLimitError, type Limit } from "@/server/rate-limit";
+import { hit, RateLimitError, type Limit } from "@/server/rate-limit";
+import { fromAnotherSite } from "@/server/staff";
 import { siteOrigin } from "@/server/site-url";
 import type { Block } from "@/contracts/block";
 
@@ -45,12 +46,31 @@ const dailyEnv = (name: string, fallback: number) => {
 
 /**
  * Briefs a day: BRIEF_DAILY_LIMIT for paid accounts (default 50),
- * BRIEF_TRIAL_DAILY_LIMIT for everyone else who may write one, the trial
- * included (default 10). Signed out (only with the plan gates off) counts per IP.
+ * BRIEF_TRIAL_DAILY_LIMIT for every other account, the trial included (default 10).
  */
-function briefLimit(user: SessionUser | null, paid: boolean, headers: Headers): Limit {
+function briefLimit(user: SessionUser, paid: boolean): Limit {
   const max = paid ? dailyEnv("BRIEF_DAILY_LIMIT", 50) : dailyEnv("BRIEF_TRIAL_DAILY_LIMIT", 10);
-  return { key: user ? `brief:u:${user.id}` : limitKey("brief:ip", clientIp(headers)), max, windowSeconds: 86_400 };
+  return { key: `brief:u:${user.id}`, max, windowSeconds: 86_400 };
+}
+
+/**
+ * Briefs a day across every account (BRIEF_GLOBAL_DAILY_LIMIT, default 300),
+ * so many accounts at once cannot run up the Anthropic bill. Each brief stops
+ * at 8000 output tokens, so this caps the day's spend too.
+ */
+const globalLimit = (): Limit => ({ key: "brief:global", max: dailyEnv("BRIEF_GLOBAL_DAILY_LIMIT", 300), windowSeconds: 86_400 });
+
+/** Null under the limits; over one, the 429 answer with Retry-After. */
+async function limited(limits: Limit[], message: string): Promise<Response | null> {
+  try {
+    await hit(limits, message);
+    return null;
+  } catch (error) {
+    if (error instanceof RateLimitError) {
+      return Response.json({ error: error.message, code: error.code }, { status: 429, headers: { "retry-after": String(error.retryAfter) } });
+    }
+    throw error;
+  }
 }
 
 const text = (body: string, source: "claude" | "template") =>
@@ -63,7 +83,10 @@ export async function POST(request: Request) {
     if (typeof blockId !== "string" || !isBriefTarget(target)) {
       return Response.json({ error: "Send { blockId, target } with target claude-code, cursor or designer", code: "INVALID" }, { status: 400 });
     }
+    if (fromAnotherSite(request)) return Response.json({ error: "Write briefs from Blimp itself", code: "FORBIDDEN" }, { status: 403 });
+    // Each brief is a paid Claude call, so it needs an account even with the plan gates off.
     const user = await userForRequest(request);
+    if (!user) return planRequired(null, "Copy as brief");
     const access = accessOf(user);
     if (!can(access, "brief")) return planRequired(access, "Copy as brief");
     const origin = siteOrigin(new URL(request.url).origin);
@@ -71,15 +94,11 @@ export async function POST(request: Request) {
     if (!block) return Response.json({ error: "Block not found", code: "NOT_FOUND" }, { status: 404 });
     if (!process.env.ANTHROPIC_API_KEY) return text(templateBrief(block, target), "template");
 
-    // Each brief is a paid Claude call; a daily cap per account (per IP signed out) keeps that bounded.
-    try {
-      await hit([briefLimit(user, isPaid(user?.plan), request.headers)], "You've written the most briefs for today. More tomorrow.");
-    } catch (error) {
-      if (error instanceof RateLimitError) {
-        return Response.json({ error: error.message, code: error.code }, { status: 429, headers: { "retry-after": String(error.retryAfter) } });
-      }
-      throw error;
-    }
+    // A daily cap per account, then one for the whole site.
+    const over =
+      (await limited([briefLimit(user, isPaid(user.plan))], "You've written the most briefs for today. More tomorrow.")) ??
+      (await limited([globalLimit()], "Briefs are paused for today. Try again tomorrow."));
+    if (over) return over;
 
     const image = await screenshot(block, origin);
     const client = new Anthropic();

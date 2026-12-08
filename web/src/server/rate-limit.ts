@@ -43,16 +43,5 @@ export async function hit(limits: Limit[], message = "Too many attempts. Wait a 
   if (Math.random() < 0.01) await sql`DELETE FROM rate_limits WHERE window_start < now() - interval '1 day'`;
 }
 
-/**
- * The visitor's IP from X-Forwarded-For. Each proxy appends the address it
- * saw, so the trustworthy entry is the one added by our own outermost proxy:
- * TRUSTED_PROXY_HOPS from the end (default 1: Vercel, or one AWS load
- * balancer; 2 for CloudFront in front of a load balancer). Anything left of it
- * was sent by the client and can be made up.
- */
-export function clientIp(headers: Headers): string {
-  const hops = Math.max(1, Number(process.env.TRUSTED_PROXY_HOPS) || 1);
-  const chain = (headers.get("x-forwarded-for") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (chain.length) return chain[Math.max(0, chain.length - hops)];
-  return headers.get("x-real-ip")?.trim() || "unknown";
-}
+/** The visitor's IP: CloudFront's own header once the origin lock is on, else X-Forwarded-For (server/client-ip.ts). */
+export { clientIp } from "@/server/client-ip";

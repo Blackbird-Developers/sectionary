@@ -36,9 +36,9 @@
     "@aws-sdk/client-s3": "^3.679.0",
     "@aws-sdk/lib-storage": "^3.679.0",
     "blurhash": "^2.0.5",
-    "drizzle-orm": "^0.44.5",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.7",
-    "sharp": "^0.33.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",

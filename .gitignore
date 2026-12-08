@@ -29,3 +29,6 @@ seeds/live-cache.json
 seeds/*.interim*.csv
 seeds/validate-cache.json
 seeds/transient.log
+
+# Claude Code local settings and worktrees
+.claude/

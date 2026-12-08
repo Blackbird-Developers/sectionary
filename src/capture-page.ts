@@ -24,6 +24,7 @@ import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type Mo
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import { blockTestReports } from './ab-guard.js';
+import { guardContext, servedPrivately } from './private-address.js';
 
 export type ViewportName = 'desktop' | 'mobile';
 
@@ -424,6 +425,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     await polite.waitFor(url, opts.lane);
     const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     status = resp ? resp.status() : null;
+    // Where the page really came from, after redirects: a private address is never a capture (src/private-address.ts).
+    if (await servedPrivately(resp)) return { ok: false, status, error: 'private-address', ms: Date.now() - t0 };
     // A bot wall or a dead page is not a capture. 404 and friends fail fast.
     if (status !== null && status >= 400) return { ok: false, status, error: `http-${status}`, ms: Date.now() - t0 };
     await page.waitForLoadState('load', { timeout: 20_000 }).catch(() => {});
@@ -737,6 +740,8 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
     await blockTestReports(context);
     // A filled cart's page never reaches a checkout, and its "viewed cart" never reaches the store's analytics.
     if (job.held) await installGuards(context, ANALYTICS_HOSTS());
+    // Last, so it runs first: nothing in the page reaches a private address (src/private-address.ts).
+    await guardContext(context);
   } catch (e) {
     return { ok: false, status: null, error: `browser: ${(e as Error).message.split('\n')[0]}`, ms: Date.now() - t0 };
   }

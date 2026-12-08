@@ -510,7 +510,7 @@ Two databases, two steps:
 
 - The app's database gets migration `0031_ai_foundation.sql` (`npm run db:migrate` in `platform/`): the
   `feedback_log` and `failure_weekly` views, which the web app's role can read and the Data API's roles
-  cannot. Until it is applied, the web app's `/api/health` reports the missing migration.
+  cannot. Until it is applied, the web app's `/api/health` reports the missing migration (with the `x-health-secret` header, docs/AWS.md).
 - The model's database gets its tables from `migrate`, run through the workflow (What Ben sets up in
   AWS), and `ai_checks` from it again, before the daily check first runs. They are not in the app's
   database at all.

@@ -135,6 +135,15 @@ export async function signInStartedHere(email: string): Promise<boolean> {
   return jar.get(PROVIDER_COOKIE)?.value === "1" || (!!asked && asked === email.trim().toLowerCase());
 }
 
+/**
+ * The address this browser asked for a sign-in email with (lower case), or
+ * null when it asked for none. /auth/confirm needs it before verifying: its
+ * one-time token is used up by verifying, so it cannot verify first and ask after.
+ */
+export async function emailAskedHere(): Promise<string | null> {
+  return (await cookies()).get(EMAIL_COOKIE)?.value?.trim().toLowerCase() || null;
+}
+
 /** The path saved by rememberSignIn, cleared once used. */
 export async function takeNext(): Promise<string> {
   const jar = await cookies();

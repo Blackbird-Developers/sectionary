@@ -118,9 +118,10 @@ export function PreviewNotice() {
 
 /**
  * In place of a Pro tool for Free (after the trial) and signed-out viewers. `next` is where signing in comes
- * back to: the wall, unless the tool has a page of its own.
+ * back to: the wall, unless the tool has a page of its own. `action` replaces the button's words (a tool that
+ * needs only an account says "Sign in").
  */
-export function ProOnly({ title, children, signedIn, next = "/" }: { title: string; children: React.ReactNode; signedIn: boolean; next?: string }) {
+export function ProOnly({ title, children, signedIn, next = "/", action }: { title: string; children: React.ReactNode; signedIn: boolean; next?: string; action?: string }) {
   return (
     <div className="flex flex-col items-start gap-2 px-4 py-4">
       <p className="inline-flex items-center gap-1.5 font-heading text-[14px] font-semibold">
@@ -128,7 +129,7 @@ export function ProOnly({ title, children, signedIn, next = "/" }: { title: stri
       </p>
       <p className="text-[13px] text-muted-foreground text-pretty">{children}</p>
       <Link href={signedIn ? "/account" : `/account?next=${encodeURIComponent(next)}`} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
-        {signedIn ? "See plans" : "Start free trial"}
+        {action ?? (signedIn ? "See plans" : "Start free trial")}
       </Link>
     </div>
   );

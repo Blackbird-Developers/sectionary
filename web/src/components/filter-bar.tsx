@@ -144,6 +144,7 @@ export function FilterBar({
             value={search}
             placeholder="Search headline or copy…"
             aria-label="Search"
+            maxLength={200}
             onChange={(e) => onSearch(e.target.value)}
             className={SEARCH}
           />
