@@ -1,4 +1,5 @@
 import type { ReviewCheck } from "@/lib/review-rules";
+import type { Block } from "@/contracts/block";
 
 // Incoming approval (block-review brief section 8, migration 0026): what /review/incoming shows and
 // asks. A capture is one page of one harvest; it waits here until a staff member approves it, and
@@ -48,7 +49,11 @@ export type IncomingSummary = {
 };
 
 /** One block of a capture as a cut over the full-page screenshot: where it starts and how tall it is, in the page's CSS pixels. */
-export type IncomingCut = { id: string; index: number; top: number; height: number; type: string; hidden: boolean; issue: string | null; flagged: boolean };
+export type IncomingCut = {
+  id: string; index: number; top: number; height: number; type: string; hidden: boolean; issue: string | null; flagged: boolean;
+  /** The block as the app shows it (picture, thumbnail, clip), for comparing it with the live capture's block by block. */
+  block?: Block & { thumb?: string; slices?: { src: string; w: number; h: number }[] };
+};
 export type IncomingView = { shots: { src: string; w: number; h: number }[] | null; fullHeight: number | null; cuts: IncomingCut[] };
 export type IncomingDetail = {
   page: IncomingPage; brand: string; newStore: boolean;

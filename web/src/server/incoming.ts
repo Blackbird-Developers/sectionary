@@ -1,4 +1,4 @@
-import { UUID } from "@/server/blocks";
+import { anyBlockJoins, blockColumns, toBlock, UUID } from "@/server/blocks";
 import { database, pgArray } from "@/server/db";
 import { rebuildDesignSoon } from "@/server/design-rebuild";
 import { approveCapture, carriedLine, settleRetakes } from "@/server/recapture";
@@ -181,18 +181,19 @@ export async function incomingDetail(id: string): Promise<IncomingDetail | null>
   const [captures, cuts, [site]] = await Promise.all([
     sql`SELECT c.id, c.desktop, c.mobile, c.page_id, p.site_id, p.type, p.live_capture_id, s.host FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
       WHERE c.id=ANY(${pgArray(ids)}::uuid[])`,
-    sql`SELECT b.id, b.capture_id, b.viewport, b.block_index, b.top, b.height, coalesce(b.block_type, b.type_hint) AS type, b.wall_hidden,
+    // Each cut with its block as the app shows it (picture, thumbnail, clip), for the block by block compare.
+    sql`SELECT ${blockColumns(sql)}, b.capture_id, b.block_index, b.top, b.height AS cut_height, coalesce(b.block_type, b.type_hint) AS type, b.wall_hidden,
         (SELECT r.issue FROM block_reviews r WHERE r.block_id=b.id AND r.status IN ('open', 'needs_person') AND r.action<>'retake' ORDER BY r.created_at LIMIT 1) AS issue,
         EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id AND r.status IN ('open', 'needs_person') AND r.action<>'retake') AS flagged
-      FROM blocks b WHERE b.capture_id=ANY(${pgArray(ids)}::uuid[]) ORDER BY b.viewport, b.block_index`,
+      FROM ${anyBlockJoins(sql)} WHERE b.capture_id=ANY(${pgArray(ids)}::uuid[]) ORDER BY b.viewport, b.block_index`,
     sql`SELECT s.brand, NOT EXISTS (SELECT 1 FROM pages o WHERE o.site_id=s.id AND o.live_capture_id IS NOT NULL) AS new_store FROM sites s WHERE s.host=${page.host}`,
   ]);
   const view = (captureId: string, viewport: "desktop" | "mobile"): IncomingView => {
     const c = captures.find((x) => x.id === captureId);
     const stored = (c?.[viewport] ?? null) as (StoredViewport & { fullHeight?: number }) | null;
     const own: IncomingCut[] = cuts.filter((b) => b.capture_id === captureId && b.viewport === viewport).map((b) => ({
-      id: b.id as string, index: b.block_index as number, top: b.top as number, height: b.height as number, type: b.type as string,
-      hidden: b.wall_hidden === true, issue: (b.issue as string | null) ?? null, flagged: b.flagged === true,
+      id: b.id as string, index: b.block_index as number, top: b.top as number, height: b.cut_height as number, type: b.type as string,
+      hidden: b.wall_hidden === true, issue: (b.issue as string | null) ?? null, flagged: b.flagged === true, block: toBlock(b),
     }));
     const cut = own.reduce((max, b) => Math.max(max, b.top + b.height), 0);
     const full = Number(stored?.fullHeight);
