@@ -134,6 +134,22 @@ export type AbVariationShown = {
   changes: AbChangeShown[];
   /** This version on this page, pictured by Blimp; null when no picture was made of it. */
   picture: AbVersionPicture | null;
+  /**
+   * What this version does, in plain words (additive): written by Claude from the test's own settings
+   * (platform/src/ab-describe.ts). Absent or null when it was not described, or when it touches a price,
+   * shipping or an offer.
+   */
+  described?: AbDescribedShown | null;
+};
+
+/**
+ * A version's changes in plain words, as the version panel lists them (additive). `part` is the part of the
+ * page, `change` what happens to it, `colors` the colours it sets (#rrggbb). Never class names, selectors,
+ * addresses or code.
+ */
+export type AbDescribedShown = {
+  summary: string;
+  items: { part: string; change: string; colors: string[] }[];
 };
 
 /**

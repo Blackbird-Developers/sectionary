@@ -527,6 +527,43 @@ versions need the tool's own code is left alone; other tools wait for AB-08.
   captures are ordinary manifests: the image pipeline and the importer take
   them as they are, and they wait in Incoming like any other.
 
+### What each version does (additive)
+
+Most versions change the page with their own code or styles, and a sentence of
+ours says nothing about that ("Changes the page with its own code"). So after
+each import, `npm run ab-describe` (platform) asks Claude what each version of
+a shown test does. It works from that version's own part of the configuration
+the pass already read (its code, styles, text edits and redirects) and the
+names the store gave the versions. Nothing is visited for it.
+
+- **`AbDescribed`** (`ab-tests.ts`) is kept on the variation, in
+  `ab_variations.described` (migration 0037). Its fields:
+  - `summary`: one sentence;
+  - `items`: `{ part, change, colors }`, the part of the page in plain words,
+    what happens to it, and the colours it sets as `#rrggbb`;
+  - `pricing`: true when any change shows or alters a price, a discount, a
+    shipping cost or an offer;
+  - `hash`, `model`, `at`. `hash` is the SHA-256 of what it was written
+    from: the variation's part of the configuration, the version names, the
+    prompt's version and the model. A version is described once, and again
+    only when that changes.
+- **No code in the text.** No class name, selector, address or code reaches
+  it: the prompt asks for none, and both `ab-describe` and the web app drop an
+  item that still has one.
+- **What the web app shows.** `ab_tests_shown`'s variations carry `described`
+  (migration 0037). `AbVariationShown.described` (additive) is `{ summary,
+  items }`, or absent or null in two cases: the version is not described yet,
+  or `pricing` is true. The second is held back like price, shipping and
+  offer tests themselves. When a version has one, its sentences of ours
+  (`note`) give way to it, and the text it swaps stays.
+- **Agents.** `blimp_list_ab_tests` gives the same, as `described` on each
+  version.
+- **Theme and template versions are left undescribed.** Their configuration
+  names a template and nothing more, because the change is in the store's own
+  theme.
+- **The fixtures.** `fixtures/api/*.tests.json` and `fixtures/api/tests.json`
+  show Sisterly's second version described.
+
 ### A store's tests over time
 
 Phase 3 of the brief (AB-06, AB-10): the store page's "A/B tests" tab, from
