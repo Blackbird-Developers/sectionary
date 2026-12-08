@@ -527,6 +527,54 @@ versions need the tool's own code is left alone; other tools wait for AB-08.
   captures are ordinary manifests: the image pipeline and the importer take
   them as they are, and they wait in Incoming like any other.
 
+### What each version does (additive)
+
+Most versions change the page with their own code or styles, and a sentence of
+ours says nothing about that ("Changes the page with its own code"). So after
+each import, `npm run ab-describe` (platform) asks Claude what such a version
+of a shown test does: one whose changes include a script, styles, a hidden
+part, a swapped image, a redirect or another change we can only name (`script`,
+`style`, `hide`, `image`, `redirect`, `other`; `DESCRIBED_KINDS` in
+`web/src/lib/ab-described.ts`). A text change is shown as it is, so a version
+that only swaps text is not sent. Claude works from that version's own part of
+the configuration the pass already read (its code, styles, text edits and
+redirects), the test's name and pages, and the names the store gave the
+versions. Nothing is visited for it.
+
+- **`AbDescribed`** (`ab-tests.ts`) is kept on the variation, in
+  `ab_variations.described` (migration 0037). Its fields:
+  - `summary`: one sentence;
+  - `items`: `{ part, change, colors }`, the part of the page in plain words,
+    what happens to it, and the colours it sets as `#rrggbb`;
+  - `pricing`: true when any change shows or alters a price, a discount, a
+    shipping cost or an offer;
+  - `hash`, `model`, `at`. `hash` is the SHA-256 of what it was written
+    from: the variation's part of the configuration, the test's name and
+    pages, the version names, the prompt's version and the model. A version is
+    described once, and again only when that changes. One Claude could not
+    tell, or declined, is kept with an empty `summary` and no `items`, so it is
+    not sent again; the web app shows nothing for it.
+- **No code in the text.** No class name, selector, address or code reaches
+  it: the prompt asks for none, and both `ab-describe` and the web app drop an
+  item that still has one.
+- **What the web app shows.** `ab_tests_shown`'s variations carry `described`
+  (migration 0037). `AbVariationShown.described` (additive) is `{ summary,
+  items }`, or absent or null in three cases: the version is not described
+  yet; `pricing` is true, held back like price, shipping and offer tests
+  themselves; or nothing is left to show, because Claude could not tell or
+  declined, or every line read as code (`cleanDescribed` drops them).
+  `summary` can be empty while `items` still show: a summary that reads as
+  code is emptied, and the items stay. When a version has one, its sentences
+  of ours (`note`) give way to it, and the text it swaps stays.
+- **Agents.** `blimp_list_ab_tests` gives the same, as `described` on each
+  version.
+- **Theme and template versions are left undescribed.** Their configuration
+  names a template and nothing more, because the change is in the store's own
+  theme.
+- **The fixtures.** `fixtures/api/*.tests.json` and `fixtures/api/tests.json`
+  show the shape on Sisterly's second version. That version only swaps text,
+  so `ab-describe` would leave it as it is: the fixture is there for the shape.
+
 ### A store's tests over time
 
 Phase 3 of the brief (AB-06, AB-10): the store page's "A/B tests" tab, from

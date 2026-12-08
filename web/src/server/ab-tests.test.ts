@@ -7,6 +7,7 @@ import {
   pageMatch, pagesShown, quarterOf, shownTest, storeBlock, storeSummary, testsForBlock, testsForSite, titleOf, versionShot, versionShown, versionsIn, whereFor,
   wordDiff, plainText, type BlockFacts, type LibraryQuery, type ShownTest,
 } from "../lib/ab-tests.ts";
+import { cleanDescribed, DESCRIBED_LIMITS, hexColor, plainWords } from "../lib/ab-described.ts";
 import type { SiteTestShown } from "../contracts/api.ts";
 
 const SUPPLEMENT = "Doctor Formulated Supplement for Women";
@@ -115,6 +116,62 @@ test("what a variation changes, as it may be shown: text and our own sentences, 
   ]);
   const long = changesShown([{ kind: "text", from: [], to: ["word ".repeat(100)] }]);
   assert.ok(long[0].kind === "text" && long[0].to[0].length <= 240 && long[0].to[0].endsWith("…"));
+});
+
+test("what a version does, in plain words: checked again here, never code, a selector or an address", () => {
+  assert.equal(hexColor("#ABC"), "#aabbcc");
+  assert.equal(hexColor(" #1A5E3A "), "#1a5e3a");
+  for (const bad of ["red", "#12345", "#1a5e3a80", "url(x)", 7]) assert.equal(hexColor(bad), null, String(bad));
+  assert.deepEqual(cleanDescribed({
+    summary: "The add to cart button stays on screen (#1A5E3A).",
+    items: [
+      { part: "Add to cart button", change: "turns dark green #1a5e3a, with white text", colors: ["#fff", "javascript:alert(1)"] },
+      { part: "The .hero__title heading", change: "grows", colors: [] },
+      { part: "Banner", change: "links to https://x.test/sale", colors: [] },
+      { part: "Banner", change: "runs document.querySelector('x')", colors: [] },
+      { part: "Footer", change: "is hidden on <div> pages", colors: [] },
+      { part: "Hero", change: "shows hero-b.webp instead", colors: [] },
+      { part: "Hero", change: "is hidden by [data-ig=b]", colors: [] },
+      { part: "", change: "no part", colors: [] },
+      "not an item",
+    ],
+    pricing: false, hash: "a hash", model: "a model",
+  }), {
+    summary: "The add to cart button stays on screen.",
+    items: [{ part: "Add to cart button", change: "turns dark green, with white text", colors: ["#ffffff", "#1a5e3a"] }],
+  }, "a colour code leaves the words for the colours; an item with code, a selector, markup, a file or an address is dropped, not mended");
+  assert.deepEqual(cleanDescribed({ summary: "Adds .is-sticky to the form", items: [{ part: "Add to cart button", change: "stays on screen", colors: [] }] }),
+    { summary: "", items: [{ part: "Add to cart button", change: "stays on screen", colors: [] }] }, "a summary that reads as code is left empty");
+  for (const nothing of [null, "words", [], { summary: "", items: [] }, { summary: "#main .hero", items: [] }]) assert.equal(cleanDescribed(nothing), null, JSON.stringify(nothing));
+  const many = cleanDescribed({ summary: "word ".repeat(100), items: Array.from({ length: 20 }, (_, i) => ({ part: `Part ${i}`, change: "changes", colors: [] })) })!;
+  assert.ok(many.summary.length <= DESCRIBED_LIMITS.summary && many.summary.endsWith("…"));
+  assert.equal(many.items.length, DESCRIBED_LIMITS.items);
+  for (const fine of ["The add-to-cart button reads \"Open 24/7\", e.g. on phones", "The #1 seller badge is hidden", "Text grows to 18px"]) {
+    assert.equal(plainWords(fine, 300)?.text, fine, fine);
+  }
+});
+
+test("a version described in plain words: the words stand in for the notes they say more than; text and another theme stay", () => {
+  const described = {
+    summary: "The add to cart button stays on screen as shoppers scroll.",
+    items: [{ part: "Add to cart button", change: "sticks to the bottom of the screen", colors: ["#1a5e3a"] }],
+  };
+  const styled = shownTest(row({ variations: [
+    { name: "Control", control: true, share: 50, changes: [], described: null },
+    {
+      name: "Sticky", control: false, share: 25,
+      changes: [{ kind: "script" }, { kind: "style" }, { kind: "theme", theme: "1" }, { kind: "text", from: ["Buy"], to: ["Add to bag"] }],
+      described: { ...described, pricing: false, hash: "a hash", model: "a model", at: "2026-12-08T10:00:00.000Z" },
+    },
+    { name: "Odd", control: false, share: 25, changes: [{ kind: "style" }], described: { summary: "Adds .sticky to the form", items: [] } },
+  ] }))!;
+  assert.deepEqual(styled.variations[1].described, described, "the words only: no hash, model or date");
+  const [shown] = testsForBlock([styled], home("Our bestsellers"), now).tests;
+  assert.deepEqual(shown.variations.map((v) => [v.name, v.described ?? null, v.changes]), [
+    ["Control", null, []],
+    ["Sticky", described, [{ kind: "note", text: "Shows a different theme" }, { kind: "text", from: ["Buy"], to: ["Add to bag"] }]],
+    ["Odd", null, [{ kind: "note", text: "Restyles part of the page" }]],
+  ]);
 });
 
 test("our words for where a test runs, and its name", () => {

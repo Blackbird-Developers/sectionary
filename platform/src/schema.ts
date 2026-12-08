@@ -97,13 +97,13 @@ export const users = pgTable("users", {
   lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
   // May review blocks (migration 22). Set by hand; checked on the server by every review route.
   isStaff: boolean("is_staff").notNull().default(false),
-  // Following stores (migration 29): when the account last looked at its alerts, what it gets by email about the
+  // Following stores (migration 34): when the account last looked at its alerts, what it gets by email about the
   // stores it follows ('weekly', 'daily' or 'off') and when the last of those emails went out.
   alertsSeenAt: timestamp("alerts_seen_at", { withTimezone: true }), followEmail: text("follow_email").notNull().default("weekly"),
   followEmailAt: timestamp("follow_email_at", { withTimezone: true }), ...timestamps,
 }, (t) => [uniqueIndex("users_email_uidx").on(sql`lower(${t.email})`), index("users_paddle_customer_idx").on(t.paddleCustomerId), index("users_paddle_subscription_idx").on(t.paddleSubscriptionId),
   check("users_follow_email_check", sql`${t.followEmail} IN ('weekly', 'daily', 'off')`)]);
-// The stores an account follows (migration 29): alerts when one starts or ends an A/B test, and the weekly digest.
+// The stores an account follows (migration 34): alerts when one starts or ends an A/B test, and the weekly digest.
 export const storeFollows = pgTable("store_follows", {
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }),
@@ -244,6 +244,8 @@ export const abVariations = pgTable("ab_variations", {
   id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").notNull().references(() => abExperiments.id, { onDelete: "cascade" }),
   toolId: text("tool_id").notNull(), name: text("name").notNull(), control: boolean("control").notNull().default(false), share: real("share"),
   changes: jsonb("changes").notNull().default([]),
+  // What the version does, in plain words (migration 0037): written by ab-describe, never by the importer.
+  described: jsonb("described"),
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull(), lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(), ...timestamps,
 }, (t) => [uniqueIndex("ab_variations_experiment_tool_id_uidx").on(t.experimentId, t.toolId)]);
 
@@ -266,3 +268,25 @@ export const benchmarks = pgTable("benchmarks", {
   n: integer("n").notNull(), p25: real("p25"), p50: real("p50"), p75: real("p75"), shares: jsonb("shares"),
   computedAt: timestamp("computed_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.industry, t.pageType, t.viewport, t.metric] })]);
+
+// Instant retakes (migration 0035): a run in AWS (the sectionary-crawler task, command retake-run), one unfinished at a time,
+// and a job per page retake on its way, queued when a retake opens and done once its new capture is imported.
+export const retakeRuns = pgTable("retake_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), status: text("status").notNull().default("starting"), taskArn: text("task_arn"), note: text("note"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("retake_runs_live_uidx").on(sql`(${t.finishedAt} IS NULL)`).where(sql`finished_at IS NULL`)]);
+
+export const retakeJobs = pgTable("retake_jobs", {
+  id: uuid("id").primaryKey().defaultRandom(), host: text("host").notNull(), url: text("url").notNull(),
+  reviewId: uuid("review_id").references(() => blockReviews.id, { onDelete: "set null" }), requestedById: uuid("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+  // 'queued', 'starting', 'capturing', 'uploading', 'importing', then 'done' (captureId waits in Incoming) or 'failed' (note says why).
+  state: text("state").notNull().default("queued"), runId: uuid("run_id").references(() => retakeRuns.id, { onDelete: "set null" }),
+  attempt: smallint("attempt"), recipe: text("recipe"), note: text("note"), captureId: uuid("capture_id").references(() => captures.id, { onDelete: "set null" }),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(), startedAt: timestamp("started_at", { withTimezone: true }),
+  etaAt: timestamp("eta_at", { withTimezone: true }), finishedAt: timestamp("finished_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("retake_jobs_active_uidx").on(t.host, t.url).where(sql`state NOT IN ('done', 'failed')`),
+  index("retake_jobs_queued_idx").on(t.requestedAt).where(sql`state = 'queued'`), index("retake_jobs_updated_idx").on(t.updatedAt),
+]);

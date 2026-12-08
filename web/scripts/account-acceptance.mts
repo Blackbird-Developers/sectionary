@@ -411,6 +411,11 @@ try {
   check("another account cannot open someone's board (403)", res.status === 403);
   body = await (await accountRoute.GET(req("/api/account", { cookie: bo.cookie }))).json();
   check("gates off: no view cap reported", body.views?.limit === null);
+  // Each brief is a paid Claude call, so it takes an account even with everything else open.
+  res = await briefRoute.POST(req("/api/brief", { method: "POST", json: { blockId: blockIds[0], target: "designer" } }));
+  check("gates off: signed out still cannot write a brief (401 SIGN_IN_REQUIRED)", res.status === 401 && (await res.json()).code === "SIGN_IN_REQUIRED", String(res.status));
+  res = await briefRoute.POST(req("/api/brief", { method: "POST", cookie: bo.cookie, headers: { "sec-fetch-site": "cross-site" }, json: { blockId: blockIds[0], target: "designer" } }));
+  check("a brief asked for from another site is refused (403)", res.status === 403, String(res.status));
 } catch (error) {
   console.error(error);
   failed++;

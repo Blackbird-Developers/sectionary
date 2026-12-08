@@ -9,10 +9,29 @@
 //   * relaxes the rules only for config/own-sites.txt: stores we manage
 //     ourselves, where permission is ours to give
 import robotsParserModule from 'robots-parser';
-import { Agent, fetch as undiciFetch } from 'undici';
+import { Agent, buildConnector, fetch as undiciFetch } from 'undici';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { hostListed, parseHostList } from './host-list.js';
+import { socketRefusal } from './private-address.js';
+
+/**
+ * Opens each connection, then refuses it if it reached a private address
+ * (src/private-address.ts) before any HTTP is sent. Checked on the socket,
+ * not the name, so bare IPs, redirects and DNS that changes its answer are
+ * all caught.
+ */
+const baseConnect = buildConnector({ timeout: 10_000 });
+const publicOnly: buildConnector.connector = (opts, callback) =>
+  baseConnect(opts, (error, socket) => {
+    if (error || !socket) return callback(error ?? new Error('no socket'), null);
+    const refused = socketRefusal(socket.remoteAddress, opts.hostname);
+    if (refused) {
+      socket.destroy();
+      return callback(refused, null);
+    }
+    callback(null, socket);
+  });
 
 /**
  * One HTTP agent for every crawler request. Node's default caps response
@@ -20,7 +39,7 @@ import { hostListed, parseHostList } from './host-list.js';
  * surfaces as a "Headers Overflow" fetch failure. Timeouts are per phase so a
  * stalled body cannot hold a worker for longer than the fetch timeout.
  */
-const agent = new Agent({ maxHeaderSize: 64 * 1024, headersTimeout: 15_000, bodyTimeout: 15_000, connect: { timeout: 10_000 } });
+const agent = new Agent({ maxHeaderSize: 64 * 1024, headersTimeout: 15_000, bodyTimeout: 15_000, connect: publicOnly });
 
 /** fetch() through the crawler agent; the return type is the standard Response. */
 export function crawlerFetch(url: string, init: RequestInit = {}): Promise<Response> {

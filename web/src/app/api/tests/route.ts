@@ -1,5 +1,5 @@
 import type { LibraryTests } from "@/contracts/api";
-import { apiError } from "@/server/db";
+import { apiError, forRequest } from "@/server/db";
 import { findLibraryTests } from "@/server/ab-tests";
 import { userForRequest } from "@/server/accounts";
 import { accessOf, can, planRequired } from "@/server/plans";
@@ -20,7 +20,8 @@ export async function GET(request: Request) {
     const access = accessOf(await userForRequest(request));
     if (!can(access, "open")) return planRequired(access, "A/B tests");
     const withTests = can(access, "ab-tests");
-    const found = await findLibraryTests(libraryQuery(new URL(request.url).searchParams), { withTests });
+    // Its reads stop when the browser leaves before they finish (db.ts forRequest).
+    const found = await forRequest(request, () => findLibraryTests(libraryQuery(new URL(request.url).searchParams), { withTests }));
     const body: LibraryTests = { ...found, tests: withTests ? found.tests : null };
     return Response.json(body, { headers: { "cache-control": "private, no-store" } });
   } catch (error) { return apiError(error); }

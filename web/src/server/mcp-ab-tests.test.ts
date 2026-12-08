@@ -52,7 +52,7 @@ test("a test as an agent gets it: versions by letter, its pictures' addresses, t
     ended_at: "2026-10-21T08:00:00.000Z",
     days: 20,
     versions: [
-      { letter: "A", name: "Control", control: true, share: 50, changes: [], picture_url: "https://cdn.blimp.test/ab/t-ended/a.png" },
+      { letter: "A", name: "Control", control: true, share: 50, changes: [], picture_url: "https://cdn.blimp.test/ab/t-ended/a.png", described: null },
       {
         letter: "B",
         name: "Bold promise",
@@ -60,6 +60,7 @@ test("a test as an agent gets it: versions by letter, its pictures' addresses, t
         share: 50,
         changes: [{ kind: "text", from: ["Shop the sale"], to: ["Glow in 7 days"] }, { kind: "note", text: "Changes the page's styling too" }],
         picture_url: null,
+        described: null,
       },
     ],
     block: {
@@ -128,4 +129,22 @@ test("the text answer: the test on one line, its versions and what the store kep
   );
   const original = mcpAbTest({ ...ended, outcome: { ...ended.outcome!, kind: "kept", variation: 0 } }, origin, asset);
   assert.ok(abTestLine(original).endsWith("Kept the original (on the page 2026-11-02)."));
+});
+
+test("a version with code and styles: what it does, in plain words, part by part", () => {
+  const described = {
+    summary: "The add to cart button stays on screen as shoppers scroll, in dark green.",
+    items: [{ part: "Add to cart button on product pages", change: "sticks to the bottom of the screen", colors: ["#1a5e3a"] }],
+  };
+  const sticky: LibraryTestShown = {
+    ...ended,
+    title: "Content test on product pages",
+    variations: [{ ...ended.variations[0], changes: [] }, { name: "Sticky", control: false, share: 50, changes: [], picture: null, described }],
+    captured: null,
+    outcome: null,
+  };
+  const t = mcpAbTest(sticky, origin, asset);
+  assert.deepEqual(t.versions[1].described, described);
+  assert.equal(t.versions[0].described, null);
+  assert.match(abTestLine(t), /B Sticky \(50%\): The add to cart button stays on screen as shoppers scroll, in dark green\.$/, "our words, not quoted as the store's");
 });

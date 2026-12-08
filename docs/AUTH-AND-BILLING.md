@@ -318,7 +318,9 @@ Server-only, none of them `NEXT_PUBLIC_`. Then redeploy.
 | `NEXT_PUBLIC_AUTH_GITHUB` | `on` once the GitHub provider is on in Supabase (above); unset hides Continue with GitHub. Build time |
 | `NEXT_PUBLIC_SITE_URL` | the site's address, as in Supabase's Site URL. Sign-in links are built from it, not from the request |
 | `TRUSTED_PROXY_HOPS` | optional, default 1. See `web/.env.example` |
-| `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | optional, default 50 and 10 briefs a day |
+| `ORIGIN_SECRET` | optional: only requests carrying it in `x-origin-secret` (added by CloudFront) reach the app. See `web/.env.example` and docs/AWS.md |
+| `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | optional, default 50 and 10 briefs a day per account. Briefs need an account, even with the plan gates off |
+| `BRIEF_GLOBAL_DAILY_LIMIT` | optional, default 300 briefs a day across all accounts |
 
 ### Rate limits
 

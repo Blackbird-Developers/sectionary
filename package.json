@@ -21,6 +21,7 @@
     "sample-seeds": "tsx src/sample-seeds.ts",
     "review-sheets": "tsx src/review-sheets.ts",
     "wall-check": "tsx src/wall-check.ts",
+    "codec-check": "tsx src/codec-check.ts",
     "type-hint-check": "tsx src/type-hint-check.ts",
     "moments-check": "tsx src/moments-check.ts",
     "clips-try": "tsx src/clips-try.ts",
@@ -33,7 +34,8 @@
     "styles-check": "tsx src/styles-check.ts",
     "prune-seeds": "tsx src/prune-seeds.ts",
     "test": "tsx --test src/*.test.ts",
-    "hello-capture": "tsx ops/hello-capture.ts"
+    "hello-capture": "tsx ops/hello-capture.ts",
+    "queue-copy-in": "tsx src/queue-copy-in.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.679.0",
@@ -43,8 +45,8 @@
     "fflate": "^0.8.3",
     "playwright": "1.58.0",
     "robots-parser": "^3.0.1",
-    "sharp": "^0.33.5",
-    "undici": "^7.29.1"
+    "sharp": "^0.35.6",
+    "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

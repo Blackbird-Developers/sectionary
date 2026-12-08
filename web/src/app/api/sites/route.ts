@@ -14,7 +14,7 @@ declare global {
  * One page of the list is built at a time. The Sites page asks for its pages
  * together (lib/load-blocks.ts), which costs nothing when they are in the
  * answer cache; when they are not, each takes the database seconds, and
- * building them all at once would hold most of the five connections
+ * building them all at once would hold most of the four connections
  * (server/db.ts) against every other visitor, which is how a busy pool came
  * to be taken for a stuck one (server/pool-health.ts). In turn, they use one.
  */

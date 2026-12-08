@@ -11,6 +11,8 @@
     "rule-tag": "tsx src/rule-tagger.ts",
     "hide-blocks": "tsx src/hide-blocks.ts",
     "retakes": "tsx src/retakes.ts",
+    "retake-run": "tsx src/retake-run.ts",
+    "retake-dispatch": "tsx src/retake-dispatch.ts",
     "recipes": "tsx src/recipes.ts",
     "approve": "tsx src/approve.ts",
     "rule-flags": "tsx src/rule-flags.ts",
@@ -21,6 +23,7 @@
     "benchmarks": "tsx src/benchmarks.ts",
     "ab-import": "tsx src/ab-import.ts",
     "ab-report": "tsx src/ab-report.ts",
+    "ab-describe": "tsx src/ab-describe.ts",
     "ab-library": "tsx src/ab-library.ts",
     "search:eval": "tsx src/search-eval.ts",
     "typecheck": "tsc --noEmit",
@@ -29,12 +32,13 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
+    "@aws-sdk/client-ecs": "^3.1185.0",
     "@aws-sdk/client-s3": "^3.679.0",
     "@aws-sdk/lib-storage": "^3.679.0",
     "blurhash": "^2.0.5",
-    "drizzle-orm": "^0.44.5",
+    "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.7",
-    "sharp": "^0.33.5"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.8",

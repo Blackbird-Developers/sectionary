@@ -1,4 +1,5 @@
-import { database } from "@/server/db";
+// Part of signing in: on the sign-in connections, like accounts.ts (db.ts).
+import { authDatabase as database } from "@/server/db";
 import { hashToken } from "@/server/accounts";
 import { hashRecovery, matchStep, newRecoveryCodes, newSecret, normaliseRecovery, openSecret, sealSecret } from "@/server/totp";
 

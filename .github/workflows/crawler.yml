@@ -67,8 +67,8 @@ jobs:
       LOG_GROUP: /ecs/sectionary-crawler
       FOLLOW_MINUTES: 340
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -76,7 +76,7 @@ jobs:
           # role's sessions last six hours.
           role-duration-seconds: 21600
       - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
       - name: This commit's image
         id: image
@@ -99,13 +99,17 @@ jobs:
           IMAGE: ${{ steps.image.outputs.image }}
           EFS: ${{ vars.CRAWLER_EFS }}
           ACCESS_POINT: ${{ vars.CRAWLER_EFS_ACCESS_POINT }}
+          # "on" once the secret holds Claude's key too (bash crawler-setup.sh --claude-key), for ab-describe.
+          CLAUDE: ${{ vars.CRAWLER_ANTHROPIC }}
         run: |
           # The secret sectionary/crawler holds DATABASE_URL, the database the importer writes to, and FIRECRAWL_API_KEY,
           # the harvester's. ECS wants its full ARN, which ends in a suffix AWS picked, so it is looked up here: the ARN
-          # only, never the values. Each secret in the task is that key of it.
+          # only, never the values. Each secret in the task is that key of it. ANTHROPIC_API_KEY, which ab-describe uses,
+          # is added only while CRAWLER_ANTHROPIC is on: a task naming a key its secret lacks does not start at all.
           secret=$(aws secretsmanager describe-secret --secret-id sectionary/crawler --query ARN --output text)
-          jq --arg image "$IMAGE" --arg secret "$secret" --arg efs "$EFS" --arg ap "$ACCESS_POINT" '
+          jq --arg image "$IMAGE" --arg secret "$secret" --arg efs "$EFS" --arg ap "$ACCESS_POINT" --arg claude "$CLAUDE" '
             .containerDefinitions[0].image = $image
+            | if $claude == "on" then .containerDefinitions[0].secrets += [{ name: "ANTHROPIC_API_KEY" }] else . end
             | .containerDefinitions[0].secrets |= map(.valueFrom = "\($secret):\(.name)::")
             | .volumes[0].efsVolumeConfiguration.fileSystemId = $efs
             | .volumes[0].efsVolumeConfiguration.authorizationConfig.accessPointId = $ap' \
@@ -198,8 +202,8 @@ jobs:
       group: crawler-image-${{ github.event.pull_request.number }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -209,7 +213,7 @@ jobs:
       # CI type-checks the crawler but does not run its tests, most of which need a browser. These need none, and
       # src/crawler-image.test.ts says whether the image holds every file the commands import.
       - name: The crawler's tests that concern AWS
-        run: npx tsx --test src/crawler-image.test.ts src/crawl-lock.test.ts src/s3-settings.test.ts src/queue.test.ts
+        run: npx tsx --test src/crawler-image.test.ts src/crawl-lock.test.ts src/s3-settings.test.ts src/queue.test.ts src/queue-copy-in.test.ts
 
       - name: Build the image, as a run would
         run: docker build -f ops/crawler/Dockerfile --build-arg CRAWLER_COMMIT="$(git rev-parse --short HEAD)" -t crawler .
@@ -244,6 +248,10 @@ jobs:
           # Chromium starts, with what it needs from Debian. No network: the wall cases are set as the page's content.
           start works wall-check
           printed "wall cases pass"
+          # Captures run in Google Chrome, which plays H.264 (src/capture-browser.ts): without it most stores' videos
+          # never start and get no clip. Also says whether Playwright's Chromium does, for the record.
+          start works codec-check
+          printed "H.264 plays"
 
           # These stop at the settings or input they lack here, with their own message. By then all they import has
           # loaded: a file or package missing from the image would have stopped them sooner.
@@ -255,7 +263,9 @@ jobs:
           printed "Name the stores"
           start stops ab-capture
           printed "No tests pass at"
-          for command in import retakes recipes ab-library ab-import ab-report; do
+          start stops queue-copy-in
+          printed "Where is the computer's queue?"
+          for command in import retakes recipes ab-library ab-import ab-report ab-describe retake-run retake-dispatch; do
             start stops "$command"
             printed "DATABASE_URL is required"
           done

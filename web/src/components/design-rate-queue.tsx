@@ -11,6 +11,7 @@ import { useSiteBlocks } from "@/components/site-block-picker";
 import { ViewportSwitch } from "@/components/viewport-switch";
 import type { Viewport } from "@/contracts/block";
 import { cn } from "@/lib/utils";
+import { PileCards, type Pile } from "@/components/pile-cards";
 import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { siteVerdictLabel } from "@/lib/review-rules";
@@ -39,38 +40,42 @@ import {
  * them. The anchors show what each tier looks like.
  */
 
-const PILES: { key: DesignQueueSource; label: string; about: string; empty: string }[] = [
+const PILES: (Pile<DesignQueueSource> & { about: string; empty: string })[] = [
   {
-    key: "rate", label: "To rate",
+    key: "rate", label: "To rate", sub: "Nobody has rated it yet",
     about: "Stores nobody has rated, the most visited first, so the stores users see most are rated first. Only stores judged of value, or not judged yet, are here: a store with capture problems is fixed first in the Sites tab.",
     empty: "Every store that can be rated has a rating.",
   },
   {
-    key: "second", label: "Second opinion",
+    key: "second", label: "Second opinion", sub: "Rated once, needs another",
     about: "Stores one other person rated that need a second: the first 50 stores (the calibration) and every Exceptional. Their tier is hidden until you rate, so the two ratings stay apart.",
     empty: "No store is waiting for a second opinion.",
   },
   {
-    key: "settle", label: "Settle",
+    key: "settle", label: "Settle", sub: "Two ratings far apart",
     about: "Two raters were two tiers or more apart. Look at both ratings and their notes, then rate it: your rating decides the store's tier.",
     empty: "No disagreements to settle.",
   },
   {
-    key: "check", label: "Check again",
+    key: "check", label: "Check again", sub: "Redesigned since it was rated",
     about: "Rated stores whose design changed substantially between captures. The old tier stands until you rate it again.",
     empty: "No rated store has been redesigned since it was rated.",
   },
   {
-    key: "suggested", label: "Suggested",
+    key: "suggested", label: "Suggested", sub: "An agent suggested a tier",
     about: "Stores an agent suggested a tier for, with its reasons. A suggestion is never a rating: rate the store yourself, or dismiss the suggestion (X).",
     empty: "No suggestions are waiting.",
   },
   {
-    key: "rated", label: "Rated",
+    key: "rated", label: "Rated", sub: "Every rated store",
     about: "Every rated store, newest first. Rate one again to change your rating; the anchors are chosen from here (A).",
     empty: "No store has been rated yet.",
   },
 ];
+/** What waits for a rating, then the lists to browse. */
+const TODO: readonly DesignQueueSource[] = ["rate", "second", "settle"];
+const BROWSE: readonly DesignQueueSource[] = ["check", "suggested", "rated"];
+const pileOf = (key: DesignQueueSource) => PILES.find((p) => p.key === key)!;
 const BATCH = 12;
 /**
  * Whether an open store also lists its blocks to mark staff picks (P, or a block's star). Off for now:
@@ -197,22 +202,18 @@ export function DesignRateQueue() {
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {PILES.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            aria-pressed={view === "pile" && source === p.key}
-            onClick={() => (setView("pile"), setSource(p.key))}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-              view === "pile" && source === p.key ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {p.label}
-            {counts && <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{counts[p.key].toLocaleString("en-GB")}</span>}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-start gap-3">
+        <PileCards
+          todo={TODO.map(pileOf)}
+          browse={BROWSE.map(pileOf)}
+          value={view === "pile" ? source : null}
+          counts={counts}
+          onPick={(key) => {
+            setView("pile");
+            setSource(key);
+          }}
+          label="Design piles"
+        />
         <button
           type="button"
           aria-pressed={view === "report"}

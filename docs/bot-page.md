@@ -24,21 +24,14 @@ photograph the cart, then empties the cart again. While it does this it blocks
 the store's analytics and ad tracking, so it is not counted as a shopper. It
 never types into a field, and the only form it sends is a product's add to cart.
 
-Once a day at most, it also checks whether a store is running A/B tests. It
-reads the home page and, if that page loads a testing tool it can read (today
-Intelligems only), the tool's public configuration file: two requests, with
-nothing run, pressed or typed, so the check never takes part in a test or skews
-its results. From that file it records which tests are running, on which pages,
-for which visitors, and what each version changes. When a page it captures
-already holds every version of a test, it shows each version in its own
-browser, takes a screenshot of each and puts the page back: no extra request,
-nothing pressed, and the testing tool is not run again. So that a new test is
-not missed, when the check finds one it can show this way and has no
-screenshots of yet, it captures a page the test runs on once, as on any visit
-(two pages per store a day at most), and does not come back for that test once
-it has them. On every page it
-captures, it blocks the testing tool's reports of the visit (today Intelligems'
-only), so it is not counted as a visitor in the store's tests.
+Once a day at most, it also checks whether a store runs A/B tests: it reads the
+home page and, if that page loads a testing tool we can read (today Intelligems
+only), that tool's public configuration file: two requests, plus robots.txt.
+Nothing is run, clicked or typed, so it never joins or skews a test. When it
+finds a new test, it may capture a page that test runs on, at most two pages
+per store a day, and does not return for that test once it has pictures. On
+every page it captures, it blocks that tool's tracking, so it is not counted as
+a visitor.
 
 **What it does not do.** It never signs in, never goes to checkout or places an
 order, never enters any details, never captures account, checkout or search pages, never

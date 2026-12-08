@@ -100,8 +100,13 @@ export function BlockInfoPanel({
       )}
       {tab === "brief" && (
         <div role="tabpanel" id="panel-brief" aria-labelledby="tab-brief" className="flex min-h-0 flex-1 flex-col">
-          {access.can("brief") ? (
+          {access.can("brief") && access.signedIn ? (
             <BriefPanel block={focus} />
+          ) : access.can("brief") ? (
+            // With the plan gates off everyone may write briefs, but each is a paid Claude call, so it takes an account.
+            <ProOnly title="Sign in to copy a brief" signedIn={false} action="Sign in">
+              A ready-to-paste brief of this block for Claude Code, Cursor or a designer.
+            </ProOnly>
           ) : (
             <ProOnly title="Copy as brief comes with Pro" signedIn={access.signedIn}>
               A ready-to-paste brief of this block for Claude Code, Cursor or a designer. Included in Pro and in the 7-day trial.

@@ -20,6 +20,7 @@ does three things:
 | What | Type this |
 |---|---|
 | How the crawl is going (safe while one runs) | `crawl --report` |
+| Once, before the first crawl: the computer's queue, from the hand-over bucket (Carrying a computer's queue over) | `queue-copy-in` |
 | Carry on with what is queued | `crawl` |
 | Queue the top 50 stores and capture them (read the warning below the table first) | `crawl --seed seeds/stores.validated.csv --limit 50` |
 | Ask a running crawl to stop cleanly | `crawl --stop` |
@@ -30,14 +31,17 @@ does three things:
 | Retakes, from plan to import (`image-process` does only the retaken pages and any it has not finished; `import` still reads every page) | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
 | The day's A/B tests pass, then a capture of each new test | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture` |
-| What the pass saw, into the database, and its numbers | `ab-import && ab-report` |
+| What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
 
 > **Before the first `crawl --seed` in AWS:** the queue there starts empty
 > (What is kept between runs). It knows nothing of the stores a computer has
 > already captured, so seeding it captures those stores again, and their pages
-> fill Incoming as new captures. Carry the computer's queue over first, or seed
-> only stores Blimp does not have yet, with `--hosts`.
+> fill Incoming as new captures. Carry the computer's queue over first
+> (Carrying a computer's queue over), or seed only stores Blimp does not have
+> yet, with `--hosts`. Until the queue has stores, `crawl --seed` without
+> `--hosts` stops and says so. `--empty-queue-ok` lets it fill an empty queue
+> on purpose.
 
 - **Pasted commands work.** You can paste `npm run` and the `--` after the name,
   so `npm run crawl -- --report` works too.
@@ -45,8 +49,8 @@ does three things:
   worked. Nothing else a shell does (`;`, `|`, `>`) is accepted.
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
-  - `import`, `retakes`, `recipes`, `ab-library`, `ab-import` and `ab-report`
-    run in `platform/`.
+  - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
+    `ab-describe`, `retake-run` and `retake-dispatch` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -65,6 +69,44 @@ After that the run ends green with a note, and the task carries on by itself:
 stops a crawl. The pages in flight finish first. ECS waits two minutes at most,
 then ends the task, and the stores still running go back in line at the next
 start.
+
+## Instant retakes
+
+Pressing **Retake page** in the review queue (or **Retake** in Incoming) starts
+the retake in AWS at once. Nobody runs a command for it.
+
+1. The retake review opens, and the database queues a job for its page
+   (migration 0035, the trigger on `block_reviews`).
+2. The dispatcher, the always-on service `sectionary-retake-dispatch`, sees
+   the job within 5 seconds. It starts the `sectionary-crawler` task (its
+   newest revision) with `retake-run --run <id>`. One run at a time: pages sent
+   while a run is going join it.
+3. The run plans the page from the reviewers' notes (the same plan as
+   `retakes --plan`), captures it into its own folder under `data/retakes/`,
+   uploads the pictures and imports it. Its own folder has its own lock, so a
+   retake runs while a long crawl goes on. A retake records everything a page
+   can show (`--clips --sliders --product --play --interact`): clips of what
+   moves, sliders and videos pressed, the product gallery and options, an FAQ
+   opened, cards hovered, quick views and filters. That makes a retake about
+   3.5 minutes a page.
+4. The new capture waits in Incoming, like any capture.
+
+While it runs, the page's card shows the step, the time left and a bar. When it
+ends, a toast says so: **Retake done** (with a link to Incoming), or **Retake
+failed** with the reason and **Try again**. The time left starts from measured
+times (about 4 minutes for one page: 1½ to start the task, about 1 a page, and
+under 1 to upload and import) and then follows the typical retake of late.
+
+- **It follows the same rules** as `retakes`: a page whose retakes did not fix
+  it twice waits for a person, and the job says so instead of capturing it.
+- **A run that stops answering** (no heartbeat for 3 minutes, or its task
+  stopped) is closed by the dispatcher, and its pages fail with a note. Try
+  again queues them anew.
+- **Logs:** the run's under `crawler/`, the dispatcher's under `dispatch/`, both
+  in `/ecs/sectionary-crawler`.
+- **The dispatcher runs the crawler image it was set up with.** The runs
+  themselves always use the newest. After a change to `retake-dispatch`, run
+  the setup script again to move the dispatcher to the newest image.
 
 ## What is kept between runs
 
@@ -88,10 +130,46 @@ holds what a computer keeps on its disk, in the same places:
 Everything else in the task starts fresh each run.
 
 The file system starts empty. What a computer has crawled so far stays on that
-computer, together with its queue. To carry on from that queue, its `data/`
-folder (or at least `data/queue.sqlite`) would have to be copied over once;
-nothing does that yet. Until it is, a `crawl --seed` in AWS captures again the
-stores the computer already captured (see the warning under Running a command).
+computer, together with its queue. To carry on from that queue, it is copied
+in once (Carrying a computer's queue over, below). Until it is, a
+`crawl --seed` in AWS would capture again the stores the computer already
+captured, so it stops unless `--hosts` names the stores (see the warning under
+Running a command).
+
+## Carrying a computer's queue over (once)
+
+Only the queue moves: `data/queue.sqlite`, the one file that says which stores
+are done, which failed and which wait. The captures stay on the computer.
+
+1. **On the computer, finish with it.**
+   - Stop every crawl there.
+   - Import what it captured: `npm run image-process -- data`, then
+     `npm run import -- ../data` in `platform/`. The queue in AWS counts those
+     stores as done, so nothing captures them again.
+   - Check that `data/queue.sqlite` holds all its changes. No
+     `queue.sqlite-wal` with anything in it should be beside it. If one is, run
+     `npm run crawl -- --report` once: closing the queue folds the changes in.
+2. **Hand the file over.** Upload `data/queue.sqlite` to the S3 bucket
+   `sectionary-crawler-handover-944851228389`, as `queue.sqlite`. Use the S3
+   console (the bucket, then Upload), or CloudShell: Actions, then Upload file,
+   then
+   `aws s3 cp queue.sqlite s3://sectionary-crawler-handover-944851228389/queue.sqlite`.
+   The bucket is private, and it deletes what is put in it after 7 days.
+3. **Run `queue-copy-in`** from the workflow. Here is what it does:
+   - It takes the crawl lock, so no crawl starts meanwhile.
+   - It fetches the file to the task's own disk and checks it there: SQLite's
+     integrity check, and the queue's tables.
+   - It switches the file from WAL, the journal a computer keeps, to DELETE,
+     the journal a network file system needs.
+   - It puts the file in place in one step.
+   - It never replaces a queue that has stores, unless `--replace` says so. It
+     does replace an empty one, as `crawl --report` leaves on a new file
+     system.
+   - It prints the file's sha256. In PowerShell,
+     `Get-FileHash data\queue.sqlite` on the computer should print the same.
+4. **Compare.** `crawl --report` in AWS shows the same numbers as
+   `npm run crawl -- --report` on the computer. From then on the crawl runs
+   here, and the computer no longer crawls.
 
 ## What differs from a computer
 
@@ -109,7 +187,8 @@ stores the computer already captured (see the warning under Running a command).
   ones Windows has. Stores that use their own web fonts look the same. Text in
   system fonts may look slightly different.
 - **No S3 keys.** The task uploads with its own role, `sectionary-crawler-task`.
-  That role may write to `sectionary-blocks-eu` and nothing else. The `S3_*`
+  That role may write to `sectionary-blocks-eu` and read what is handed over in
+  `sectionary-crawler-handover-944851228389`, and nothing else. The `S3_*`
   settings are in the task definition.
 - **The network file system needs two settings,** both already in the image:
   - `CRAWL_TMP` puts Chromium's scratch files on the task's own disk.
@@ -121,12 +200,19 @@ stores the computer already captured (see the warning under Running a command).
 ## Settings and secrets
 
 - **The task definition,** `ops/aws/crawler-task.json`: 2 vCPU, 8 GB, the S3
-  settings and the bot page.
-- **The secret `sectionary/crawler`** holds two values:
+  settings, the bot page, and the hand-over bucket (`CRAWLER_HANDOVER`).
+- **The secret `sectionary/crawler`** holds two values, and a third once
+  Claude's key is added:
   - `DATABASE_URL`: the database that `import`, `retakes` and `recipes` use.
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
+  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` (Setting it up, step
+    7). The task gets it only while the repository variable
+    `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
+    not start at all, so the key goes in first and the variable after, and to
+    take it out the variable goes off first (Setting it up, step 7). Without
+    it, `ab-describe` sends nothing, says so, and does not fail.
 - **The image** is `ops/crawler/Dockerfile`, and
   `ops/crawler/Dockerfile.dockerignore` says what goes into it.
   `src/crawler-image.test.ts` checks that it holds every file the commands
@@ -150,7 +236,7 @@ roles, security groups and file systems.
      both are kept only in the secret.
    - It makes the ECR repository, the log group, the two roles, the two
      security groups, the EFS file system (with its mount targets and access
-     point) and the secret.
+     point), the hand-over bucket and the secret.
    - On the deploy role it adds `sectionary-crawler-github-policy` and lets
      sessions last six hours, so a run can follow a long crawl.
    - It may be run again at any time.
@@ -161,6 +247,28 @@ roles, security groups and file systems.
 4. **Run the smoke test.** The first run is `hello-capture`. It prints
    `PASS <url>` when Chromium, the upload and CloudFront all work. It touches no
    store and no database.
+5. **Carry the computer's queue over** before the first crawl (above).
+6. **Instant retakes.** Once the Crawler workflow has run on a commit with the
+   retake code (any command, `crawl --report` will do), run
+   `bash crawler-setup.sh` again. It makes the role and the service
+   `sectionary-retake-dispatch` on that image. Migration 0035 must be applied
+   first (`cd platform && npm run db:migrate`).
+7. **What each A/B test version does.** `ab-describe` asks Claude what each
+   version of a test changes, from the test's own settings (docs/CONTRACTS.md,
+   "What each version does"). Migration 0037 must be applied first. Then:
+   - run `bash crawler-setup.sh --claude-key`. It asks for an Anthropic API
+     key of the Sectionary workspace (docs/OPS.md), shows it nowhere, and adds
+     it to the secret beside what is there. It changes nothing else;
+   - after that, add the repository variable `CRAWLER_ANTHROPIC` with the
+     value `on`;
+   - the first run, `ab-describe --dry-run`, lists what it would send and about
+     what that would cost, and sends nothing. Then `ab-describe`;
+   - to take the key out later, keep this order: set `CRAWLER_ANTHROPIC` to
+     `off`, run the Crawler workflow once (any command, `crawl --report` will
+     do) so a revision of `sectionary-crawler` without the key is registered,
+     and only then remove the key from the secret. Instant retakes start the
+     newest revision, and one that names a key the secret lacks does not
+     start. A new key goes in with `--claude-key`, as above.
 
 ## Cost
 
@@ -169,6 +277,14 @@ roles, security groups and file systems.
 - **EFS** costs about 33 cents a GB a month for files in use. Files untouched
   for 30 days move to Infrequent Access, which costs far less, and move back the
   first time they are read. Reading and writing cost a few cents a GB.
+- **Instant retakes:** the dispatcher is always on, at 0.25 vCPU and 1 GB:
+  about 14 dollars a month with its public address. Each retake run is a crawler task for a few
+  minutes, about 1 cent a page.
+- **Claude, for `ab-describe`:** Opus 5.5, at 4 dollars a million tokens in and
+  20 out, comes to a few cents a version. The first run, over the versions of
+  the tests live now, is a few dollars; after that only new and changed
+  versions are sent, cents a day. Each run prints its tokens and about what
+  they cost, and sends 100 versions at most (`--limit`).
 - **The rest is small:** ECR keeps the last 10 images, about 1.5 GB each, and
   the logs are kept 30 days.
 
@@ -177,3 +293,6 @@ roles, security groups and file systems.
 Only Lane A runs the crawler against third-party stores (CONTRIBUTING.md). That
 does not change: in AWS the crawler still runs from one place, and starting the
 workflow is Lane A's job. Once it runs here, no computer crawls.
+
+The one exception is a retake a reviewer asks for (Instant retakes): the review
+starts it, one page at a time, through the same crawler and the same rules.

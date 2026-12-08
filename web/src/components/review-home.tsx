@@ -1,0 +1,66 @@
+"use client";
+
+import Link from "next/link";
+import { ChevronRight } from "lucide-react";
+import { RetakeWatcher } from "@/components/retake-watcher";
+import { stepCards, useReviewNumbers } from "@/components/review-frame";
+import { cn } from "@/lib/utils";
+import { AREA_ORDER, AREAS, blocksTile, designTile, mineTile, sitesTile, STEP_ORDER, type ReviewArea, type StepCard } from "@/lib/review-steps";
+
+/**
+ * /review: pick what to review (lib/review-steps.ts). Four tiles, each with how much waits in it and what to do
+ * next. Blocks opens on its first step, Incoming; the others open their own screen. Every screen behind a tile has
+ * a way back here.
+ */
+export function ReviewHome() {
+  const numbers = useReviewNumbers(true);
+  const steps = stepCards(numbers);
+  const failedTile = (key: string, card: StepCard): StepCard => (card.loading && numbers.failed.has(key) ? { count: null, sub: "", next: "The number could not be loaded.", act: false } : card);
+  const tiles: Record<ReviewArea, StepCard> = {
+    blocks: blocksTile(STEP_ORDER.map((k) => steps[k])),
+    sites: failedTile("sites", sitesTile(numbers.sites ? { open: numbers.sites.open, retakes: numbers.sites.retakes } : null)),
+    design: failedTile("design", designTile(numbers.design ? { rate: numbers.design.rate, second: numbers.design.second, settle: numbers.design.settle } : null)),
+    mine: failedTile("mine", mineTile(numbers.mine)),
+  };
+  return (
+    <div className="flex flex-col gap-4 py-2">
+      <header className="flex flex-col gap-1">
+        <h1 className="font-heading text-[22px] font-extrabold tracking-[-0.03em]">Review</h1>
+        <p className="text-[13px] text-muted-foreground">Pick what to review. Each one has its own steps and a way back here.</p>
+      </header>
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {AREA_ORDER.map((area) => (
+          <li key={area} className="flex">
+            <Tile area={area} card={tiles[area]} />
+          </li>
+        ))}
+      </ul>
+      {/* Instant retakes (migration 0035): a toast when one is done, wherever in Review you are. */}
+      <RetakeWatcher />
+    </div>
+  );
+}
+
+function Tile({ area, card }: { area: ReviewArea; card: StepCard }) {
+  const a = AREAS[area];
+  return (
+    <Link
+      href={a.href}
+      className="group flex w-full flex-col gap-1 rounded-xl border bg-card px-4 py-3.5 outline-none transition-colors duration-150 hover:border-foreground/25 focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className="flex items-baseline justify-between gap-3">
+        <span className="text-[16px] font-bold tracking-[-0.01em]">{a.title}</span>
+        {card.loading ? (
+          <span className="shimmer h-7 w-12 rounded-md bg-muted" aria-busy />
+        ) : (
+          card.count !== null && <span className="font-heading text-[26px] leading-tight font-extrabold tabular-nums tracking-[-0.03em]">{card.count.toLocaleString("en-GB")}</span>
+        )}
+      </span>
+      <span className="text-[13px] text-pretty text-muted-foreground">{a.tile}</span>
+      <span className="mt-1 flex items-center justify-between gap-2">
+        <span className={cn("text-[12px] font-medium text-pretty", card.act ? "text-link" : "text-muted-foreground")}>{card.next}</span>
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden />
+      </span>
+    </Link>
+  );
+}

@@ -51,6 +51,21 @@ export function journalMode(env: NodeJS.ProcessEnv = process.env): 'WAL' | 'DELE
   return mode;
 }
 
+/**
+ * Where the crawler runs in AWS (CRAWLER_STATE, docs/CRAWLER-AWS.md) its queue starts empty, and a --seed into it
+ * captures again every store of the list that a computer already captured: the computer's queue is copied in first
+ * (npm run queue-copy-in). Says why such a crawl stops, or null when it may go on: the queue has stores, --hosts names
+ * the stores, --empty-queue-ok says the empty queue is meant, or this is a computer.
+ */
+export function emptyQueueSeed(o: { seed: string | null; hosts: string[]; emptyQueueOk: boolean }, stores: number, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!o.seed || o.hosts.length || o.emptyQueueOk || stores > 0 || !env.CRAWLER_STATE) return null;
+  return [
+    'The queue here is empty, so --seed would capture again the stores of the list that the computer already captured, and their pages would fill Incoming as new captures.',
+    "Copy the computer's queue in first: queue-copy-in (docs/CRAWLER-AWS.md). Or seed only stores Blimp does not have yet: add --hosts a.com,b.com.",
+    'To fill the empty queue from the list on purpose, add --empty-queue-ok.',
+  ].join('\n');
+}
+
 export class Queue {
   private readonly db: DatabaseSync;
 

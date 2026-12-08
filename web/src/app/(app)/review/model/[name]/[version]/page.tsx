@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { day, Empty, NoAnswer, NotConnected, Section, StatusPill, Table, when } from "@/components/model-versions";
 import { EVENT_LABEL, FAULT_COLUMNS, faultRows, pct, scoreLine, titleOf } from "@/lib/model-versions";
 import { currentUser } from "@/server/auth";
+import { LearnedTabs, ReviewFrame } from "@/components/review-frame";
 import { aiDatabase, readVersion, type ScoredBeside, type Version, type VersionPage } from "@/server/model-versions";
 
 export const metadata: Metadata = { title: "Blimp's model", robots: { index: false } };
@@ -44,19 +45,22 @@ export default async function ModelVersionPage({ params }: Props) {
     : undefined;
   if (page === null) notFound();
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-8 py-4 text-[14px] leading-relaxed">
-      <header className="flex flex-col gap-2">
-        <Link href="/review/model" className="inline-flex w-fit items-center gap-1 rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <ArrowLeft className="size-3.5" aria-hidden /> Blimp&apos;s model
-        </Link>
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="font-heading text-[24px] font-extrabold tracking-[-0.03em]">{titleOf({ name, version })}</h1>
-          {page ? <StatusPill status={page.version.status} /> : null}
-        </div>
-        {page ? <Facts v={page.version} /> : null}
-      </header>
-      {!sql ? <NotConnected /> : !page ? <NoAnswer /> : <VersionBody page={page} />}
-    </div>
+    <ReviewFrame area="blocks" step="learned">
+      <LearnedTabs current="model" />
+      <div className="flex max-w-4xl flex-col gap-8 text-[14px] leading-relaxed">
+        <header className="flex flex-col gap-2">
+          <Link href="/review/model" className="inline-flex w-fit items-center gap-1 rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            <ArrowLeft className="size-3.5" aria-hidden /> Blimp&apos;s model
+          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-heading text-[20px] font-extrabold tracking-[-0.03em]">{titleOf({ name, version })}</h2>
+            {page ? <StatusPill status={page.version.status} /> : null}
+          </div>
+          {page ? <Facts v={page.version} /> : null}
+        </header>
+        {!sql ? <NotConnected /> : !page ? <NoAnswer /> : <VersionBody page={page} />}
+      </div>
+    </ReviewFrame>
   );
 }
 

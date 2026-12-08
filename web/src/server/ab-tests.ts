@@ -5,7 +5,7 @@
 // matches them to blocks and cuts down what each may show. What the store kept once a test ended comes
 // from our first approved capture of its pages after the end (afterBlocks, lib/ab-tests.ts outcomeOf).
 import { anyBlockJoins, APPROVED, blockJoins, hasDatabase, LIVE, UUID, type BlockFilters } from "@/server/blocks";
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 import { STORE_SHOWN } from "@/server/sites";
 import {
   blockState, changesBlock, libraryList, libraryRow, libraryTestShown, shownTest, storeBlock, testsForBlock, testsForSite, versionShot,
@@ -49,10 +49,11 @@ export async function findBlockTests(id: string, opts: { any?: boolean } = {}): 
   }
   // Live tests, ended ones for ENDED_LISTED_DAYS, and an ended one pictured on this page for good, those first.
   const pictured = [...new Set(shots.map((s) => s.testId))];
-  const isPictured = () => (pictured.length ? sql`id = ANY(${pgArray(pictured)}::uuid[])` : sql`false`);
+  // With nothing pictured there is no "pictured first": Postgres refuses a bare `false` in ORDER BY (a 500 on 8 Dec 2026).
+  const isPictured = () => sql`id = ANY(${pgArray(pictured)}::uuid[])`;
   const rows = await sql`SELECT id, tool, type, status, pages, audience, first_live_at, last_seen_at, ended_at, variations FROM ab_tests_shown
-    WHERE host=${host} AND (status='live' OR ended_at > now() - make_interval(days => ${ENDED_LISTED_DAYS}) OR ${isPictured()})
-    ORDER BY ${isPictured()} DESC, last_seen_at DESC LIMIT 50`;
+    WHERE host=${host} AND (status='live' OR ended_at > now() - make_interval(days => ${ENDED_LISTED_DAYS})${pictured.length ? sql` OR ${isPictured()}` : sql``})
+    ORDER BY ${pictured.length ? sql`(${isPictured()}) DESC,` : sql``} last_seen_at DESC LIMIT 50`;
   const tests = rows.map((r) => shownTest(r)).filter((t): t is ShownTest => t !== null);
   // What each ended test left on the store's pages, to say what the store kept and whether this block came out of it.
   const after = await afterBlocks(sql, tests.filter((t) => t.status === "ended").map((t) => ({ testId: t.id, siteId: String(block.site_id) })));
@@ -164,7 +165,7 @@ type Sql = ReturnType<typeof database>;
  */
 export async function libraryRows(sql: Sql, hosts?: string[]): Promise<LibraryRow[]> {
   if (hosts && !hosts.length) return [];
-  return (await sql`SELECT * FROM (
+  return (await limited(sql`SELECT * FROM (
       SELECT DISTINCT ON (t.id) t.id, t.tool, t.type, t.status, t.pages, t.audience, t.first_live_at, t.last_seen_at, t.ended_at, t.variations,
         s.id AS site_id, s.host AS site_host, s.brand, s.industry, s.platform
       FROM ab_tests_shown t
@@ -172,7 +173,7 @@ export async function libraryRows(sql: Sql, hosts?: string[]): Promise<LibraryRo
       WHERE (t.status='live' OR t.ended_at > now() - make_interval(days => ${ENDED_LISTED_DAYS}))
         ${hosts ? sql`AND t.host = ANY(${pgArray(hosts)}::text[])` : sql``}
       ORDER BY t.id, (lower(s.host) = t.host) DESC
-    ) x ORDER BY (x.status='live') DESC, x.last_seen_at DESC LIMIT ${MAX_LIBRARY_TESTS}`).map((r) => libraryRow(r)).filter((r): r is LibraryRow => r !== null);
+    ) x ORDER BY (x.status='live') DESC, x.last_seen_at DESC LIMIT ${MAX_LIBRARY_TESTS}`)).map((r) => libraryRow(r)).filter((r): r is LibraryRow => r !== null);
 }
 
 /** Library rows as the page shows them, with their stores' pictures and blocks and what the ended ones kept. */
@@ -180,10 +181,10 @@ export async function showRows(sql: Sql, page: LibraryRow[], now: Date): Promise
   if (!page.length) return [];
   // The pictures of these tests' versions, newest capture first: they show when their block does (an approved capture).
   const shots = new Map<string, VersionShot[]>();
-  for (const r of await sql`SELECT s.id AS site_id, x.block_id, b.block_index, b.headline AS block_headline, b.viewport, c.id AS capture_id, c.captured_at,
+  for (const r of await limited(sql`SELECT s.id AS site_id, x.block_id, b.block_index, b.headline AS block_headline, b.viewport, c.id AS capture_id, c.captured_at,
       p.url AS page_url, p.type AS page_type, x.test_id, x.variation_id, x.captured, x.image_key, x.thumbnail_key, x.image_width, x.image_height
     FROM ${blockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
-    WHERE x.test_id = ANY(${pgArray(page.map((r) => r.test.id))}::uuid[]) ORDER BY c.captured_at DESC LIMIT 2000`) {
+    WHERE x.test_id = ANY(${pgArray(page.map((r) => r.test.id))}::uuid[]) ORDER BY c.captured_at DESC LIMIT 2000`)) {
     const shot = versionShot(r);
     if (shot) push(shots, String(r.site_id), shot);
   }
@@ -192,11 +193,11 @@ export async function showRows(sql: Sql, page: LibraryRow[], now: Date): Promise
   const unpictured = [...new Set(page.filter((r) => !pictured.has(r.test.id)).map((r) => r.store.siteId))];
   const blocks = new Map<string, StoreBlock[]>();
   if (unpictured.length) {
-    for (const r of await sql`SELECT * FROM (
+    for (const r of await limited(sql`SELECT * FROM (
         SELECT s.id AS site_id, b.id, b.block_index, b.viewport, b.headline, left(b.text, 600) AS text, c.captured_at, p.url AS page_url, p.type AS page_type,
           row_number() OVER (PARTITION BY s.id ORDER BY (b.viewport='desktop') DESC, (p.type='home') DESC, p.url, b.block_index) AS n
         FROM ${blockJoins(sql)} WHERE s.id = ANY(${pgArray(unpictured)}::uuid[]) AND ${LIVE(sql)}
-      ) x WHERE x.n <= ${BLOCKS_PER_STORE} ORDER BY x.site_id, x.n`) {
+      ) x WHERE x.n <= ${BLOCKS_PER_STORE} ORDER BY x.site_id, x.n`)) {
       const block = storeBlock(r);
       if (block) push(blocks, String(r.site_id), block);
     }

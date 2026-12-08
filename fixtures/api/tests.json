@@ -73,7 +73,8 @@
             "thumb": "https://cdn.test/sisterlylab.com/home/versions/d-02-6606d517-1_thumb.webp",
             "width": 2880,
             "height": 1322
-          }
+          },
+          "described": null
         },
         {
           "name": "Multivitamin",
@@ -95,6 +96,16 @@
             "thumb": "https://cdn.test/sisterlylab.com/home/versions/d-02-6606d517-2_thumb.webp",
             "width": 2880,
             "height": 1322
+          },
+          "described": {
+            "summary": "The home page headline calls the product a multivitamin instead of a supplement.",
+            "items": [
+              {
+                "part": "Headline in the hero at the top of the home page",
+                "change": "reads \"Doctor Formulated Multivitamin for Women\" instead of \"Doctor Formulated Supplement for Women\"",
+                "colors": []
+              }
+            ]
           }
         }
       ],

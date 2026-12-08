@@ -40,8 +40,9 @@ nothing changes for users while AWS is tested.
 
 The setup user `claude-mcp-user` has `sectionary-setup` (inline) and
 `sectionary-ecs-setup` (managed, because a user's inline policies share a
-2,048-character limit): [ops/aws/](../ops/aws/). It cannot read secret values
-or create roles, by design.
+2,048-character limit): [ops/aws/](../ops/aws/). They are broad setup rights
+(IAM roles and ECS), so treat its access key as an admin key. Setup is
+finished: the user is to be deleted, or cut back to Describe and List.
 
 The crawler has pieces of its own too: the `sectionary-crawler` task with its
 workflow (Actions → Crawler), an EFS file system for what it keeps, two roles
@@ -75,9 +76,14 @@ The service reads each one as `arn:...:secret:sectionary/web-0CD2aY:<KEY>::`.
 Tasks read secrets only when they start: after changing a value, roll out
 again (below).
 
-`DATABASE_URL`: Supabase's pooler address. The app turns TLS on by itself;
-`sslmode=require` at the end does no harm. Use the `sectionary_app` user once
-it has a password (OPS.md, Security).
+`DATABASE_URL`: Supabase's **session** pooler address (port 5432), not the
+transaction pooler (6543), where the app's connections wedged for minutes
+(8 Dec 2026). The session pooler lets one login hold 15 connections (the pool
+size, Supabase → Database → Connection pooling); each server opens at most
+five (server/db.ts), so three servers fit. A fourth server, or more
+connections per server, needs a bigger pool size first. The app turns TLS on
+by itself; `sslmode=require` at the end does no harm. Use the `sectionary_app`
+user once it has a password (OPS.md, Security).
 
 ### Plain settings on the service
 
@@ -89,7 +95,8 @@ the site runs without them, but **must be set before the switch**):
 | `PLAN_GATES`, `FREE_DAILY_VIEWS` | no paywall, everything open |
 | `PADDLE_PRICE_PRO_MONTH`/`_YEAR`, `PADDLE_PRICE_TEAM_MONTH`/`_YEAR` | checkout cannot sell anything |
 | `PADDLE_ENV` | `sandbox` |
-| `BRIEF_MODEL`, `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | Opus, 50, 10 |
+| `BRIEF_MODEL`, `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT`, `BRIEF_GLOBAL_DAILY_LIMIT` | Opus, 50, 10, 300 |
+| `SEARCH_PER_MINUTE` | 240 search requests per visitor a minute |
 
 To add them, write the full container settings (include `TRUSTED_PROXY_HOPS`
 and the secrets again, so nothing is lost) and run
@@ -128,7 +135,8 @@ And one **secret** (Settings → Secrets and variables → Actions → **Secrets
   `platform/` *before* merging it. If you forget, nothing breaks: a new server
   answers 503 on `/api/health` while the database lacks a migration it was
   built with (`web/src/server/migrations.ts`), ECS rolls back to the old
-  version, and the deploy fails naming the migration. Migrate, then run
+  version, and the deploy fails. `/api/health` with the `x-health-secret`
+  header (`HEALTH_SECRET` on the service) names the migration. Migrate, then run
   Actions → Deploy to AWS → Run workflow.
 - **Status**: `aws ecs describe-services --cluster sectionary --services sectionary-web`
   (`runningCount`, `deployments`, `events`).
@@ -162,6 +170,28 @@ screen in the middle of signing in, 2 Dec 2026). Three things stop that:
   added by someone with IAM access (`claude-mcp-user` cannot change roles).
   Until then the step warns and the deploy still succeeds; clear it by hand:
   `aws cloudfront create-invalidation --distribution-id E2RNISY36FQFB8 --paths "/*"`.
+
+### Only through CloudFront (origin lock)
+
+The service's own address (`*.ecs.eu-west-1.on.aws`) is public. A request sent
+straight there skips CloudFront, and the per-IP rate limits cannot tell who
+sent it. `web/src/proxy.ts` closes that once `ORIGIN_SECRET` is set. In order:
+
+1. Make a long random value (`openssl rand -base64 32`).
+2. CloudFront (the getblimp.ai distribution) → Origins → the ECS origin →
+   **Add custom header**: `x-origin-secret` = the value.
+3. Same distribution → the behaviours' **origin request policy**: include the
+   `CloudFront-Viewer-Address` header.
+4. Set `ORIGIN_SECRET` on the service to the same value (a secret, like the
+   others) and roll out. From then on the app answers 403 to anything without
+   the header, except `/api/health` (the load balancer's check), and rate limits
+   read the visitor from `CloudFront-Viewer-Address`. `TRUSTED_PROXY_HOPS` is
+   then only a fallback.
+5. Check: the site works on getblimp.ai, and
+   `curl -I https://<service address>/` answers 403.
+
+To change the value without downtime: set `ORIGIN_SECRET=old,new`, switch the
+CloudFront header to the new one, then set `ORIGIN_SECRET=new`.
 
 ### Supabase
 
@@ -252,4 +282,4 @@ From DigitalOcean Spaces (`sectionary-blocks`, FRA1) to AWS, 3 Nov 2026:
   cache (`PUBLIC_CACHE` in `web/src/server/db.ts`); the load balancer has none,
   so each visit asks the database (about two seconds). CloudFront in front of
   the service brings that back, and the custom domain with it. With
-  CloudFront, set `TRUSTED_PROXY_HOPS=2`.
+  CloudFront, turn on the origin lock (Only through CloudFront, above).

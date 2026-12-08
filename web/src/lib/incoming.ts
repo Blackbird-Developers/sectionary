@@ -1,4 +1,5 @@
 import type { ReviewCheck } from "@/lib/review-rules";
+import type { Block } from "@/contracts/block";
 
 // Incoming approval (block-review brief section 8, migration 0026): what /review/incoming shows and
 // asks. A capture is one page of one harvest; it waits here until a staff member approves it, and
@@ -23,6 +24,8 @@ export type IncomingPage = {
   host: string; url: string; type: string; title: string | null;
   capturedAt: string; importedAt: string; run: string | null;
   status: CaptureStatus; pile: IncomingPile; findings: IncomingFinding[];
+  /** The crawler's answer to a retake of the page that nobody has judged yet (waiting pages only). */
+  retaken: boolean;
   blocks: number; desktop: string | null; mobile: string | null;
   /** It is the capture users see of its page (approved, and the newest approved one). */
   isLive: boolean;
@@ -36,6 +39,8 @@ export type IncomingStore = { host: string; brand: string; /** No page of the st
 export type IncomingRun = { run: string; pages: number; stores: number; problems: number; unsure: number; clean: number; since: string; overdue: number };
 export type IncomingSummary = {
   waiting: number; problems: number; unsure: number; clean: number;
+  /** Waiting pages that are the crawler's answer to a retake nobody has judged yet: shown first. */
+  retaken: number;
   /** When the capture that has waited longest was imported, and how many have waited over `overdueDays`. */
   oldest: string | null; overdue: number; overdueDays: number;
   runs: IncomingRun[];
@@ -44,7 +49,11 @@ export type IncomingSummary = {
 };
 
 /** One block of a capture as a cut over the full-page screenshot: where it starts and how tall it is, in the page's CSS pixels. */
-export type IncomingCut = { id: string; index: number; top: number; height: number; type: string; hidden: boolean; issue: string | null; flagged: boolean };
+export type IncomingCut = {
+  id: string; index: number; top: number; height: number; type: string; hidden: boolean; issue: string | null; flagged: boolean;
+  /** The block as the app shows it (picture, thumbnail, clip), for comparing it with the live capture's block by block. */
+  block?: Block & { thumb?: string; slices?: { src: string; w: number; h: number }[] };
+};
 export type IncomingView = { shots: { src: string; w: number; h: number }[] | null; fullHeight: number | null; cuts: IncomingCut[] };
 export type IncomingDetail = {
   page: IncomingPage; brand: string; newStore: boolean;

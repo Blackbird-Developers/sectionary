@@ -10,7 +10,8 @@ import { useViewCheck, ViewLimitPanel } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { assetUrl } from "@/lib/data-source";
 import { cn } from "@/lib/utils";
-import { blockAt, blockTop, captureFiles, labelFor, typeOf, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { blockAt, blockTop, captureFiles, labelFor, topOf, typeOf, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { BlockClip } from "@/components/block-clip";
 import type { ProfilePage } from "@/lib/site-profile";
 import type { Viewport } from "@/contracts/block";
 
@@ -620,9 +621,31 @@ function PageCapture({
             className="block h-auto w-full"
           />
         ))}
+        {shots && seen && <PageClips blocks={blocks} shots={shots} />}
       </div>
     </div>
   );
+}
+
+/**
+ * The page's moving parts over its screenshot: each block's clip (a hero video, a slideshow, a hover the crawler
+ * recorded) drawn where the block is, playing while it is on screen, as in the block viewer. Only where the place is
+ * known exactly: the capture measured the block's top, the files' sizes are known (`shots`), and the block spans the
+ * page, since a block's left edge is not stored. Clicks go through to the page, which opens the block.
+ */
+function PageClips({ blocks, shots }: { blocks: Block[]; shots: Shot[] }) {
+  const pageW = shots[0].w / CAPTURE_SCALE;
+  const pageH = shots.reduce((sum, shot) => sum + shot.h, 0) / CAPTURE_SCALE;
+  if (!pageW || !pageH) return null;
+  return blocks.map((block) => {
+    const top = topOf(block);
+    if (!block.clip || top === undefined || block.w < pageW - 2) return null;
+    return (
+      <div key={block.id} className="pointer-events-none absolute left-0 w-full" style={{ top: `${(top / pageH) * 100}%`, height: `${(block.h / pageH) * 100}%` }}>
+        <BlockClip block={block} mode="view" label />
+      </div>
+    );
+  });
 }
 
 /**

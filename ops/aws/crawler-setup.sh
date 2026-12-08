@@ -2,8 +2,10 @@
 # The crawler in AWS (docs/CRAWLER-AWS.md): everything the sectionary-crawler task needs, in account 944851228389,
 # eu-west-1. Made for AWS CloudShell, run by someone who may create IAM roles, security groups and file systems.
 #
-#   bash crawler-setup.sh --check   says what is there and what it would make; changes nothing and asks nothing
-#   bash crawler-setup.sh           makes what is missing
+#   bash crawler-setup.sh --check        says what is there and what it would make; changes nothing and asks nothing
+#   bash crawler-setup.sh                makes what is missing
+#   bash crawler-setup.sh --claude-key   adds Claude's key to the secret, for ab-describe; asks for it, shows it nowhere,
+#                                        and changes nothing else
 #
 # It may be run again at any time: what exists is left as it is, and only the policies are written again. If the
 # secret sectionary/crawler is not there yet, it first asks for what only a person may type: the address of the
@@ -14,13 +16,19 @@
 # It makes:
 #   - ECR repository sectionary-crawler, which keeps the last 10 images, and log group /ecs/sectionary-crawler, 30 days;
 #   - roles sectionary-crawler-execution (starts the task and reads its secret) and sectionary-crawler-task (what the
-#     task runs as: it may upload block images to sectionary-blocks-eu, and nothing else);
+#     task runs as: it may upload block images to sectionary-blocks-eu and read what is handed over, and nothing else);
 #   - security groups sectionary-crawler-task (no way in) and sectionary-crawler-efs (NFS from the task only);
 #   - EFS file system sectionary-crawler: encrypted, files untouched for 30 days on the cheaper class, a mount target in
 #     each default subnet, and an access point for the container's user;
+#   - S3 bucket sectionary-crawler-handover-944851228389, private, which deletes what is put in it after 7 days: where a
+#     person hands the task a file, such as a computer's queue for queue-copy-in (docs/CRAWLER-AWS.md);
 #   - the secret sectionary/crawler;
 #   - on the deploy role sectionary-github-deploy: the policy sectionary-crawler-github-policy, and sessions of up to
-#     six hours, so a GitHub run can follow a long crawl.
+#     six hours, so a GitHub run can follow a long crawl;
+#   - instant retakes: role sectionary-retake-dispatch (may start the crawler task, and nothing else) and the always-on
+#     ECS service sectionary-retake-dispatch (0.25 vCPU, 1 GB, about $14 a month), which starts a retake run within
+#     seconds of a page being sent for a retake. It runs the newest sectionary-crawler image: so the Crawler workflow
+#     must have run once since the retake code was merged, and this script runs again to move it to a newer image.
 # Then it prints the four repository variables the Crawler workflow needs.
 set -euo pipefail
 export AWS_REGION=eu-west-1 AWS_DEFAULT_REGION=eu-west-1 AWS_PAGER=""
@@ -28,13 +36,17 @@ ACCOUNT=944851228389
 NAME=sectionary-crawler
 SECRET=sectionary/crawler
 LOG_GROUP=/ecs/sectionary-crawler
+HANDOVER=sectionary-crawler-handover-944851228389
 DEPLOY_ROLE=sectionary-github-deploy
+DISPATCH=sectionary-retake-dispatch
 SESSION=21600
 CHECK=no
+CLAUDE_KEY=no
 case "${1:-}" in
   --check) CHECK=yes ;;
+  --claude-key) CLAUDE_KEY=yes ;;
   "") ;;
-  *) echo "usage: bash crawler-setup.sh [--check]" >&2; exit 2 ;;
+  *) echo "usage: bash crawler-setup.sh [--check | --claude-key]" >&2; exit 2 ;;
 esac
 DIR=$(mktemp -d)
 chmod 700 "$DIR"
@@ -69,6 +81,12 @@ cat > "$DIR/sectionary-crawler-task-policy.json" <<'JSON'
       "Effect": "Allow",
       "Action": "s3:PutObject",
       "Resource": "arn:aws:s3:::sectionary-blocks-eu/*"
+    },
+    {
+      "Sid": "ReadWhatIsHandedOver",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::sectionary-crawler-handover-944851228389/*"
     }
   ]
 }
@@ -140,10 +158,66 @@ cat > "$DIR/sectionary-crawler-github-policy.json" <<'JSON'
   ]
 }
 JSON
+cat > "$DIR/sectionary-crawler-dispatch-policy.json" <<'JSON'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartARetakeRun",
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": [
+        "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler",
+        "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler:*"
+      ],
+      "Condition": { "ArnEquals": { "ecs:cluster": "arn:aws:ecs:eu-west-1:944851228389:cluster/sectionary" } }
+    },
+    {
+      "Sid": "FollowIt",
+      "Effect": "Allow",
+      "Action": "ecs:DescribeTasks",
+      "Resource": "arn:aws:ecs:eu-west-1:944851228389:task/sectionary/*"
+    },
+    {
+      "Sid": "PassOnlyTheTwoCrawlerRoles",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::944851228389:role/sectionary-crawler-task",
+        "arn:aws:iam::944851228389:role/sectionary-crawler-execution"
+      ],
+      "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
+    }
+  ]
+}
+JSON
 
 step "Account and region"
 [ "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT" ] || fail "this is not account $ACCOUNT"
 note "account $ACCOUNT, region $AWS_REGION"
+
+if [ "$CLAUDE_KEY" = yes ]; then
+  # ab-describe's key (docs/CRAWLER-AWS.md, "What each A/B test version does"), put in the secret the task reads, beside
+  # what is there. The repository variable CRAWLER_ANTHROPIC is set to on only after this: a task that names a key its
+  # secret lacks does not start at all.
+  step "Claude's key, in the secret $SECRET"
+  aws secretsmanager describe-secret --secret-id "$SECRET" >/dev/null 2>&1 || fail "there is no secret $SECRET yet: run bash crawler-setup.sh first"
+  note "An Anthropic API key of the Sectionary workspace (console.anthropic.com, docs/OPS.md)."
+  read -rsp "   Paste ANTHROPIC_API_KEY (not shown): " CLAUDE; echo
+  CLAUDE=$(trimmed "$CLAUDE")
+  case $CLAUDE in sk-ant-?*) ;; *) fail "that does not look like an Anthropic key (sk-ant-...); nothing was changed" ;; esac
+  # The key reaches jq through its environment, so it is on no command line.
+  (umask 077 && aws secretsmanager get-secret-value --secret-id "$SECRET" --query SecretString --output text \
+    | KEY=$CLAUDE jq '. + {ANTHROPIC_API_KEY: env.KEY}' > "$DIR/secret.json")
+  jq -e 'has("DATABASE_URL") and (.ANTHROPIC_API_KEY | startswith("sk-ant-"))' "$DIR/secret.json" >/dev/null \
+    || fail "the secret could not be read as it should be; nothing was changed"
+  aws secretsmanager put-secret-value --secret-id "$SECRET" --secret-string "file://$DIR/secret.json" >/dev/null
+  rm -f "$DIR/secret.json"
+  unset CLAUDE
+  note "ANTHROPIC_API_KEY is in $SECRET now (not shown), beside what was there"
+  step "Done. Next, in GitHub: the repository variable CRAWLER_ANTHROPIC, set to on (Settings > Secrets and variables > Actions > Variables)."
+  exit 0
+fi
 [ "$(aws ecs describe-clusters --clusters sectionary --query 'clusters[0].status' --output text 2>/dev/null)" = ACTIVE ] \
   || fail "the ECS cluster sectionary is not there"
 note "ECS cluster sectionary is there"
@@ -173,9 +247,20 @@ if [ "$FS" != None ]; then
   AP=$(aws efs describe-access-points --file-system-id "$FS" --query "AccessPoints[?Name=='$NAME'] | [0].AccessPointId" --output text)
   TARGETS=$(aws efs describe-mount-targets --file-system-id "$FS" --query 'length(MountTargets)' --output text)
 fi
+has_bucket=no
+if out=$(aws s3api head-bucket --bucket "$HANDOVER" 2>&1); then
+  has_bucket=yes
+elif ! grep -q -e 404 -e 'Not Found' <<<"$out"; then
+  fail "the bucket $HANDOVER cannot be checked, or the name is another account's: $out"
+fi
 has_secret=no
 aws secretsmanager describe-secret --secret-id "$SECRET" >/dev/null 2>&1 && has_secret=yes
 session=$(aws iam get-role --role-name "$DEPLOY_ROLE" --query Role.MaxSessionDuration --output text)
+has_dispatch_role=no
+aws iam get-role --role-name "$DISPATCH" >/dev/null 2>&1 && has_dispatch_role=yes
+dispatch_service=$(aws ecs describe-services --cluster sectionary --services "$DISPATCH" \
+  --query "services[?status=='ACTIVE'] | [0].runningCount" --output text 2>/dev/null || echo None)
+crawler_image=$(aws ecs describe-task-definition --task-definition "$NAME" --query 'taskDefinition.containerDefinitions[0].image' --output text 2>/dev/null || echo None)
 
 said() { if [ "$1" = yes ] || { [ "$1" != no ] && [ "$1" != None ]; }; then echo "there${2:+ ($2)}"; else echo "to make"; fi; }
 step "What is there"
@@ -187,8 +272,12 @@ note "security group $NAME-task:     $(said "$TASK_SG" "$TASK_SG")"
 note "security group $NAME-efs:      $(said "$EFS_SG" "$EFS_SG")"
 note "file system $NAME:             $(said "$FS" "$FS, $TARGETS mount targets")"
 note "access point $NAME:            $(said "$AP" "$AP")"
+note "S3 bucket $HANDOVER: $(said $has_bucket)"
 note "secret $SECRET:                $(said $has_secret)"
 note "deploy role's longest session:         $((session / 60)) minutes (wanted: $((SESSION / 60)))"
+note "role $DISPATCH:         $(said $has_dispatch_role)"
+note "service $DISPATCH:      $(said "$dispatch_service" "$dispatch_service running")"
+note "newest crawler image:   ${crawler_image##*/}"
 note "The policies are written again either way."
 if [ "$CHECK" = yes ]; then
   step "Check only: nothing was asked and nothing changed."
@@ -258,7 +347,7 @@ role "$NAME-execution" "The crawler: starts the sectionary-crawler task and read
 aws iam attach-role-policy --role-name "$NAME-execution" --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
 note "AmazonECSTaskExecutionRolePolicy on $NAME-execution"
 inline "$NAME-execution" "$NAME-execution-policy"
-role "$NAME-task" "The crawler: what the sectionary-crawler task runs as; it may upload block images (docs/CRAWLER-AWS.md)"
+role "$NAME-task" "The crawler: what the sectionary-crawler task runs as; it may upload block images and read hand-overs (docs/CRAWLER-AWS.md)"
 inline "$NAME-task" "$NAME-task-policy"
 
 step "The network: a group for the task and one for its files"
@@ -299,6 +388,19 @@ else
   note "access point $AP was there"
 fi
 
+step "The hand-over bucket $HANDOVER: where a person hands the task a file"
+if [ "$has_bucket" = yes ]; then
+  note "bucket $HANDOVER was there"
+else
+  aws s3api create-bucket --bucket "$HANDOVER" --create-bucket-configuration LocationConstraint="$AWS_REGION" >/dev/null
+  note "bucket $HANDOVER made"
+fi
+aws s3api put-public-access-block --bucket "$HANDOVER" --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+aws s3api put-bucket-lifecycle-configuration --bucket "$HANDOVER" --lifecycle-configuration \
+  '{"Rules":[{"ID":"Gone after 7 days","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":7}}]}' >/dev/null
+note "private, and what is put in it is deleted after 7 days; the task ($NAME-task) may read it"
+
 step "The secret $SECRET"
 if [ "$has_secret" = yes ]; then
   note "$SECRET was there: left as it is"
@@ -321,6 +423,57 @@ else
   note "its sessions may last $((session / 60)) minutes already"
 fi
 
+step "Instant retakes: the dispatcher $DISPATCH starts a retake run when a page is sent for a retake"
+role "$DISPATCH" "Instant retakes: starts the sectionary-crawler task when a page is sent for a retake (docs/CRAWLER-AWS.md)"
+inline "$DISPATCH" "$NAME-dispatch-policy"
+if [ "$crawler_image" = None ] || [ -z "$crawler_image" ]; then
+  note "there is no $NAME task yet: run the Crawler workflow once (crawl --report), then this again, to start the dispatcher"
+else
+  secret_arn=$(aws secretsmanager describe-secret --secret-id "$SECRET" --query ARN --output text)
+  # The crawler's image and execution role, its own role, and no file system: CRAWLER_STATE points at a scratch
+  # folder, not /mnt/crawler. A new IAM role can take a few seconds to be usable, hence the retries.
+  jq -n --arg family "$DISPATCH" --arg image "$crawler_image" --arg secret "$secret_arn:DATABASE_URL::" \
+    --arg subnets "$SUBNETS" --arg sg "$TASK_SG" --arg logs "$LOG_GROUP" --arg account "$ACCOUNT" '{
+      family: $family,
+      taskRoleArn: "arn:aws:iam::\($account):role/\($family)",
+      executionRoleArn: "arn:aws:iam::\($account):role/sectionary-crawler-execution",
+      networkMode: "awsvpc", requiresCompatibilities: ["FARGATE"],
+      runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
+      cpu: "256", memory: "1024",
+      containerDefinitions: [{
+        name: "dispatch", image: $image, essential: true, stopTimeout: 30,
+        command: ["retake-dispatch"],
+        environment: [
+          { name: "AWS_REGION", value: "eu-west-1" },
+          { name: "CRAWLER_STATE", value: "/tmp/crawler-state" },
+          { name: "CRAWLER_SUBNETS", value: $subnets },
+          { name: "CRAWLER_SECURITY_GROUP", value: $sg },
+          { name: "RETAKE_CLUSTER", value: "sectionary" },
+          { name: "RETAKE_TASK_FAMILY", value: "sectionary-crawler" }
+        ],
+        secrets: [{ name: "DATABASE_URL", valueFrom: $secret }],
+        logConfiguration: { logDriver: "awslogs", options: { "awslogs-group": $logs, "awslogs-region": "eu-west-1", "awslogs-stream-prefix": "dispatch" } }
+      }]
+    }' > "$DIR/dispatch-task.json"
+  for try in 1 2 3 4 5 6; do
+    revision=$(aws ecs register-task-definition --cli-input-json "file://$DIR/dispatch-task.json" --query taskDefinition.taskDefinitionArn --output text 2>"$DIR/err") && break
+    [ "$try" = 6 ] && fail "could not register the $DISPATCH task: $(cat "$DIR/err")"
+    sleep 10
+  done
+  note "task ${revision##*/} registered, on the image ${crawler_image##*/}"
+  network="awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$TASK_SG],assignPublicIp=ENABLED}"
+  if [ "$dispatch_service" != None ] && [ -n "$dispatch_service" ]; then
+    aws ecs update-service --cluster sectionary --service "$DISPATCH" --task-definition "$revision" --desired-count 1 \
+      --network-configuration "$network" --force-new-deployment >/dev/null
+    note "service $DISPATCH moved to it"
+  else
+    aws ecs create-service --cluster sectionary --service-name "$DISPATCH" --task-definition "$revision" --desired-count 1 \
+      --launch-type FARGATE --network-configuration "$network" \
+      --deployment-configuration "minimumHealthyPercent=0,maximumPercent=100" >/dev/null
+    note "service $DISPATCH made: one small task, always on; its log is in $LOG_GROUP under dispatch/"
+  fi
+fi
+
 step "For GitHub, the repository's variables"
 note "CRAWLER_SUBNETS           $SUBNETS"
 note "CRAWLER_SECURITY_GROUP    $TASK_SG"
@@ -328,3 +481,4 @@ note "CRAWLER_EFS               $FS"
 note "CRAWLER_EFS_ACCESS_POINT  $AP"
 
 step "Done. Next: those four variables, then the Crawler workflow with hello-capture (docs/CRAWLER-AWS.md)."
+note "To carry a computer's queue over: upload it as s3://$HANDOVER/queue.sqlite, then run queue-copy-in."

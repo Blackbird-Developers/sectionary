@@ -12,7 +12,7 @@
 # them where it does on a computer. ops/crawler/Dockerfile.dockerignore lists what goes in, and
 # src/crawler-image.test.ts checks that it holds what the commands import.
 
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
 # ffmpeg encodes clips (src/clip-encode.ts).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
@@ -20,10 +20,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY package.json package-lock.json ./
 # tsx, which runs the TypeScript as npm run does, is a dev dependency: install those too. Chromium goes where every
-# user finds it, with the system libraries and fonts it needs; playwright is pinned in package.json.
+# user finds it, with the system libraries and fonts it needs; playwright is pinned in package.json. Google Chrome too:
+# captures run in it (CRAWLER_BROWSER below, src/capture-browser.ts) because Chromium on Linux cannot play H.264, the
+# format of most stores' videos, so they never started and got no clip. The checks keep Playwright's Chromium.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm ci --no-audit --no-fund \
- && npx playwright install --with-deps chromium \
+ && npx playwright install --with-deps chromium chrome \
  && rm -rf /var/lib/apt/lists/* && npm cache clean --force
 COPY platform/package.json platform/package-lock.json ./platform/
 RUN cd platform && npm ci --no-audit --no-fund && npm cache clean --force
@@ -57,6 +59,7 @@ RUN mkdir -p /mnt/crawler && chown node:node /mnt/crawler /app \
 # and the queue keeps a journal that works there (QUEUE_JOURNAL_MODE, src/queue.ts).
 ARG CRAWLER_COMMIT=""
 ENV CRAWLER_COMMIT=$CRAWLER_COMMIT \
+    CRAWLER_BROWSER=chrome \
     CRAWLER_STATE=/mnt/crawler \
     CRAWL_TMP=/tmp/crawl \
     QUEUE_JOURNAL_MODE=DELETE

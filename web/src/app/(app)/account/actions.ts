@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
-import { currentUser, EMAIL_COOKIE, endOtherSessions, finishTwoStep, rememberSignIn, safeNext, signInStartedHere, signOut, signOutEverywhere, startSession, takeNext } from "@/server/auth";
+import { currentUser, EMAIL_COOKIE, emailAskedHere, endOtherSessions, finishTwoStep, rememberSignIn, safeNext, signInStartedHere, signOut, signOutEverywhere, startSession, takeNext } from "@/server/auth";
 import { AuthError, sendMagicLink, userFromAccessToken, verifyCode, verifyTokenHash } from "@/server/supabase-auth";
 import { portalUrl } from "@/server/paddle";
 import { beginSetup, confirmSetup, disable, regenerateRecoveryCodes, TwoStepCodeError } from "@/server/two-step";
@@ -109,16 +109,29 @@ export async function signInWithCode(_prev: SignInState, form: FormData): Promis
 
 export type ConfirmState = { status: "idle" } | { status: "error"; message: string } | { status: "done"; next: string };
 
+/** /auth/confirm can also stop and ask, before verifying, when this browser asked for no sign-in (confirmSignIn). */
+export type LinkState = ConfirmState | { status: "confirm" };
+
 /**
  * The link from the email, on any device. A button press rather than on page
  * load, so a mail scanner that opens links to check them does not use up the
  * one-time token before the person gets there.
+ *
+ * A link can be made from anyone's own sign-in and sent to someone else, to
+ * sign them in to the sender's account. So, as at /auth/callback: a browser
+ * that asked for no sign-in email is asked first (before verifying, which
+ * uses the token up), and a browser that asked with another address is refused.
  */
-export async function confirmSignIn(_prev: ConfirmState, form: FormData): Promise<ConfirmState> {
+export async function confirmSignIn(_prev: LinkState, form: FormData): Promise<LinkState> {
   let next: string;
   try {
     await hit(await linkLimits());
+    const asked = await emailAskedHere();
+    if (!asked && form.get("confirmed") !== "1") return { status: "confirm" };
     const verified = await verifyTokenHash(String(form.get("token_hash") ?? ""), String(form.get("type") ?? "email"));
+    if (asked && verified.email.trim().toLowerCase() !== asked) {
+      throw new AuthError("This link is for a different email address from the one you asked with. Ask for a new link.", "INVALID");
+    }
     next = await takeNext();
     if ((await startSession(verified, next)).twoStep) next = "/auth/two-step";
   } catch (error) {

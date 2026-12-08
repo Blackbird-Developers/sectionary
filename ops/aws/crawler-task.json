@@ -34,7 +34,8 @@
         { "name": "S3_REGION", "value": "eu-west-1" },
         { "name": "S3_BUCKET", "value": "sectionary-blocks-eu" },
         { "name": "S3_PUBLIC_BASE_URL", "value": "https://d1jstas0718wp8.cloudfront.net" },
-        { "name": "SECTIONARY_BOT_URL", "value": "https://www.getblimp.ai/bot" }
+        { "name": "SECTIONARY_BOT_URL", "value": "https://www.getblimp.ai/bot" },
+        { "name": "CRAWLER_HANDOVER", "value": "s3://sectionary-crawler-handover-944851228389" }
       ],
       "secrets": [
         { "name": "DATABASE_URL", "valueFrom": "set by .github/workflows/crawler.yml: sectionary/crawler's full ARN, then :DATABASE_URL::" },

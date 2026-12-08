@@ -38,7 +38,7 @@
 
 import type postgres from "postgres";
 import { cleanRecipe, learned, mergeRecipes, recipeLine } from "../lib/recipes.ts";
-import { issueLabel, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
+import { issueLabel, MODEL_REVIEWER_PATTERN, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
 
 type Tx = postgres.TransactionSql;
 type Fragment = postgres.Fragment;
@@ -84,7 +84,7 @@ const ask = (tx: Tx, v: { blockId: string; oldId: string; parent: string | null;
   FROM blocks n JOIN captures c ON c.id = n.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id, blocks o
   WHERE n.id = ${v.blockId} AND o.id = ${v.oldId}
     AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id = n.id AND r.action = ${v.action}::text AND r.status IN ('open', 'needs_person')
-      AND r.reviewer_label <> ${RULES_REVIEWER})`;
+      AND r.reviewer_label <> ${RULES_REVIEWER} AND r.reviewer_label !~ ${MODEL_REVIEWER_PATTERN})`;
 
 /**
  * A hide that could not follow its block no longer hides anything the wall shows: the review lets go
@@ -199,22 +199,28 @@ export function carriedLine(c: Carried): string {
   ].filter(Boolean).join(", ");
 }
 
+/** A review by the capture rules or by a version of Blimp's model (`r.` is block_reviews): the machine's, not a person's. */
+const BY_MACHINE = (tx: Tx) => tx`(r.reviewer_label = ${RULES_REVIEWER} OR r.reviewer_label ~ ${MODEL_REVIEWER_PATTERN})`;
+
 /**
  * What the capture rules did to a capture is withdrawn when a newer capture of its page goes live:
  * it was about that capture, and the rules looked at the new one when it was imported. Their flags
  * still waiting are closed; their own hides are taken back (a hide a person decided on a rule's flag
  * is that person's, and is carried like any other). Before carryReviews, so nothing of the rules' is
- * moved to a block they never saw. Returns how many reviews were withdrawn.
+ * moved to a block they never saw. The same goes for what Blimp's model did (modelReviewer): it looks
+ * at the new capture in its next daily check. Returns how many reviews were withdrawn.
  */
 export async function withdrawRuleFlags(tx: Tx, captureId: string, capturedOn: string): Promise<number> {
-  const note = `Withdrawn: this page was captured again on ${capturedOn}, and the rules looked at the new capture.`;
-  const flags = (await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}::text, updated_at = now()
+  const note = tx`CASE WHEN r.reviewer_label = ${RULES_REVIEWER}
+    THEN ${`Withdrawn: this page was captured again on ${capturedOn}, and the rules looked at the new capture.`}::text
+    ELSE ${`Withdrawn: this page was captured again on ${capturedOn}, and the model looks at the new capture in its daily check.`}::text END`;
+  const flags = (await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}, updated_at = now()
     FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'open'`).count;
-  const hides = await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}::text,
+      AND r.reviewer_kind = 'agent' AND ${BY_MACHINE(tx)} AND r.action = 'hide' AND r.status = 'open'`).count;
+  const hides = await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note},
       applied_blocks = '{}', updated_at = now()
     FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'applied' AND r.resolved_by = ${RULES_REVIEWER}
+      AND r.reviewer_kind = 'agent' AND ${BY_MACHINE(tx)} AND r.action = 'hide' AND r.status = 'applied' AND r.resolved_by = r.reviewer_label
     RETURNING r.block_id`;
   if (hides.length) {
     // Unless another hide in force still covers the block (a person hid its whole section, or its site).
@@ -228,15 +234,16 @@ export async function withdrawRuleFlags(tx: Tx, captureId: string, capturedOn: s
 /**
  * After the carry: a rule's flag still waiting on a block of the new capture that a decision just
  * came to (a hide, a type, a review that followed the block) is closed. The rules flagged the block
- * at import, before anyone knew it was the one already decided; the decision stands.
+ * at import, before anyone knew it was the one already decided; the decision stands. So does a flag
+ * the model raised on the new capture while it waited in Incoming.
  */
 async function settleRuleFlags(tx: Tx, captureId: string): Promise<number> {
   return (await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(),
       resolution_note = 'Withdrawn: this block was decided before its page was captured again, and that decision came with it.', updated_at = now()
     FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'open'
+      AND r.reviewer_kind = 'agent' AND ${BY_MACHINE(tx)} AND r.action = 'hide' AND r.status = 'open'
       AND (b.wall_hidden OR EXISTS (SELECT 1 FROM block_reviews o WHERE o.block_id = b.id AND o.id <> r.id AND o.action <> 'retake'
-        AND NOT (o.reviewer_label = ${RULES_REVIEWER} AND o.status = 'rejected' AND o.resolved_by = 'import')))`).count;
+        AND NOT ((o.reviewer_label = ${RULES_REVIEWER} OR o.reviewer_label ~ ${MODEL_REVIEWER_PATTERN}) AND o.status = 'rejected' AND o.resolved_by = 'import')))`).count;
 }
 
 /** What became of a capture that may have answered page retakes: how settleRetakes reads a decision on it. */

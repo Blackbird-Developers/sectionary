@@ -1,6 +1,6 @@
 import type postgres from "postgres";
 import { LIVE as LIVE_CAPTURE, UUID } from "@/server/blocks";
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 import { latestPages, toStore } from "@/server/sites";
 import { refreshWallSoon } from "@/server/wall";
 import { ReviewError, type Reviewer } from "@/server/reviews";
@@ -420,8 +420,8 @@ export async function siteReviewQueue(q: { source: SiteQueueSource; host?: strin
       : { from: sql`FROM ${LATEST(sql)} JOIN sites s ON s.id=v.site_id WHERE v.verdict=${q.source} AND ${host ? sql`s.host=${host}` : sql`true`}`,
           pick: sql`v.site_id, NULL::uuid AS review_id`, order: sql`v.resolved_at DESC NULLS LAST, v.id` };
   const [picked, [{ total }]] = await Promise.all([
-    sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
-    sql`SELECT count(*)::int AS total ${pile.from}`,
+    limited(sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`),
+    limited(sql`SELECT count(*)::int AS total ${pile.from}`),
   ]);
   const ids = [...new Set(picked.map((r) => r.site_id as string))];
   if (!ids.length) return { items: [], total: total as number };

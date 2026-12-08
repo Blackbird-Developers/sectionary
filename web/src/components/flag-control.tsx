@@ -341,7 +341,7 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
             </p>
           )}
         </div>
-        <Link href="/review" className="shrink-0 rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        <Link href="/review/blocks" className="shrink-0 rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           Open the queue
         </Link>
       </div>

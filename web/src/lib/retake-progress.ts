@@ -1,0 +1,152 @@
+// Instant retakes (migration 0035): how far a page's retake has got, and how long it has left, in words.
+// The retake run (platform/src/retake-run.ts) writes each job's state and estimate; the review queue reads them
+// through /api/reviews/retakes and draws them on the page (components/retake-watcher.tsx).
+//
+// Shared with the platform's scripts: relative imports with their extension only, no "@/".
+
+export const RETAKE_STATES = ["queued", "starting", "capturing", "uploading", "importing", "done", "failed"] as const;
+export type RetakeState = (typeof RETAKE_STATES)[number];
+export const isActive = (state: RetakeState) => state !== "done" && state !== "failed";
+
+/** One page's retake as the app sees it (GET /api/reviews/retakes). Times are ISO strings. */
+export type RetakeJob = {
+  id: string;
+  host: string;
+  url: string;
+  state: RetakeState;
+  attempt: number | null;
+  recipe: string | null;
+  note: string | null;
+  captureId: string | null;
+  requestedAt: string;
+  startedAt: string | null;
+  etaAt: string | null;
+  finishedAt: string | null;
+  updatedAt: string;
+};
+
+/** What GET /api/reviews/retakes answers: the jobs on their way and those that ended lately, and how long one takes. */
+export type RetakeStatus = { jobs: RetakeJob[]; typicalSeconds: number | null; now: string };
+
+/**
+ * Measured (7 Dec 2026): a run in AWS takes about 90 seconds to start (the crawl --report run), a page about a minute
+ * to capture at both sizes (median 53 s, 9 in 10 under 77 s, over 4,249 pages). A retake does more: it records the
+ * clips, presses the sliders and play buttons, opens an FAQ and hovers the cards, and waits for each block to load,
+ * so about three and a half minutes a page. The first instant retake (vollebak.com, 7 Dec 2026, stills only) took
+ * 48 s to start, 2.5 min to capture, 48 s to upload and 77 s to import. A store's pages are captured one after
+ * another, stores side by side.
+ */
+export const ESTIMATE = { startSeconds: 60, pageSeconds: 210, finishSeconds: 50, importSeconds: 80 } as const;
+
+/** How long a retake of these pages should take from now, once its run has started: the store with the most pages decides. */
+export function captureSeconds(pagesPerStore: readonly number[]): number {
+  return ESTIMATE.pageSeconds * Math.max(1, ...pagesPerStore) + ESTIMATE.finishSeconds + ESTIMATE.importSeconds;
+}
+
+/** The whole retake of one page, from the press of the button: the typical one lately, else the estimate. */
+export function wholeSeconds(typicalSeconds: number | null): number {
+  const fallback = ESTIMATE.startSeconds + captureSeconds([1]);
+  return typicalSeconds && typicalSeconds > 30 ? Math.min(Math.max(typicalSeconds, 60), 1800) : fallback;
+}
+
+/** When a job should be done: what its run said, else its request plus a typical retake. */
+export function etaOf(job: Pick<RetakeJob, "etaAt" | "requestedAt">, typicalSeconds: number | null): number {
+  if (job.etaAt) return Date.parse(job.etaAt);
+  return Date.parse(job.requestedAt) + wholeSeconds(typicalSeconds) * 1000;
+}
+
+/** Seconds left, never below 0. */
+export function secondsLeft(job: Pick<RetakeJob, "etaAt" | "requestedAt">, typicalSeconds: number | null, now: number): number {
+  return Math.max(0, Math.round((etaOf(job, typicalSeconds) - now) / 1000));
+}
+
+/** How much of the wait is behind it, 0 to 1: kept under 0.95 until the job is really done. */
+export function fractionDone(job: RetakeJob, typicalSeconds: number | null, now: number): number {
+  if (!isActive(job.state)) return 1;
+  const start = Date.parse(job.requestedAt);
+  const total = etaOf(job, typicalSeconds) - start;
+  if (!(total > 0)) return 0.9;
+  return Math.min(0.95, Math.max(0.03, (now - start) / total));
+}
+
+const STEP: Record<RetakeState, string> = {
+  queued: "Starting the retake",
+  starting: "Starting the crawler",
+  capturing: "Capturing the page",
+  uploading: "Uploading the pictures",
+  importing: "Sending it to Incoming",
+  done: "Retake done",
+  failed: "Retake failed",
+};
+
+/** The step a job is at, in words. */
+export const stepOf = (state: RetakeState) => STEP[state];
+
+/** "about 3 min left", "under a minute left", or "almost done" once the estimate has passed. */
+export function timeLeft(seconds: number): string {
+  if (seconds <= 0) return "almost done";
+  if (seconds < 60) return "under a minute left";
+  return `about ${Math.round(seconds / 60)} min left`;
+}
+
+/** The line a page shows while its retake is on its way, or once it has ended. */
+export function progressLine(job: RetakeJob, typicalSeconds: number | null, now: number): string {
+  if (job.state === "done") return "Retake done: the new capture waits in Incoming.";
+  if (job.state === "failed") return `Retake failed${job.note ? `: ${job.note}` : "."}`;
+  return `${stepOf(job.state)}… ${timeLeft(secondsLeft(job, typicalSeconds, now))}`;
+}
+
+/** A page's key, the way jobs and review items are matched: host and URL. */
+export const pageKey = (host: string, url: string) => `${host.toLowerCase()}\n${url}`;
+
+/** The host and path of a page, for a toast: "store.com/products/x". */
+export function shortPage(host: string, url: string): string {
+  try {
+    const u = new URL(url);
+    const path = u.pathname === "/" ? "" : u.pathname.replace(/\/$/, "");
+    return `${host}${path}`;
+  } catch {
+    return host;
+  }
+}
+
+/** A site's retakes taken together, for its card in the Sites pile: how many of its pages are on their way and how long the last has left. */
+export type SiteRetakes = {
+  total: number;
+  active: number;
+  done: number;
+  failed: RetakeJob[];
+  /** Until the last page on its way should be done. */
+  secondsLeft: number;
+  /** 0 to 1, as for one page: under 0.95 until every page has ended. */
+  fraction: number;
+  line: string;
+};
+
+const siteOf = (host: string) => host.toLowerCase().replace(/^www\./, "");
+/** Whether two hosts are the same site ("www." and capitals aside). */
+export const sameSite = (a: string, b: string) => siteOf(a) === siteOf(b);
+const pagesWord = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`;
+
+/** The newest retake of each page of `host` (`jobs`: one per page, as the watcher keeps them), together. Null when the site has none lately. */
+export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeconds: number | null, now: number): SiteRetakes | null {
+  const mine = [...jobs].filter((j) => sameSite(j.host, host));
+  if (!mine.length) return null;
+  const going = mine.filter((j) => isActive(j.state));
+  const done = mine.filter((j) => j.state === "done").length;
+  const failed = mine.filter((j) => j.state === "failed");
+  const left = going.length ? Math.max(...going.map((j) => secondsLeft(j, typicalSeconds, now))) : 0;
+  const fraction = going.length ? Math.min(0.95, (done + failed.length + going.reduce((sum, j) => sum + fractionDone(j, typicalSeconds, now), 0)) / mine.length) : 1;
+  let line: string;
+  if (going.length) {
+    const ended = [done > 0 && `${done} done`, failed.length > 0 && `${failed.length} failed`].filter(Boolean);
+    line = `Retaking ${pagesWord(mine.length)}… ${[...ended, timeLeft(left)].join(" · ")}`;
+  } else if (!failed.length) {
+    line = done === 1 ? "Retake done: the new capture waits in Incoming." : `Retake done: ${done} new captures wait in Incoming.`;
+  } else if (!done) {
+    line = `Retake failed for ${failed.length === 1 ? "the page" : `all ${failed.length} pages`}.`;
+  } else {
+    line = `${done} of ${pagesWord(mine.length)} retaken, ${failed.length} failed.`;
+  }
+  return { total: mine.length, active: going.length, done, failed, secondsLeft: left, fraction, line };
+}

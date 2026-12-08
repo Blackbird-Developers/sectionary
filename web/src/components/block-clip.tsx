@@ -26,6 +26,9 @@ type Fit = "width" | "cover" | "contain";
  * preview blurs. Nor does a clip that covers only part of a tall block
  * (playableClip in lib/blocks.ts): its moving part would not line up.
  *
+ * `label` (the block viewer, a page's full view) names what the crawler did to make
+ * the clip move, while it plays: "On hover", "FAQ opened"… (Block.clip.action).
+ *
  * Put it inside the screenshot's box (position: relative), after the image.
  */
 export function BlockClip({
@@ -34,6 +37,7 @@ export function BlockClip({
   mode = "hover",
   fit = "width",
   hidden = false,
+  label = false,
   className,
 }: {
   block: Block;
@@ -41,6 +45,8 @@ export function BlockClip({
   mode?: "hover" | "view";
   fit?: Fit;
   hidden?: boolean;
+  /** Say what the crawler did to make it move, while it plays. */
+  label?: boolean;
   /** For the box over the screenshot, e.g. the same hover scale as the image so the two stay aligned. */
   className?: string;
 }) {
@@ -139,9 +145,27 @@ export function BlockClip({
           style={place}
         />
       )}
+      {label && playing && clip?.action && (
+        <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white shadow-sm">
+          {ACTION_LABEL[clip.action] ?? "Recorded interaction"}
+        </span>
+      )}
     </div>
   );
 }
+
+/** What the crawler did to make a clip move (ClipAction in contracts/manifest.ts), as the viewer says it. */
+const ACTION_LABEL: Record<string, string> = {
+  hover: "On hover",
+  faq: "FAQ opened",
+  quickview: "Quick view opened",
+  filters: "Filters opened",
+  slider: "Slider pressed",
+  play: "Video played",
+  gallery: "Gallery browsed",
+  options: "Options chosen",
+  "size-guide": "Size guide opened",
+};
 
 const REDUCED = "(prefers-reduced-motion: reduce)";
 const HOVER = "(hover: hover) and (pointer: fine)";

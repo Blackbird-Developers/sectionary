@@ -163,6 +163,7 @@ npm run ab-library               # ../data/ab-tests/library.csv: the stores for 
 npm run ab-import                # every .jsonl under ../data/ab-tests, or -- <file or folder>; safe to re-run
 npm run ab-report                # readable tools, stores testing, refusals, the tools worth a reader next
 npm run ab-report -- --stores    # and each store testing now, test by test (--json for the numbers alone)
+npm run ab-describe              # what each version does, in plain words, by Claude (ANTHROPIC_API_KEY); --dry-run first
 ```
 
 The importer takes each store's passes oldest first: first and last seen,
@@ -189,6 +190,16 @@ account or the store) and three `users` columns for what it hears about them: `a
 at its alerts), `follow_email` (`weekly`, the default, `daily` or `off`) and `follow_email_at` (the last email sent).
 The web app's role may add and remove follows; the alerts and the email read the tests through `ab_tests_shown`
 like every other screen (docs/CONTRACTS.md, "Following stores").
+
+Migration `0037_ab_described.sql` adds `ab_variations.described`: what a version does, in plain words, written by
+`npm run ab-describe` after the import. Claude (Opus 5.5 unless `AB_DESCRIBE_MODEL` says otherwise) reads the
+version's own part of the tool's configuration, its scripts, styles, edits and redirects, for the versions whose
+changes the app could only call "its own code" or "restyles part of the page", and says what a shopper sees
+differently: a sentence, and each part of the page with what happens to it and the colours it brings in. Nothing
+is sent again until the version's part of the configuration changes (a hash), and without a key nothing is sent at
+all. What comes back is checked twice, here and in the app (`web/src/lib/ab-described.ts`): no code, class names,
+selectors or addresses. `ab_tests_shown` gives each version `described` with the words only, and never one that
+touches a price, a discount, shipping or an offer (docs/CONTRACTS.md, "What each version does").
 
 ## Suggested first week (M1)
 

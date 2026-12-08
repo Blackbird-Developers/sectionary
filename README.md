@@ -273,6 +273,7 @@ npm run ab-pass -- --seed data/ab-tests/library.csv    # data/ab-tests/<day>.jso
 npm run ab-capture                                     # a page of each new test captured once; prints the steps for what it kept
 npm run image-process -- data/<store>/<page>           # each page ab-capture kept: its pictures, as after a crawl
 cd platform && npm run ab-import && npm run ab-report  # into the database, then the numbers
+npm run ab-describe                                    # (still in platform/) what each new version does, in plain words (Claude)
 npm run import -- ../data/<store>/<page> --run "ab-capture <day>"   # (still in platform/) each page kept; it waits in Incoming
 ```
 

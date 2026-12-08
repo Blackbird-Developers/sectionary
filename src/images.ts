@@ -20,7 +20,18 @@
 // scaled down to that width first and the record says so (`scale`).
 //
 // Keys are the image's path under the capture root with the extension swapped,
-// the same keys platform/src/import.ts derives, so they are stable across runs.
+// in a folder of the capture's own named after its page.capturedAt:
+//
+//   zwift.com/home/blocks/d-02-hero.jpg (captured 2026-12-08T10:52:50.406Z)
+//     -> zwift.com/home/20261208T105250406Z/blocks/d-02-hero.webp
+//
+// Before that folder every capture of a page shared one set of keys, so a retake
+// overwrote the pictures of the capture users were seeing before anyone approved
+// it, the old capture's blocks showed the new pictures (Incoming's side by side
+// compared a page with itself), and browsers and the CDN kept the old file for a
+// day (max-age=86400) after the retake was approved. Uploading the same capture
+// again writes the same keys. A manifest without page.capturedAt keeps the old keys,
+// which are also what platform/src/import.ts derives when there is no images.json.
 // Each page also gets an `images.json` (next to its manifest and uploaded beside
 // the images) listing every image, its slices in order and their offsets, which
 // is what a consumer needs to stack the slices back into the page.
@@ -82,7 +93,7 @@ export interface ImageRecord {
 export interface ClipUpload {
   /** The source file, relative to the capture root. */
   source: string;
-  /** The MP4's key, the source path itself (e.g. "shop.com/home/blocks/d-02-hero.mp4"). */
+  /** The MP4's key: the source path in its capture's folder (e.g. "shop.com/home/20261208T105250406Z/blocks/d-02-hero.mp4"). */
   key: string;
   bytes: number;
 }
@@ -126,6 +137,15 @@ export function planSlices(height: number, sliceHeight = DEFAULT_SLICE_HEIGHT): 
 export function baseKey(source: string): string {
   return source.split(sep).join("/").replace(/^\/+/, "").replace(/\.(jpe?g|png|webp)$/i, "");
 }
+/**
+ * The folder a capture's files go in, from its manifest's page.capturedAt: "2026-12-08T10:52:50.406Z" ->
+ * "20261208T105250406Z". Null when there is no usable time, and the page's files keep their old keys.
+ */
+export function captureFolder(capturedAt: unknown): string | null {
+  if (typeof capturedAt !== "string") return null;
+  const at = Date.parse(capturedAt);
+  return Number.isFinite(at) ? new Date(at).toISOString().replace(/[-:.]/g, "") : null;
+}
 export const webpKeyOf = (base: string) => `${base}.webp`;
 export const thumbnailKeyOf = (base: string) => `${base}_thumb.webp`;
 export const sliceKeyOf = (base: string, index: number) => `${base}_s${String(index).padStart(3, "0")}.webp`;
@@ -135,8 +155,11 @@ export interface Encoded {
   files: { key: string; body: Buffer; contentType: string }[];
 }
 
-/** Everything one source image becomes. Pure: nothing is written or uploaded. */
-export async function encodeImage(input: Buffer, source: string, sliceHeight = DEFAULT_SLICE_HEIGHT): Promise<Encoded> {
+/**
+ * Everything one source image becomes. Pure: nothing is written or uploaded. `keySource` is the path its keys
+ * are made from (the source in its capture's folder, see captureFolder); by default the source itself.
+ */
+export async function encodeImage(input: Buffer, source: string, sliceHeight = DEFAULT_SLICE_HEIGHT, keySource = source): Promise<Encoded> {
   const meta = await sharp(input, SHARP_INPUT).metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
@@ -154,7 +177,7 @@ export async function encodeImage(input: Buffer, source: string, sliceHeight = D
     working = await sharp(input, SHARP_INPUT).resize(w, h, { fit: "fill" }).png().toBuffer();
   }
 
-  const base = baseKey(source);
+  const base = baseKey(keySource);
   const files: Encoded["files"] = [];
   const plan = planSlices(h, sliceHeight);
   const slices: Slice[] = [];
@@ -256,6 +279,9 @@ export async function processManifest(manifestPath: string, root: string, storag
   }
 
   const dir = dirname(manifestPath);
+  // Each capture of the page in its own folder, so a new one never overwrites what users see (captureFolder).
+  const folder = captureFolder(manifest.page?.capturedAt);
+  const keySourceOf = (path: string) => (folder ? `${rel(dir)}/${folder}/${relative(dir, path).split(sep).join("/")}` : rel(path));
   const { pictures, clips } = filesOf(manifest);
   const page: PageImages = { version: 1, sliceHeight, images: {} };
   let failedHere = 0;
@@ -267,7 +293,7 @@ export async function processManifest(manifestPath: string, root: string, storag
     let encoded: Encoded;
     try {
       const input = await readFile(path).catch((e) => { throw Object.assign(new Error(errorText(e)), { stage: "read" as const }); });
-      encoded = await encodeImage(input, source, sliceHeight);
+      encoded = await encodeImage(input, source, sliceHeight, keySourceOf(path));
     } catch (e) {
       audit.images.failed += 1;
       failedHere += 1;
@@ -306,7 +332,7 @@ export async function processManifest(manifestPath: string, root: string, storag
   for (const file of clips) {
     audit.clips.total += 1;
     const path = resolve(dir, file);
-    const key = baseKey(rel(path));
+    const key = baseKey(keySourceOf(path));
     let clip: Buffer;
     try {
       clip = await readFile(path);

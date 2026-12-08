@@ -40,7 +40,11 @@ export type QueueCounts = Record<QueueSource, number>;
 /** How long one waiting pile has waited: its oldest review (null when the pile is empty) and how many are over `overdueDays` old. */
 export type PileAge = { oldest: string | null; overdue: number };
 /** The age of the three piles that wait for someone, and whether the flags grow: how many came in and were decided in the last `flow.days`. */
-export type QueueAges = { open: PileAge; retakes: PileAge; "ai-unsure": PileAge; overdueDays: number; flow: { days: number; cameIn: number; decided: number } };
+export type QueueAges = {
+  open: PileAge; retakes: PileAge; "ai-unsure": PileAge; overdueDays: number; flow: { days: number; cameIn: number; decided: number };
+  /** Page retakes whose tries ran out (or an agent passed on): they wait for a person, not for the crawler. */
+  retakesNeedPerson: number;
+};
 
 /** An error from /api/reviews, with the checks that need a confirmation when code is CONFIRM_REQUIRED. */
 export class ReviewApiError extends Error {
@@ -75,7 +79,7 @@ export const reviewApi = {
   /** One block: whether it is hidden now, and its reviews, newest first. */
   ofBlock: (blockId: string) => call<BlockState>(`/api/reviews?block=${encodeURIComponent(blockId)}`),
   mine: (offset = 0) => call<{ items: ReviewListItem[]; total: number }>(`/api/reviews?mine=1&limit=50&offset=${offset}`),
-  queue: (params: URLSearchParams) => call<QueueResponse>(`/api/reviews/queue?${params}`),
+  queue: (params: URLSearchParams, signal?: AbortSignal) => call<QueueResponse>(`/api/reviews/queue?${params}`, { signal }),
   /** How many blocks each pile holds, and how long the waiting ones have waited: its own request, so the pills and the blocks never wait for each other. */
   counts: () => call<{ counts: QueueCounts; ages?: QueueAges }>("/api/reviews/queue?counts=1"),
   flagged: () => call<{ ids: string[]; sites?: string[] }>("/api/reviews/flags"),
@@ -123,7 +127,7 @@ export const siteReviewApi = {
   /** The site's blocks that can show on the wall, for choosing which to hide. */
   blocksOf: (host: string) => call<{ blocks: SiteBlock[] }>(`/api/reviews/sites?host=${encodeURIComponent(host)}&blocks=1`).then((r) => r.blocks),
   mine: () => call<{ items: SiteReviewRecord[]; total: number }>("/api/reviews/sites?mine=1&limit=50"),
-  queue: (params: URLSearchParams) => call<{ items: SiteQueueItem[]; total: number }>(`/api/reviews/sites/queue?${params}`),
+  queue: (params: URLSearchParams, signal?: AbortSignal) => call<{ items: SiteQueueItem[]; total: number }>(`/api/reviews/sites/queue?${params}`, { signal }),
   counts: () => call<{ counts: SiteQueueCounts }>("/api/reviews/sites/queue?counts=1").then((r) => r.counts),
 };
 

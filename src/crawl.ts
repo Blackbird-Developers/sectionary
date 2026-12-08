@@ -18,6 +18,8 @@
 //   --per-type 2        collection pages and product pages per store
 //   --stop-after N      stop after N stores (for testing)
 //   --enqueue-only      add to the queue, do not run
+//   --empty-queue-ok    with --seed in AWS: fill an empty queue from the list on purpose; without it, a --seed into an
+//                       empty queue there stops, as the computer's queue is copied in first (npm run queue-copy-in)
 //   --out data          where captures go          --db data/queue.sqlite
 //   --styles            also measure design metadata (SEC-31); off by default while it is proven
 //   --clips             also record short clips of blocks that move by themselves (hero videos, slideshows), in slow motion
@@ -41,10 +43,11 @@
 // then every running store is handed back to the queue). A lock file stops two
 // crawls running at once, which is what gets an IP throttled.
 import { chromium, type Browser } from 'playwright';
+import { captureBrowser } from './capture-browser.js';
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Queue, type SeedRow, type StoreRow, type StoreStatus } from './queue.js';
+import { emptyQueueSeed, Queue, type SeedRow, type StoreRow, type StoreStatus } from './queue.js';
 import { parseCsv } from './csv.js';
 import { capturePage, pageSlug, pageType, DEFAULT_CAPTURE, type CaptureOptions, type PageResult, type ViewportName } from './capture-page.js';
 import { drainPending, emptyPending, waitingCarts, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
@@ -69,6 +72,8 @@ type Options = {
   perType: number;
   stopAfter: number;
   enqueueOnly: boolean;
+  /** With --seed in AWS: fill an empty queue from the list on purpose (src/queue.ts, emptyQueueSeed). */
+  emptyQueueOk: boolean;
   retryFailed: boolean;
   recapture: boolean;
   report: boolean;
@@ -99,7 +104,7 @@ type Options = {
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
+  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, emptyQueueOk: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seed') o.seed = argv[++i];
@@ -111,6 +116,7 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--per-type') o.perType = Math.max(0, Number(argv[++i]));
     else if (a === '--stop-after') o.stopAfter = Number(argv[++i]);
     else if (a === '--enqueue-only') o.enqueueOnly = true;
+    else if (a === '--empty-queue-ok') o.emptyQueueOk = true;
     else if (a === '--retry-failed') o.retryFailed = true;
     else if (a === '--recapture') o.recapture = true;
     else if (a === '--report') o.report = true;
@@ -473,6 +479,14 @@ async function main(): Promise<void> {
   const recipes = opts.recipes ? await readBook(opts.recipes) : null;
   if (recipes) console.log(`Recipes for ${recipes.size} store(s) from ${opts.recipes}.`);
 
+  // In AWS, a first --seed waits for the computer's queue (src/queue.ts, emptyQueueSeed).
+  const emptySeed = emptyQueueSeed(opts, Object.values(q.counts()).reduce((a, b) => a + b, 0));
+  if (emptySeed) {
+    console.error(emptySeed);
+    q.close();
+    process.exit(1);
+  }
+
   // Enqueue
   const seeds: SeedRow[] = [];
   if (opts.seed) {
@@ -542,7 +556,7 @@ async function main(): Promise<void> {
       browser = null;
       launching = (async () => {
         await dead?.close().catch(() => {});
-        const b = await chromium.launch({ headless: !opts.headed, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+        const b = await chromium.launch({ ...captureBrowser(), headless: !opts.headed, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
         browser = b;
         launching = null;
         return b;

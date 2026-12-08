@@ -9,8 +9,9 @@ import { BlockCard } from "@/components/block-card";
 import { BlockImage } from "@/components/sharp-image";
 import { useWidth } from "@/lib/use-width";
 import { RetagPicker, ReviewLine } from "@/components/flag-control";
-import { SiteQueue } from "@/components/site-review-queue";
-import { DesignRateQueue } from "@/components/design-rate-queue";
+import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
+import { PileCards, type Pile } from "@/components/pile-cards";
+import { pokeReviewSteps } from "@/components/review-frame";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
@@ -22,7 +23,8 @@ import {
 import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
- * /review · the staff queue. A pile is a wall of cards, like the Blocks page: the reviewer sees
+ * Step 2 of Blocks (/review/blocks), and the retakes waiting in step 3 (/review/retakes): the staff queue of blocks
+ * (lib/review-steps.ts for the steps). A pile is a wall of cards, like the Blocks page: the reviewer sees
  * what is waiting at a glance and opens the one they want. Opening a card shows that block large,
  * between the blocks cut above and below it on its page (so a bad cut shows), with its decision
  * beside it; the arrows go on to the next card of the pile without going back to the wall. In the
@@ -40,37 +42,37 @@ import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, typ
  * (block_reviews.regions) and read back by the MCP review tools, so an agent sees what a person
  * looked at and what they called it, not only the verdict.
  *
- * The Sites tab is the same queue for whole stores (components/site-review-queue.tsx). The Rate
- * design tab rates how good each store's design is (components/design-rate-queue.tsx).
+ * Sites is the same queue for whole stores (components/site-review-queue.tsx, /review/sites). Rate
+ * design rates how good each store's design is (components/design-rate-queue.tsx, /review/design).
  *
  * A hide here only takes the block off the wall; it stays on its page. A block whose page is wrong
  * gets a page retake (the server opens one when a blank or whole-page block is hidden).
  */
 
 /** The piles, in the order they are worked: what needs a decision first, then the two big ones to browse, then what waits for the crawler. */
-const PILES: { key: QueueSource; label: string; about: string; empty: string }[] = [
+const PILES: (Pile<QueueSource> & { about: string; empty: string })[] = [
   {
-    key: "open", label: "Flagged",
+    key: "open", label: "Flagged", sub: "Someone or a capture rule flagged it",
     about: "Blocks someone flagged on the wall (one press of the flag) and left there for a decision, and blocks a capture rule suspects: blank, a whole page cut as one block, or an empty strip. A rule’s flag hides nothing, and says what the rule measured. Hide it, keep it, correct its type, or send its page for a retake. Set “Reviewed by” to AI to see only what the rules flagged.",
     empty: "No flags are waiting for a decision.",
   },
   {
-    key: "ai-unsure", label: "AI unsure",
+    key: "ai-unsure", label: "AI unsure", sub: "The AI was not sure of it",
     about: "Blocks an AI review scored in the middle or passed to a person, that nobody has looked at since.",
     empty: "Nothing an AI review was unsure of.",
   },
   {
-    key: "unreviewed", label: "Not yet reviewed",
+    key: "unreviewed", label: "Not yet reviewed", sub: "On the wall, nobody has looked",
     about: "Every block on the public wall that has no review yet, in the wall’s own order. Nothing is wrong with them: this is for working through the wall when you want to clean it.",
     empty: "Every block on the wall has been reviewed.",
   },
   {
-    key: "hidden", label: "Hidden",
+    key: "hidden", label: "Hidden", sub: "Off the wall, still on its page",
     about: "Blocks already hidden from the wall, newest first. Most were hidden by the AI review of 26 November; a capture rule may hide a blank block or an empty strip when an import is run that way. They are still on their store’s page; K brings one back to the wall. Set “Reviewed by” to AI to see only what the AI hid.",
     empty: "Nothing is hidden from the wall.",
   },
   {
-    key: "retakes", label: "Retakes waiting",
+    key: "retakes", label: "Retakes waiting", sub: "Needs you first, then the crawler",
     about: "Pages asked to be captured again. It goes up when you press Retake page, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it. A page whose retakes did not fix it twice waits here for a person: R gives it one more try, K closes it.",
     empty: "No page retakes are waiting.",
   },
@@ -93,52 +95,21 @@ const withReviews = (list: ReviewRecord[], ...fresh: (ReviewRecord | null)[]) =>
   fresh.reduce<ReviewRecord[]>((all, r) => (!r ? all : all.some((x) => x.id === r.id) ? all.map((x) => (x.id === r.id ? r : x)) : [r, ...all]), list);
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
 
-type Tab = "queue" | "sites" | "design" | "mine";
-const TAB_LABEL: Record<Tab, string> = { queue: "Blocks", sites: "Sites", design: "Rate design", mine: "My reviews" };
+/** Which piles a screen works: step 2 decides flags and browses the wall, step 3 decides the retakes that wait. */
+const SCREENS = {
+  fix: { todo: ["open", "ai-unsure"], browse: ["unreviewed", "hidden"] },
+  retakes: { todo: ["retakes"], browse: [] },
+} as const satisfies Record<string, { todo: readonly QueueSource[]; browse: readonly QueueSource[] }>;
 
-export function ReviewQueue({ initialTab = "queue" }: { initialTab?: Tab }) {
-  const [tab, setTab] = useState<Tab>(initialTab);
-  return (
-    <div className="flex flex-col gap-3 py-2">
-      {/* What is reviewed (the tabs, underlined like the sort tabs on Sites) reads apart from which pile of it (the pills below). */}
-      <div className="flex flex-wrap items-end gap-x-6 gap-y-2 border-b">
-        <h1 className="pb-2 font-heading text-[20px] font-extrabold tracking-[-0.03em]">Review</h1>
-        <div role="tablist" aria-label="Review" className="flex gap-5">
-          {(["queue", "sites", "design", "mine"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              role="tab"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={cn(
-                "-mb-px h-9 border-b-2 text-[14px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-                tab === t ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {TAB_LABEL[t]}
-            </button>
-          ))}
-        </div>
-        {/* New captures wait in Incoming until they are approved (migration 0026): its own screen, since the unit there is the page, not the block. */}
-        <Link href="/review/incoming" className="ml-auto mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-          Incoming: new captures to approve
-        </Link>
-        <Link href="/review/lessons" className="mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-          What the learner has learned
-        </Link>
-        {/* Blimp's own model, version by version (docs/AI.md): read from its database in AWS. */}
-        <Link href="/review/model" className="mb-2 rounded-sm text-[13px] text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-          Blimp&apos;s model
-        </Link>
-      </div>
-      {tab === "queue" ? <Queue /> : tab === "sites" ? <SiteQueue /> : tab === "design" ? <DesignRateQueue /> : <MyReviews />}
-    </div>
-  );
+const pileOf = (key: QueueSource) => PILES.find((p) => p.key === key)!;
+
+/** The block queue of a step: `fix` is step 2 (Fix blocks), `retakes` the page retakes that wait in step 3. */
+export function BlockQueue({ screen }: { screen: keyof typeof SCREENS }) {
+  return <Queue todo={SCREENS[screen].todo} browse={SCREENS[screen].browse} />;
 }
 
-function Queue() {
-  const [source, setSource] = useState<QueueSource>("open");
+function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonly QueueSource[] }) {
+  const [source, setSource] = useState<QueueSource>(todo[0]);
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
@@ -173,10 +144,10 @@ function Queue() {
     return () => window.clearTimeout(countsTimer.current);
   }, [refreshCounts]);
   const query = useCallback(
-    (offset: number) => {
+    (offset: number, signal?: AbortSignal) => {
       const params = new URLSearchParams({ source, limit: String(BATCH), offset: String(offset) });
       for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim());
-      return reviewApi.queue(params);
+      return reviewApi.queue(params, signal);
     },
     [source, filters],
   );
@@ -186,7 +157,9 @@ function Queue() {
   // A new pile or filter: start again from its first block.
   useEffect(() => {
     let alive = true;
-    query(0).then(
+    // Leaving drops the request too, so the server stops its reads instead of finishing them for nobody.
+    const leave = new AbortController();
+    query(0, leave.signal).then(
       (r) => {
         if (!alive) return;
         setEntries(r.items);
@@ -201,6 +174,7 @@ function Queue() {
     );
     return () => {
       alive = false;
+      leave.abort();
     };
   }, [query, queryKey]);
 
@@ -247,6 +221,9 @@ function Queue() {
     setLast(key);
     setNotice(null);
     refreshCounts(600);
+    pokeReviewSteps();
+    // A retake opened (Retake page, One more try, or a hide that needs one): its run starts in AWS within seconds.
+    if (out.retake || out.review.action === "retake") pokeRetakes();
     move(1);
   };
 
@@ -264,6 +241,7 @@ function Queue() {
       setLast(null);
       setNotice("Undone.");
       refreshCounts(600);
+      pokeReviewSteps();
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -271,29 +249,14 @@ function Queue() {
     }
   }, [entries, last, busy, refreshCounts]);
 
-  const pile = PILES.find((p) => p.key === source)!;
+  const pile = pileOf(source);
   const active = Object.values(filters).filter((v) => v.trim()).length;
   const filtered = active > 0;
 
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {PILES.map((p) => (
-          <button
-            key={p.key}
-            type="button"
-            aria-pressed={source === p.key}
-            onClick={() => setSource(p.key)}
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-              source === p.key ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {p.label}
-            {counts && <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{counts[p.key].toLocaleString("en-GB")}</span>}
-          </button>
-        ))}
-      </div>
+      {/* One pile alone (the retakes in step 3) needs no picking. */}
+      {todo.length + browse.length > 1 && <PileCards todo={todo.map(pileOf)} browse={browse.map(pileOf)} value={source} counts={counts} onPick={setSource} label="Block piles" />}
       <div className="flex items-start justify-between gap-3">
         <div className="flex max-w-3xl flex-col gap-1">
           <p className="text-[13px] text-pretty text-muted-foreground">{pile.about}</p>
@@ -449,6 +412,8 @@ function Tile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
           <span className="block truncate text-[12px] text-muted-foreground">{whyOf(entry)}</span>
         )}
       </button>
+      {/* The page's retake on its way: the step, the time left and a bar, then done or failed. */}
+      <RetakeProgress host={b.host} url={b.pageUrl} compact className="px-0.5" />
     </li>
   );
 }
@@ -806,6 +771,7 @@ function Decision({
 
       {/* The decision itself, pinned under whatever the panel holds: the four things that can be done are always in reach. */}
       <div className="flex shrink-0 flex-col gap-2 border-t p-3">
+        <RetakeProgress host={entry.block.host} url={entry.block.pageUrl} />
         {confirm && !entry.result && <p className="text-[12px] text-pretty text-destructive">{confirm.message} Press H again to hide it anyway.</p>}
         {(hint ?? notice) && (
           <p role="status" className="text-[12px] text-pretty text-muted-foreground">
@@ -1094,7 +1060,8 @@ function Strip({ block, side }: { block: Neighbour | null; side: "above" | "belo
 }
 
 /** The signed-in reviewer's own reviews, newest first, each with its status and what was done about it. */
-function MyReviews() {
+/** My reviews (/review/mine): the blocks and sites you decided, newest first, and what became of each. */
+export function MyReviews() {
   const [list, setList] = useState<{ items: ReviewListItem[]; total: number } | null>(null);
   const [sites, setSites] = useState<SiteReviewRecord[]>([]);
   const [error, setError] = useState<string | null>(null);

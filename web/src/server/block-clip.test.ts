@@ -22,6 +22,11 @@ test("a clip cut at one screen over a taller block does not play (bonvelo.de, 26
   assert.equal(playableClip({ h: 2000, clip: clip({ x: 0, y: 600, w: 390, h: 844 }) }), undefined, "a screen recorded further down");
 });
 
+test("a clip the crawler made move plays over the part it acted on (a hovered product card)", () => {
+  const c = { ...clip({ x: 40, y: 1200, w: 320, h: 460 }), action: "hover" };
+  assert.equal(playableClip({ h: 3000, clip: c }), c);
+});
+
 test("the line is 90% of the block's height", () => {
   assert.equal(CLIP_MIN_COVER, 0.9);
   const c = clip({ x: 0, y: 0, w: 1440, h: 900 });

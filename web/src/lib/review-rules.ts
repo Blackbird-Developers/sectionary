@@ -308,6 +308,14 @@ export const RULE_LIMITS = {
 };
 /** Who a rule's flag is from. One name, so the queue, the importer and the measurement find them. */
 export const RULES_REVIEWER = "capture rules";
+/**
+ * Who Blimp's own model flags and hides as, version by version: "Blimp 1.0" (npm run ai -- check, docs/AI.md).
+ * Like the rules' work, what it did to a capture is withdrawn when the page is captured again (recapture.ts), and
+ * feedback_log counts its decisions as an AI's: they teach it nothing until a person decides on them.
+ */
+export const modelReviewer = (version: string) => `Blimp ${version}`;
+/** Any version's name as a reviewer, as a Postgres regular expression: reviewer_label ~ MODEL_REVIEWER_PATTERN. */
+export const MODEL_REVIEWER_PATTERN = "^Blimp [0-9]+(\\.[0-9]+)*$";
 export type RuleIssue = "blank" | "whole-page" | "sliver";
 /**
  * The rules that may hide what they find, when the run that applies them asks for it (the importer's

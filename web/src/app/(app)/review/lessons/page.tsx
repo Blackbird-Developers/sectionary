@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
-import { ArrowLeft } from "lucide-react";
 import { currentUser } from "@/server/auth";
+import { LearnedTabs, ReviewFrame } from "@/components/review-frame";
 import { database } from "@/server/db";
 import { latestLessons, recentRuns, type RunRow } from "@/server/learner-run";
 import type { Count, Lessons } from "@/lib/learner";
@@ -22,28 +21,28 @@ export default async function LessonsPage() {
   // Before migration 24 there is no table: the page says nothing has been learned yet.
   const [lessons, runs] = await Promise.all([latestLessons(sql).catch(() => null), recentRuns(sql, 10).catch((): RunRow[] => [])]);
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-8 py-4 text-[14px] leading-relaxed">
-      <header className="flex flex-col gap-2">
-        <Link href="/review" className="inline-flex w-fit items-center gap-1 rounded-sm text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <ArrowLeft className="size-3.5" aria-hidden /> Review blocks
-        </Link>
-        <h1 className="font-heading text-[24px] font-extrabold tracking-[-0.03em]">What the learner has learned</h1>
-        <p className="text-muted-foreground">
-          {lessons
-            ? `From ${lessons.stats.decisions} review decisions by ${lessons.stats.people.join(", ") || "nobody"}. It has read ${lessons.learnedFrom} of them so far, for $${lessons.runs.reduce((s, r) => s + r.usd, 0).toFixed(2)} in all.`
-            : "Nothing learned yet."}{" "}
-          It learns once a day from what the team flags, hides, retakes, rejects and keeps, and from whether retakes worked. It never reviews a block itself. The fixes it proposes wait for a person to approve them.
-        </p>
-      </header>
-      {lessons ? <LessonsBody lessons={lessons} /> : null}
-      <Section title="Runs">
-        {runs.length ? (
-          <Table head={["When", "How", "Result", "Decisions", "Cost", "Note"]} rows={runs.map((r) => [
-            r.startedAt.slice(0, 16).replace("T", " "), r.trigger, r.status, String(r.decisionsRead), `$${r.usd.toFixed(2)}`, r.message ?? "",
-          ])} />
-        ) : <Empty>No runs yet.</Empty>}
-      </Section>
-    </div>
+    <ReviewFrame area="blocks" step="learned">
+      <LearnedTabs current="lessons" />
+      <div className="flex max-w-4xl flex-col gap-8 text-[14px] leading-relaxed">
+        <header className="flex flex-col gap-2">
+          <h2 className="font-heading text-[20px] font-extrabold tracking-[-0.03em]">What the learner has learned</h2>
+          <p className="text-muted-foreground">
+            {lessons
+              ? `From ${lessons.stats.decisions} review decisions by ${lessons.stats.people.join(", ") || "nobody"}. It has read ${lessons.learnedFrom} of them so far, for $${lessons.runs.reduce((s, r) => s + r.usd, 0).toFixed(2)} in all.`
+              : "Nothing learned yet."}{" "}
+            It learns once a day from what the team flags, hides, retakes, rejects and keeps, and from whether retakes worked. It never reviews a block itself. The fixes it proposes wait for a person to approve them.
+          </p>
+        </header>
+        {lessons ? <LessonsBody lessons={lessons} /> : null}
+        <Section title="Runs">
+          {runs.length ? (
+            <Table head={["When", "How", "Result", "Decisions", "Cost", "Note"]} rows={runs.map((r) => [
+              r.startedAt.slice(0, 16).replace("T", " "), r.trigger, r.status, String(r.decisionsRead), `$${r.usd.toFixed(2)}`, r.message ?? "",
+            ])} />
+          ) : <Empty>No runs yet.</Empty>}
+        </Section>
+      </div>
+    </ReviewFrame>
   );
 }
 
