@@ -110,7 +110,7 @@ jobs:
               COMPLETED) echo "Live."; exit 0 ;;
               IN_PROGRESS) sleep 30 ;;
               *)
-                echo "::error::ECS rolled this deploy back ($state); the old version is still serving. The usual cause is a migration this version needs that the database does not have yet (/api/health on a new server lists it). Run npm run db:migrate in platform/, then run this workflow again."
+                echo "::error::ECS rolled this deploy back ($state); the old version is still serving. The usual cause is a migration this version needs that the database does not have yet (/api/health with the x-health-secret header lists it). Run npm run db:migrate in platform/, then run this workflow again."
                 exit 1 ;;
             esac
           done

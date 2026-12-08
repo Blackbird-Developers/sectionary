@@ -75,6 +75,10 @@ try {
   const id = folder.board.id as string;
   check("signed out: a folder is made, kind folder", res.status === 201 && folder.board.kind === "folder", String(res.status));
   const add = (json: unknown) => itemsRoute.POST(req(`/api/boards/${id}/items`, { method: "POST", token, json }), ctx({ id }));
+  const crossSite = { "sec-fetch-site": "cross-site" };
+  res = await itemsRoute.POST(req(`/api/boards/${id}/items`, { method: "POST", token, headers: crossSite, json: { blockId: blockIds[0] } }), ctx({ id }));
+  const deleted = await boardRoute.DELETE(req(`/api/boards/${id}`, { method: "DELETE", token, headers: crossSite }), ctx({ id }));
+  check("a board change sent from another site's page is refused (403), even with the token", res.status === 403 && deleted.status === 403, `${res.status} ${deleted.status}`);
   await add({ blockId: blockIds[0] });
   res = await add({ host });
   let board = await res.json();

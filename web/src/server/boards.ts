@@ -6,6 +6,8 @@ import { blockColumns, blockJoins, toBlock, UUID } from "@/server/blocks";
 import { toStore } from "@/server/sites";
 import { userForRequest, type SessionUser } from "@/server/accounts";
 import { accessOf, canUseBoards } from "@/server/plans";
+import { RateLimitError } from "@/server/rate-limit";
+import { fromAnotherSite } from "@/server/staff";
 
 // Who may touch a board. A board with an owner (owner_id, SEC-27) belongs to
 // that signed-in account and nobody else. A board from before accounts belongs
@@ -31,7 +33,15 @@ export class BoardError extends Error {
 
 export function boardErrorResponse(error: unknown) {
   if (error instanceof BoardError) return Response.json({ error: error.message, code: error.code }, { status: error.status });
+  if (error instanceof RateLimitError) {
+    return Response.json({ error: error.message, code: error.code }, { status: 429, headers: { "retry-after": String(error.retryAfter) } });
+  }
   return null;
+}
+
+/** Board changes come only from Blimp's own pages: 403 for a request another site's page sent (fromAnotherSite, server/staff.ts). */
+export function crossSiteWrite(request: Request): Response | null {
+  return fromAnotherSite(request) ? Response.json({ error: "Change boards from Blimp itself", code: "FORBIDDEN" }, { status: 403 }) : null;
 }
 
 export type Actor = { token: string; user: SessionUser | null };

@@ -40,8 +40,9 @@ nothing changes for users while AWS is tested.
 
 The setup user `claude-mcp-user` has `sectionary-setup` (inline) and
 `sectionary-ecs-setup` (managed, because a user's inline policies share a
-2,048-character limit): [ops/aws/](../ops/aws/). It cannot read secret values
-or create roles, by design.
+2,048-character limit): [ops/aws/](../ops/aws/). They are broad setup rights
+(IAM roles and ECS), so treat its access key as an admin key. Setup is
+finished: the user is to be deleted, or cut back to Describe and List.
 
 The crawler has pieces of its own too: the `sectionary-crawler` task with its
 workflow (Actions → Crawler), an EFS file system for what it keeps, two roles
@@ -134,7 +135,8 @@ And one **secret** (Settings → Secrets and variables → Actions → **Secrets
   `platform/` *before* merging it. If you forget, nothing breaks: a new server
   answers 503 on `/api/health` while the database lacks a migration it was
   built with (`web/src/server/migrations.ts`), ECS rolls back to the old
-  version, and the deploy fails naming the migration. Migrate, then run
+  version, and the deploy fails. `/api/health` with the `x-health-secret`
+  header (`HEALTH_SECRET` on the service) names the migration. Migrate, then run
   Actions → Deploy to AWS → Run workflow.
 - **Status**: `aws ecs describe-services --cluster sectionary --services sectionary-web`
   (`runningCount`, `deployments`, `events`).
