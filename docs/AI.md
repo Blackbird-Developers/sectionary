@@ -16,10 +16,12 @@ beat it on the same test items before it can go live.
 
 What is built so far is the foundation (the record of decisions, the training data, the scores, the
 gate and the version history), the trainer, which runs in SageMaker, the commands that start a
-training job and follow it, a way to run the commands in AWS, and a page in the app where staff see
-the versions (`/review/model`). Nothing of the model is kept on anyone's computer: its files are in
-S3, and its versions are in a database of its own in AWS. Shadow checks on new captures and the weekly
-loop come next (see the end of this page).
+training job and follow it, a way to run the commands in AWS, a page in the app where staff see the
+versions (`/review/model`), and the loop: a **weekly round** that trains the next version on what
+people decided and puts it in shadow if it passes the gate, and a **daily check** in which the
+versions in shadow and live look at new captures. Nothing of the model is kept on anyone's computer:
+its files are in S3, and its versions are in a database of its own in AWS. What is still to come is at
+the end of this page.
 
 ## The parts
 
@@ -36,11 +38,14 @@ loop come next (see the end of this page).
 | The command | `npm run ai` (`platform/src/ai.ts`) |
 | The trainer: fine-tunes the base model on a snapshot, and answers its test items | `platform/trainer/blimp_trainer.py` (Python) |
 | The training job in AWS: what SageMaker runs, what we send it, and following it | `platform/trainer/job.py`, `platform/src/ai-train.ts` (`train`, `job`) |
+| The weekly round: export, train, score, gate, shadow, in one go | `platform/src/ai-round.ts` (`round`) |
+| The daily check: what the versions in shadow and live say of new blocks, and what the live one does about it | `platform/src/ai-check.ts` (`check`); its answers in the model's database, table `ai_checks` (`platform/ai-db/0002_checks.sql`) |
+| The live version's reviews in the app, as `Blimp <version>`, withdrawn when a page is captured again | `modelReviewer` in `web/src/lib/review-rules.ts`, `withdrawRuleFlags` in `web/src/server/recapture.ts` |
 | The calls to SageMaker and CloudWatch Logs, signed as the AWS SDK signs its own | `platform/src/aws-json.ts` |
 | Running the commands in AWS | `.github/workflows/blimp-ai.yml`, `platform/Dockerfile`, `ops/aws/blimp-ai-*.json` |
 | The page of versions, for staff: each version, its scores and its history | `/review/model` (`web/src/app/(app)/review/model/`), reading through `web/src/server/model-versions.ts` |
 | What scores are and how they read, how versions are numbered: shared by the page and the commands | `web/src/lib/model-versions.ts` |
-| Tests | `platform/src/ai.test.ts`, `ai-store.test.ts`, `ai-train.test.ts`, `aws-json.test.ts`, `ai-image.test.ts`, `platform/trainer/test_blimp_trainer.py`, `web/src/server/model-versions.test.ts` |
+| Tests | `platform/src/ai.test.ts`, `ai-store.test.ts`, `ai-train.test.ts`, `ai-loop.test.ts` (the round and the check), `aws-json.test.ts`, `ai-image.test.ts`, `platform/trainer/test_blimp_trainer.py`, `web/src/server/model-versions.test.ts` |
 
 ## What a decision teaches (`feedback_log`)
 
@@ -163,15 +168,16 @@ candidate ──gate──▶ shadow ──7 days + gate──▶ live ──▶
 - **candidate**: registered. It was trained from an open model (name and revision) on a snapshot,
   and its weights are at an `s3://` address, kept for good so it can always come back. Its number
   has to come after every earlier version: 1.0, 1.1, 2.0 …
-- **shadow**: it passed the gate. In shadow it will check new captures next to the live version
-  without deciding anything (to be built).
+- **shadow**: it passed the gate. In shadow it looks at new captures every day next to the live
+  version, and decides nothing (The daily check).
 - **live**: after 7 days in shadow, and only if it still passes the gate. It can go sooner with
   `--early "<why>"`, and the reason is kept. The version that was live is retired. Only one
   version per name can be live; the database enforces it.
 - **rollback**: the live version is retired, and the version live before it comes back. A version
   whose own time live ended in a rollback is skipped. `--to <v>` picks any version that was live
   once.
-- **rejected**: a person turned it down. A live version is rolled back instead.
+- **rejected**: a person turned it down, or the weekly round did, as it did not pass the gate. A live
+  version is rolled back instead.
 
 Every step is an event in `ai_model_events`, with who did it and why, in the order it happened.
 Nothing is deleted. `npm run ai -- card <v>` prints a version's model card: what it is, what it was
@@ -248,8 +254,15 @@ snapshots/<id>/                   train.jsonl, test.jsonl, manifest.json
 jobs/<job>/code.tar.gz            the trainer as it was when the job started
 jobs/<job>/job.json               what train was asked: the version, the snapshot, the options, who and why
 jobs/<job>/output/model.tar.gz    what the job made: the adapter, blimp-run.json, predictions.jsonl
-jobs/<job>/output/output.tar.gz   blimp-run.json and predictions.jsonl alone
+jobs/<job>/output/output.tar.gz   blimp-run.json and predictions.jsonl alone; predictions.jsonl alone
+                                  for a job that only answers (below)
+checks/<job>/                     test.jsonl, manifest.json: the new blocks a check job answers
 ```
+
+**A job that only answers** trains nothing: a version that is trained already answers items, for
+the daily check (new blocks) and for the weekly round (a new snapshot's test items, when the live
+version is a trained one). `job.py --predict_only 1` unpacks the version's `model.tar.gz`, from the
+job that trained it, and answers the `test.jsonl` it is given. It is stopped after 3 hours.
 
 The trainer runs only there, in a training job. Its tests need no GPU and no PyTorch:
 `npm run test:trainer` in `platform/`.
@@ -268,6 +281,91 @@ thumbnails, the files in S3. `job` shows a trial's scores, and never registers i
 
 The options, with their defaults: `--epochs 2`, `--lr 1e-4`, `--rank 16`, `--seed 0`, `--four-bit`
 (off), `--instance ml.g5.xlarge`, `--hours 8` (SageMaker stops a job that runs longer).
+
+## The weekly round
+
+`npm run ai -- round` (`platform/src/ai-round.ts`) runs by itself every Monday at 04:00 UTC (Running
+the commands in AWS). It does what `export`, `train`, `job`, `rules` or `bench` and `promote` do by
+hand (A round), in one go:
+
+1. **It waits while a version is in shadow.** A person decides first whether that one goes live or
+   not.
+2. **It counts what is new.** It cuts a snapshot, and counts the people's decisions in it that the
+   snapshot the newest trained version learned from did not have (before the first version, all of
+   them). Under 100 (`--min`), it stops there: no job is started and nothing changes.
+3. **It trains the next version** on that snapshot, in SageMaker: 1.0 first, then 1.1, 1.2 …, with
+   the trainer's defaults, for at most 4 hours (`--hours`), so that the whole round fits in a GitHub
+   run.
+4. **It scores both versions** on the snapshot's test items, from stores the new one never trained
+   on: the new version registered as a candidate, and the live version on the same items. When the
+   capture rules are live, they read the thumbnails, as `rules` does; a trained live version answers
+   in a job of its own (above).
+5. **The gate** decides. A version that passes goes into shadow, and from the next day it looks at new
+   captures (The daily check). One that does not is turned down, with the gate's reasons in its
+   history, and the live version stays.
+
+Each step is in the versions' history as done by `weekly round`, and shows on `/review/model`. When the
+training job fails, the run fails and no version is registered, so the next round trains on the same
+decisions again. When only the live version's job fails, or the run ends before the gate, the new
+version stays a candidate, and the next round takes it through the gate before it trains anything new
+(`round`, run by hand, does it at once; `reject` gives up on it). `round --dry-run` counts the new
+decisions and says what it would do, changing nothing.
+
+**Going live stays a person's decision**, after 7 days in shadow: `promote <v> --to live --by <you>`,
+which tries the gate again. Until then the round waits, so there is never more than one version in
+shadow.
+
+## The daily check
+
+`npm run ai -- check` (`platform/src/ai-check.ts`) runs by itself every day at 06:30 UTC. Every
+trained version in shadow or live, the live one first, looks at the blocks it has not looked at yet:
+
+- **Which blocks**: those with a screenshot, of captures made since the version went into shadow,
+  that are their page's live capture or still wait in Incoming. The oldest first, at most 5000 a day
+  (`--limit`), so a backlog is worked off over a few days. A version looks at each block once.
+- **How**: the blocks go to S3 as a check set (`checks/<job>/`), and a job that only answers (above)
+  has the version say of each one: fine, or a fault and how sure it is.
+- **What is kept**: one row per version and block in the model's database, `ai_checks`: its answer,
+  how sure it was, and what was done about it. A block whose picture could not be fetched has no
+  answer, and is not asked about again.
+
+**A version in shadow** only answers. **The live version** also acts in the app, as the capture rules
+do, under the name `Blimp <version>` (for example `Blimp 1.0`):
+
+| It says | It does |
+|---|---|
+| a fault, and it is at least 90% sure (`--hide-at`) | hides the block from the wall, as an applied review, so the Hidden pile shows it and K brings it back. When the fault is the page's (`blank`, `whole-page`, `cut-mid-section`), it also opens a retake of the page, unless one waits already, as a person's hide does |
+| a fault, and it is at least 60% sure (`--flag-at`); or `other`, however sure | flags the block, for a person to decide in `/review` |
+| fine, or a fault it is less sure of | nothing |
+
+It touches only blocks still on the wall that nobody has reviewed. A store's last blocks on the wall
+are flagged and not hidden, with a note saying why. When it hid anything, the wall is refreshed. When
+a page is captured again, what it did to the old capture and nobody decided is withdrawn, as the
+capture rules' work is: an open flag is closed and a hide is undone, with a note that the model looks
+at the new capture in its daily check.
+
+**What it learns from.** What a person decides about the model's work is a decision like any other in
+`feedback_log`: a flag a person hides is a problem; a flag turned down, or a hidden block brought back
+with K, is fine. The next round learns from those. The model's own flags and hides, as long as no
+person decides them, teach it nothing: `feedback_log` counts them as raised by `ai` and decided by no
+person, and a snapshot leaves them out.
+
+**The report.** After each version, the check prints how its answers stand beside what people decided
+on the same blocks, and beside the capture rules. For example:
+
+```text
+Blimp 1.1, in shadow: it has answered for 812 new blocks since 2027-01-11.
+  People have decided on 40 of them. Blimp 1.1 agrees with them on 34 (85.0%), the capture rules on 28 (70.0%).
+  People found a fault in 12 of them: it found 10 (83.3%), the same fault for 9; the rules found 6.
+  People kept 28 of them: it called 2 a problem, the rules 5.
+```
+
+This, and the gate, is what a person reads before putting a version live.
+
+**What it costs.** A check job is billed like a training job, for the minutes it runs, and is stopped
+after 3 hours (`--hours`). Most of a day's job is getting started: the image, the libraries, the base
+model. A day should cost well under a dollar. While no trained version is in shadow or live, as
+today, the check says so and ends without starting a job, and SageMaker bills nothing.
 
 ## Running the commands in AWS
 
@@ -291,7 +389,16 @@ no one needs AWS keys or SageMaker rights on their computer.
 
 `job` follows a training job for as long as it runs, and the workflow with it. GitHub ends a run after
 six hours; cancelling or ending the run stops the task, not the training job. `job <job>` again picks
-up where the job is, and registers the version if it is done by then.
+up where the job is, and registers the version if it is done by then. The run signs in to AWS for six
+hours too, which the deploy role allows since the crawler's setup (`ops/aws/crawler-setup.sh`) made
+its sessions that long.
+
+**On a schedule.** Once the repository variable `AI_SCHEDULE` is `on`, the workflow also runs by
+itself, on `main`: the weekly round (`round`) every Monday at 04:00 UTC, and the daily check (`check`)
+every day at 06:30 UTC. Those runs go one at a time, so on a Monday the check waits for the round, and
+the two never ask SageMaker for the GPU at once. A run started by hand is not held up by them; when it
+needs the GPU while a scheduled job has it, SageMaker refuses the job and the command says so. To pause
+the schedule, set `AI_SCHEDULE` to anything else.
 
 ## What Ben sets up in AWS
 
@@ -322,8 +429,9 @@ All in eu-west-1, in our account (944851228389). The policies are in `ops/aws/`,
    - log group `/ecs/blimp-ai` (30 days);
    - secret `sectionary/ai` with two keys. The commands encrypt both connections themselves, as the
      web app does:
-     - `DATABASE_URL`, the app's database on Supabase. The commands only read it (`export` and
-       `failures`), so the web app's address does;
+     - `DATABASE_URL`, the app's database on Supabase. `export`, `failures` and `round` only read it;
+       `check` also writes there what the live version flags and hides, as the capture rules do. The
+       web app's address does for both;
      - `AI_DATABASE_URL`, the model's: `postgres://<user>:<password>@<endpoint>:5432/blimp`;
    - task execution role `blimp-ai-execution`, trusting `ecs-tasks`: `AmazonECSTaskExecutionRolePolicy`
      plus [`ops/aws/blimp-ai-execution-policy.json`](../ops/aws/blimp-ai-execution-policy.json), which reads
@@ -339,9 +447,13 @@ All in eu-west-1, in our account (944851228389). The policies are in `ops/aws/`,
      switches the workflow on.
    - The repository variable `AI_SECURITY_GROUP`: a security group with no inbound rules. The task only
      calls out, to the two databases, S3 and SageMaker.
+   - The repository variable `AI_SCHEDULE`, set to `on`, when the weekly round and the daily check
+     should run by themselves (Running the commands in AWS). Until then they run only by hand. It
+     needs nothing new in AWS: the task's role already covers the jobs and files they make.
 
 Then run `migrate` through the workflow, once: it makes the model's tables, version 0, and the
-`blimp_ai_reader` role.
+`blimp_ai_reader` role. Run it again whenever `platform/ai-db/` has a new file: `0002_checks.sql` adds
+`ai_checks`, where the daily check keeps its answers, so it goes before the check first runs.
 
 7. **The page of versions in the web app** (`/review/model`), after `migrate`:
    - a login for `blimp_ai_reader`. As the master user, from inside the VPC: AWS CloudShell in a VPC
@@ -362,11 +474,15 @@ without a way out. The task gets a public address in the default VPC for the sam
 
 ## A round
 
-The weekly job will do this by itself later. For now each step is a command, run in AWS through
-Actions → Blimp AI → Run workflow. This is what goes in the box:
+The weekly round does this by itself (The weekly round). Each step is also a command of its own, run
+in AWS through Actions → Blimp AI → Run workflow. This is what goes in the box:
 
 ```text
 migrate                                    the model's tables, once; again after a new file in platform/ai-db/
+round --dry-run                            how many new decisions there are, and what the round would do
+round                                      the whole round now, as on a Monday
+check --dry-run                            how many new blocks each version in shadow or live would look at
+check                                      the daily check now
 export                                     snapshot <id>, put in S3
 rules <id> --by <you>                      version 0's scores on it (reads the thumbnails)
 train <id> --version 1.0 --by <you> --limit 40
@@ -396,18 +512,20 @@ Two databases, two steps:
   `feedback_log` and `failure_weekly` views, which the web app's role can read and the Data API's roles
   cannot. Until it is applied, the web app's `/api/health` reports the missing migration.
 - The model's database gets its tables from `migrate`, run through the workflow (What Ben sets up in
-  AWS). They are not in the app's database at all.
+  AWS), and `ai_checks` from it again, before the daily check first runs. They are not in the app's
+  database at all.
 - The web app reads the model's database only for its page of versions, once it has `AI_DATABASE_URL`
   (What Ben sets up in AWS, item 7). Nothing in the app waits for it.
 
 ## Still to come
 
-1. **AWS, through Ben** (who owns AWS and deploys): what is listed under "What Ben sets up in AWS",
-   plus an SES sender for the weekly email.
-2. **The first version.** A trial, then blimp-1.0, through `train` and `job` (A round).
-3. **Shadow and live checks.** At import, the live version looks at new captures the way the rules
-   do now, and a version in shadow writes down what it would have said.
-4. **The weekly loop.** Export, train, score, register and put in shadow, all by itself. A person
-   still decides what goes live.
-5. **Weekly reports.** Performance from `failure_weekly` and the scores. A competitor watch: a
+1. **AWS, through Ben** (who owns AWS and deploys): `migrate` again for `ai_checks`, the repository
+   variable `AI_SCHEDULE`, and an SES sender for the weekly email.
+2. **The first version.** The weekly round trains blimp-1.0 by itself once people have made 100
+   decisions it can learn from (`round --dry-run` says how many there are); or a person trains it by
+   hand, with a trial first, through `train` and `job` (A round).
+3. **The daily check on the page of versions.** Today its report is in the workflow's log; next, the
+   same on `/review/model`, beside each version's scores (`blimp_ai_reader` may already read
+   `ai_checks`).
+4. **Weekly reports.** Performance from `failure_weekly` and the scores. A competitor watch: a
    weekly crawl and an email report through SES.
