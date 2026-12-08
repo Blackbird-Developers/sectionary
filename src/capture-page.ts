@@ -14,7 +14,7 @@ import { isEmptyCartBlock } from './empty-cart.js';
 import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
-import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, recordClips, recordSliderClips, type RawClip } from './clips.js';
+import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, clipAction, recordClips, recordSliderClips, type RawClip } from './clips.js';
 import { encodeClip } from './clip-encode.js';
 import { TIME_WARP_SCRIPT, setPageRate } from './time-warp.js';
 import { PRODUCT_THRESHOLDS, recordProductClips } from './product-clips.js';
@@ -802,9 +802,11 @@ async function attachClips(r: Extract<ViewportResult, { ok: true }>, pageDir: st
     const res = await encodeClip({ framesDir: raw.framesDir, frames: raw.frames, rect: raw.rect, viewportWidth: raw.viewportWidth, frameRegion: raw.frameRegion, recordedMs: raw.recordedMs || 5000, slowdown: raw.slowdown, outFile: path.join(pageDir, file) }).catch(
       (e: Error) => ({ ok: false as const, error: e.message.split('\n')[0] }),
     );
+    // What made it move, when the crawler did (a hover, an FAQ opened…): the viewer says so, and it plays over part of a block.
+    const action = clipAction(raw);
     block.clip = res.ok
-      ? { kind: raw.motionHint, file, width: res.width, height: res.height, durationMs: res.durationMs, bytes: res.bytes, rect }
-      : { kind: raw.motionHint, file: null, width: 0, height: 0, durationMs: 0, bytes: 0, rect, error: res.error };
+      ? { kind: raw.motionHint, ...(action ? { action } : {}), file, width: res.width, height: res.height, durationMs: res.durationMs, bytes: res.bytes, rect }
+      : { kind: raw.motionHint, ...(action ? { action } : {}), file: null, width: 0, height: 0, durationMs: 0, bytes: 0, rect, error: res.error };
   }
 }
 

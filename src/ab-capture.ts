@@ -30,6 +30,7 @@
 // visit blocked (src/ab-guard.ts), nothing typed or submitted, nothing pressed beyond what the crawl's own flags
 // above press, and no visit for a test once its versions are pictured.
 import { chromium, type Browser } from 'playwright';
+import { captureBrowser } from './capture-browser.js';
 import { appendFile, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -259,7 +260,7 @@ async function main(): Promise<void> {
       browser = null;
       launching = (async () => {
         await dead?.close().catch(() => {});
-        const b = await chromium.launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+        const b = await chromium.launch({ ...captureBrowser(), headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
         browser = b;
         launching = null;
         return b;

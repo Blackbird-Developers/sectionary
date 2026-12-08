@@ -43,6 +43,7 @@
 // then every running store is handed back to the queue). A lock file stops two
 // crawls running at once, which is what gets an IP throttled.
 import { chromium, type Browser } from 'playwright';
+import { captureBrowser } from './capture-browser.js';
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -555,7 +556,7 @@ async function main(): Promise<void> {
       browser = null;
       launching = (async () => {
         await dead?.close().catch(() => {});
-        const b = await chromium.launch({ headless: !opts.headed, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+        const b = await chromium.launch({ ...captureBrowser(), headless: !opts.headed, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
         browser = b;
         launching = null;
         return b;

@@ -4,6 +4,7 @@ import type { BlockStyle, OutlineNode } from "@/contracts/manifest";
 import { BLOCKS_SRC } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { database, limited, pgArray } from "@/server/db";
+import { versioned } from "@/lib/image-version";
 
 type Sql = ReturnType<typeof database>;
 
@@ -13,10 +14,10 @@ type Sql = ReturnType<typeof database>;
  */
 export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type, p.url AS page_url, p.title AS page_title,
   b.viewport, b.type_hint, b.block_type, b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.image_slices,
-  s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip, b.staff_pick, s.design_tier`;
+  s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip, b.staff_pick, s.design_tier, c.id AS image_version`;
 
 /** blocks.clip (migration 0015) as the importer stores it; Block.clip is its contract shape. */
-type StoredClip = { kind: string; url: string; width: number; height: number; durationMs: number; rect?: { x: number; y: number; width: number; height: number } };
+type StoredClip = { kind: string; action?: string; url: string; width: number; height: number; durationMs: number; rect?: { x: number; y: number; width: number; height: number } };
 /**
  * A capture users may see (migration 0026): one a staff member approved. Captures wait as 'pending'
  * after an import, and a rejected one or one sent for a retake is never shown.
@@ -47,20 +48,21 @@ export function toBlock(r: Record<string, unknown>): Block & { thumb?: string; s
   // A block that moves by itself carries its recording; the block's image is the clip's poster.
   const clip = r.clip as StoredClip | null | undefined;
   const slices = Array.isArray(r.image_slices) ? (r.image_slices as StoredSlice[]).filter((s) => s?.src && s.width > 0 && s.height > 0) : [];
+  const v = r.image_version;
   return {
     id: r.id as string, host: r.host as string, pageType: r.page_type as string, pageUrl: r.page_url as string,
     pageTitle: (r.page_title as string | null) ?? null, viewport: r.viewport as Block["viewport"], typeHint: r.type_hint as string,
     headline: (r.headline as string | null) ?? null, bg: r.background as string, w: r.width as number, h: r.height as number,
-    src: (r.image_key as string | null) ?? "", platform: (r.platform as string | null) ?? null, theme: (r.theme_name as string | null) ?? null,
+    src: versioned((r.image_key as string | null) ?? "", v), platform: (r.platform as string | null) ?? null, theme: (r.theme_name as string | null) ?? null,
     apps: (r.apps as string[]) ?? [], buttons: r.buttons as number, images: r.images as number, videos: r.videos as number, text: r.text as string,
     ...(r.block_type ? { blockType: r.block_type as string } : {}),
-    ...(r.thumbnail_key ? { thumb: r.thumbnail_key as string } : {}),
+    ...(r.thumbnail_key ? { thumb: versioned(r.thumbnail_key as string, v) } : {}),
     // Praise only (migration 0028): a staff pick, and a store rated Exceptional. A lower tier is never sent.
     ...(r.staff_pick === true ? { staffPick: true as const } : {}),
     ...(r.design_tier === 4 ? { exceptionalStore: true as const } : {}),
-    ...(slices.length > 1 ? { slices: [...slices].sort((x, y) => x.index - y.index).map((x) => ({ src: x.src, w: x.width, h: x.height })) } : {}),
+    ...(slices.length > 1 ? { slices: [...slices].sort((x, y) => x.index - y.index).map((x) => ({ src: versioned(x.src, v), w: x.width, h: x.height })) } : {}),
     ...(clip?.url
-      ? { clip: { kind: clip.kind, src: clip.url, w: clip.width, h: clip.height, ms: clip.durationMs, ...(clip.rect ? { rect: { x: clip.rect.x, y: clip.rect.y, w: clip.rect.width, h: clip.rect.height } } : {}) } }
+      ? { clip: { kind: clip.kind, ...(clip.action ? { action: clip.action } : {}), src: versioned(clip.url, v), w: clip.width, h: clip.height, ms: clip.durationMs, ...(clip.rect ? { rect: { x: clip.rect.x, y: clip.rect.y, w: clip.rect.width, h: clip.rect.height } } : {}) } }
       : {}),
   };
 }
