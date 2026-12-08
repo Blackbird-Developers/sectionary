@@ -334,9 +334,9 @@ do, under the name `Blimp <version>` (for example `Blimp 1.0`):
 
 | It says | It does |
 |---|---|
-| a fault, and it is at least 90% sure (`--hide-at`) | hides the block from the wall, as an applied review, so the Hidden pile shows it and K brings it back. When the fault is the page's (`blank`, `whole-page`, `cut-mid-section`), it also opens a retake of the page, unless one waits already, as a person's hide does |
-| a fault, and it is at least 60% sure (`--flag-at`); or `other`, however sure | flags the block, for a person to decide in `/review` |
-| fine, or a fault it is less sure of | nothing |
+| a fault other than `other`, and it is at least 90% sure (`--hide-at`) | hides the block from the wall, as an applied review, so the Hidden pile shows it and K brings it back. When the fault is the page's (`blank`, `whole-page`, `cut-mid-section`), it also opens a retake of the page, unless one waits already, as a person's hide does |
+| any other fault it is at least 60% sure of (`--flag-at`): one it is less than 90% sure of, or `other`, however sure | flags the block, for a person to decide in `/review` |
+| fine, or a fault it is less than 60% sure of | nothing |
 
 It touches only blocks still on the wall that nobody has reviewed. A store's last blocks on the wall
 are flagged and not hidden, with a note saying why. When it hid anything, the wall is refreshed. When
