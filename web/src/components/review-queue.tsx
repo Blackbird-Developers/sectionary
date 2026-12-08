@@ -144,10 +144,10 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
     return () => window.clearTimeout(countsTimer.current);
   }, [refreshCounts]);
   const query = useCallback(
-    (offset: number) => {
+    (offset: number, signal?: AbortSignal) => {
       const params = new URLSearchParams({ source, limit: String(BATCH), offset: String(offset) });
       for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim());
-      return reviewApi.queue(params);
+      return reviewApi.queue(params, signal);
     },
     [source, filters],
   );
@@ -157,7 +157,9 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
   // A new pile or filter: start again from its first block.
   useEffect(() => {
     let alive = true;
-    query(0).then(
+    // Leaving drops the request too, so the server stops its reads instead of finishing them for nobody.
+    const leave = new AbortController();
+    query(0, leave.signal).then(
       (r) => {
         if (!alive) return;
         setEntries(r.items);
@@ -172,6 +174,7 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
     );
     return () => {
       alive = false;
+      leave.abort();
     };
   }, [query, queryKey]);
 

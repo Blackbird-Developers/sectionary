@@ -1,5 +1,5 @@
 import type { Block } from "@/contracts/block";
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 import { blockColumns, blockJoins, blockWhere, facetCounts, toBlock, type BlockFilters, type Facet } from "@/server/blocks";
 import { detectIntents, editDistance, intentTerms, maxEdits } from "@/server/search-intent";
 import { SEARCH_LIFT } from "@/lib/design-rating";
@@ -141,7 +141,7 @@ async function candidates(sql: Sql, f: BlockFilters, groups: Group[], vector: st
     await tx`SET LOCAL client_min_messages = warning`;
     // Enough of the graph explored that a filtered scan still finds CANDIDATES rows.
     if (vector) await tx`SET LOCAL hnsw.ef_search = ${sql.unsafe(String(CANDIDATES))}`;
-    const rows = await tx`
+    const rows = await limited(tx`
       WITH words AS (
         SELECT q, w FROM unnest(${pgArray(each)}::text[], ${pgArray(weights)}::int[]) AS t(term, w), websearch_to_tsquery('english', term) AS q WHERE numnode(q) > 0
       ), fts AS (
@@ -163,7 +163,7 @@ async function candidates(sql: Sql, f: BlockFilters, groups: Group[], vector: st
       ), fused AS (
         SELECT id, sum(1.0 / (${RRF_K} + r)) AS score FROM (SELECT * FROM fts UNION ALL SELECT * FROM sem) lists GROUP BY id
       )
-      SELECT id, score::float8 AS score FROM fused ORDER BY score DESC, id`;
+      SELECT id, score::float8 AS score FROM fused ORDER BY score DESC, id`);
     return rows.map((r) => ({ id: r.id, score: r.score }));
   });
 }
@@ -228,7 +228,7 @@ export async function searchBlocks(q: string, f: BlockFilters, limit: number, of
   const { groups, corrected, intents: types } = query;
   const page = ranked.slice(offset, offset + limit);
   const [rows, counts] = await Promise.all([
-    page.length ? sql`SELECT ${blockColumns(sql)} FROM ${blockJoins(sql)} WHERE b.id = ANY(${pgArray(page.map((c) => c.id))}::uuid[])` : [],
+    page.length ? limited(sql`SELECT ${blockColumns(sql)} FROM ${blockJoins(sql)} WHERE b.id = ANY(${pgArray(page.map((c) => c.id))}::uuid[])`) : [],
     withFacets ? facetCounts(sql, f, [...new Set([...ranked, ...(pool ?? [])].map((c) => c.id))]) : null,
   ]);
   const byId = new Map(rows.map((r) => [r.id as string, toBlock(r)]));

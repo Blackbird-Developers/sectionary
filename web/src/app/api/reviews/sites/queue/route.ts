@@ -1,4 +1,4 @@
-import { apiError } from "@/server/db";
+import { apiError, forRequest } from "@/server/db";
 import { SITE_QUEUE_SOURCES, siteReviewCounts, siteReviewQueue } from "@/server/site-reviews";
 import { notStaff, staffFor } from "@/server/staff";
 import type { SiteQueueSource } from "@/lib/reviews";
@@ -17,7 +17,8 @@ export async function GET(request: Request) {
     const q = new URL(request.url).searchParams;
     if (q.get("counts")) return Response.json({ counts: await siteReviewCounts() }, { headers: { "cache-control": "no-store" } });
     const source = (SITE_QUEUE_SOURCES as readonly string[]).includes(q.get("source") ?? "") ? (q.get("source") as SiteQueueSource) : "open";
-    const body = await siteReviewQueue({ source, host: q.get("host")?.trim().slice(0, 200) || undefined, limit: Number(q.get("limit")) || undefined, offset: Number(q.get("offset")) || undefined });
+    // Its reads stop when the reviewer moves on before they finish (db.ts forRequest).
+    const body = await forRequest(request, () => siteReviewQueue({ source, host: q.get("host")?.trim().slice(0, 200) || undefined, limit: Number(q.get("limit")) || undefined, offset: Number(q.get("offset")) || undefined }));
     return Response.json(body, { headers: { "cache-control": "no-store" } });
   } catch (error) { return apiError(error); }
 }

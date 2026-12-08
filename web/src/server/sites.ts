@@ -1,6 +1,6 @@
 import type { Store } from "@/contracts/store";
 import type { SiteProfile } from "@/contracts/api";
-import { database, pgArray } from "@/server/db";
+import { database, limited, pgArray } from "@/server/db";
 import { flowOrder, type FlowOrder } from "@/lib/flows";
 import { publicTier } from "@/lib/design-rating";
 
@@ -103,10 +103,10 @@ export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
 /** Every page of these sites at its live capture (the newest approved one), with full-page shots and block counts, keyed by site id. A page with nothing approved is left out. */
 export async function latestPages(sql: Sql, siteIds: string[]): Promise<Map<string, SiteProfile["pages"]>> {
   const rows = siteIds.length
-    ? await sql`SELECT p.site_id,p.url,p.type,p.title,c.captured_at,c.desktop,c.mobile,
+    ? await limited(sql`SELECT p.site_id,p.url,p.type,p.title,c.captured_at,c.desktop,c.mobile,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=c.id) AS blocks
         FROM pages p JOIN captures c ON c.id=p.live_capture_id
-        WHERE p.site_id=ANY(${pgArray(siteIds)}::uuid[]) ORDER BY p.type,p.url`
+        WHERE p.site_id=ANY(${pgArray(siteIds)}::uuid[]) ORDER BY p.type,p.url`)
     : [];
   const bySite = new Map<string, SiteProfile["pages"]>();
   for (const p of rows) {

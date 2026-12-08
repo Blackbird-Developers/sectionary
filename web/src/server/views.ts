@@ -1,5 +1,5 @@
 import type { Plan, ViewCheck } from "@/contracts/api";
-import { database } from "@/server/db";
+import { authDatabase, database } from "@/server/db";
 import { UUID } from "@/server/blocks";
 import { viewLimit } from "@/server/plans";
 
@@ -26,6 +26,6 @@ export async function checkView(viewer: string, blockId: string, plan: Plan | nu
 
 /** Views used today, for the account page. */
 export async function viewsToday(viewer: string): Promise<number> {
-  const [{ used }] = await database()`SELECT count(*)::int AS used FROM block_views WHERE viewer=${viewer} AND day=current_date`;
+  const [{ used }] = await authDatabase()`SELECT count(*)::int AS used FROM block_views WHERE viewer=${viewer} AND day=current_date`;
   return used;
 }
