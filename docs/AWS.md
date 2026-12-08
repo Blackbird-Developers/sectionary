@@ -113,9 +113,12 @@ GitHub environment, and the role trusts those environments and nothing else
 | `production` | Deploy to AWS (`deploy`), Blimp AI | Required reviewers; deployment branches: `main` only |
 | `crawler` | Crawler (`run`) | No reviewers (crawls are started by hand often); deployment branches: `main` only |
 
-A job naming an environment gets an OIDC subject of
-`repo:Blackbird-Developers/sectionary:environment:<name>` instead of
-`...:ref:refs/heads/main`. So the order matters:
+A job naming an environment gets an OIDC subject ending in
+`:environment:<name>` instead of `:ref:refs/heads/main`. GitHub names the
+repository with its owner and repository IDs
+(`repo:Blackbird-Developers@135847721/sectionary@1375576457:...`), so a new
+repository with the same name never matches; copy the subjects exactly. So the
+order matters:
 
 1. A GitHub admin creates both environments as above.
 2. In IAM, the trust policy of `sectionary-github-deploy` gets both

@@ -12,8 +12,8 @@
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
           "token.actions.githubusercontent.com:sub": [
-            "repo:Blackbird-Developers/sectionary:environment:production",
-            "repo:Blackbird-Developers/sectionary:environment:crawler"
+            "repo:Blackbird-Developers@135847721/sectionary@1375576457:environment:production",
+            "repo:Blackbird-Developers@135847721/sectionary@1375576457:environment:crawler"
           ]
         }
       }
