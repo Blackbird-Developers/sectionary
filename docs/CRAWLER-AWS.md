@@ -210,7 +210,8 @@ are done, which failed and which wait. The captures stay on the computer.
   - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` (Setting it up, step
     7). The task gets it only while the repository variable
     `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
-    not start at all, so the key goes in first and the variable after. Without
+    not start at all, so the key goes in first and the variable after, and to
+    take it out the variable goes off first (Setting it up, step 7). Without
     it, `ab-describe` sends nothing, says so, and does not fail.
 - **The image** is `ops/crawler/Dockerfile`, and
   `ops/crawler/Dockerfile.dockerignore` says what goes into it.
@@ -261,7 +262,13 @@ roles, security groups and file systems.
    - after that, add the repository variable `CRAWLER_ANTHROPIC` with the
      value `on`;
    - the first run, `ab-describe --dry-run`, lists what it would send and about
-     what that would cost, and sends nothing. Then `ab-describe`.
+     what that would cost, and sends nothing. Then `ab-describe`;
+   - to take the key out later, keep this order: set `CRAWLER_ANTHROPIC` to
+     `off`, run the Crawler workflow once (any command, `crawl --report` will
+     do) so a revision of `sectionary-crawler` without the key is registered,
+     and only then remove the key from the secret. Instant retakes start the
+     newest revision, and one that names a key the secret lacks does not
+     start. A new key goes in with `--claude-key`, as above.
 
 ## Cost
 
