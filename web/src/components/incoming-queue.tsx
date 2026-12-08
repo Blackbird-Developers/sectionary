@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Check, RotateCcw, Undo2, X } from "lucide-react"
 import type { Block } from "@/contracts/block";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { BlockCompare, matchCut } from "@/components/block-compare";
 import { FlagControl } from "@/components/flag-control";
 import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
 import { PileCards, type Pile } from "@/components/pile-cards";
@@ -358,6 +359,10 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [picked, setPicked] = useState<{ cut: IncomingCut; block: Block | null } | null>(null);
+  // Block by block against the live capture: at which width, which incoming block and which live block beside it.
+  // Null, or another width than the one shown: the whole page.
+  const [comparing, setCompare] = useState<{ vp: "desktop" | "mobile"; at: number; liveAt: number | null } | null>(null);
+  const compare = comparing?.vp === vp ? comparing : null;
   const noteRef = useRef<HTMLInputElement>(null);
   const status = result?.status ?? page.status;
 
@@ -382,6 +387,28 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
     } finally { setBusy(false); }
   }, [page.id, onDecided, load]);
 
+  // A block picked, for its flag control in the side panel (the same review a flag on the wall opens; staff may read a waiting capture's blocks).
+  const choose = useCallback((cut: IncomingCut) => {
+    setPicked({ cut, block: null });
+    fetch(`/api/blocks/${cut.id}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((block: Block | null) => setPicked((p) => (p?.cut.id === cut.id ? { cut, block } : p)), () => {});
+  }, []);
+  // Incoming block `at` beside a live block: the given one, or the one most like it.
+  const compareAt = useCallback((at: number, liveAt?: number | null) => {
+    const cuts = detail?.[vp].cuts ?? [];
+    if (!cuts[at]) return;
+    setCompare({ vp, at, liveAt: liveAt !== undefined ? liveAt : matchCut(cuts, at, detail?.liveViews?.[vp].cuts ?? []) });
+    choose(cuts[at]);
+  }, [detail, vp, choose]);
+  const stepCompare = useCallback((step: number) => { if (compare) compareAt(compare.at + step); }, [compare, compareAt]);
+  const pick = (cut: IncomingCut) => compareAt(detail?.[vp].cuts.findIndex((c) => c.id === cut.id) ?? -1);
+  // A live block clicked: beside the incoming block most like it.
+  const pickLive = (cut: IncomingCut) => {
+    const live = detail?.liveViews?.[vp].cuts ?? [];
+    const liveAt = live.findIndex((c) => c.id === cut.id);
+    const at = matchCut(live, liveAt, detail?.[vp].cuts ?? []);
+    if (at != null) compareAt(at, liveAt);
+  };
+
   const approve = useCallback(() => { if (status !== "approved" && !busy) void send({ decision: "approve" }); }, [status, busy, send]);
   const start = useCallback((decision: "reject" | "retake") => { if (status !== (decision === "reject" ? "rejected" : "retake") && !busy) setAsk({ decision, note: "", confirm: [], warned: [] }); }, [status, busy]);
 
@@ -395,6 +422,12 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
       }
       const key = event.key.toLowerCase();
       const run = (fn: () => void) => { event.preventDefault(); fn(); };
+      // Block by block, the arrows walk the blocks and Esc goes back to the whole page (not out of Incoming).
+      if (compare && (key === "escape" || key.startsWith("arrow"))) {
+        event.stopPropagation();
+        if (key === "escape") return run(() => setCompare(null));
+        return run(() => stepCompare(key === "arrowright" || key === "arrowdown" ? 1 : -1));
+      }
       if (key === "a") run(approve);
       else if (key === "r") run(() => start("retake"));
       else if (key === "x") run(() => start("reject"));
@@ -405,24 +438,23 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [approve, start, onMove, ask]);
-
-  const pick = (cut: IncomingCut) => {
-    setPicked({ cut, block: null });
-    // The block as the app knows it, for the same review a flag on the wall opens (staff may read a waiting capture's blocks).
-    fetch(`/api/blocks/${cut.id}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((block: Block | null) => setPicked((p) => (p?.cut.id === cut.id ? { cut, block } : p)), () => {});
-  };
+  }, [approve, start, onMove, ask, compare, stepCompare]);
 
   const live = detail?.liveViews?.[vp] ?? null;
   return (
     <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_360px] lg:grid-rows-1">
       <div className="min-h-0 overflow-y-auto p-4">
-        {!detail ? <p className="p-10 text-center text-[14px] text-muted-foreground">{error ?? "Loading the page…"}</p> : (
+        {!detail ? <p className="p-10 text-center text-[14px] text-muted-foreground">{error ?? "Loading the page…"}</p> : compare ? (
+          <BlockCompare cuts={detail[vp].cuts} liveCuts={live?.cuts ?? null} at={compare.at} liveAt={compare.liveAt} mobile={vp === "mobile"}
+            incomingLabel={page.isLive || result?.live ? "This capture (live)" : status === "pending" ? `Incoming · ${date(page.capturedAt)}` : `${STATUS_WORD[status]} · ${date(page.capturedAt)}`}
+            liveLabel={page.live ? `Live now · ${date(page.live.capturedAt)}` : "Live now"}
+            onAt={(at) => compareAt(at)} onLiveAt={(liveAt) => compareAt(compare.at, liveAt)} onClose={() => setCompare(null)} />
+        ) : (
           <div className={cn("grid gap-4", live && "md:grid-cols-2")}>
             {live && (
               <figure className="flex min-w-0 flex-col gap-2">
                 <figcaption className="text-[12px] font-medium text-muted-foreground">Live now · captured {date(page.live!.capturedAt)} · {count(live.cuts.length, "block")}</figcaption>
-                <Cuts view={live} width={vp === "mobile" ? 390 : 1440} picked={null} />
+                <Cuts view={live} width={vp === "mobile" ? 390 : 1440} picked={null} onPick={pickLive} />
               </figure>
             )}
             <figure className={cn("flex min-w-0 flex-col gap-2", !live && "mx-auto w-full", !live && (vp === "mobile" ? "max-w-sm" : "max-w-4xl"))}>
@@ -517,7 +549,7 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
               </div>
               <p className="text-[12px] text-pretty text-muted-foreground">
                 {status === "approved" ? (detail?.takedown.length ? "This is the only approved capture of the page: Reject or Retake takes the page off the site, and asks you to confirm." : "Reject or Retake takes this capture down; the page shows its older approved capture again, if it has one.")
-                  : "Approve shows the page to users, whole. Click a block cut to hide it from the wall or fix its type first. Arrows move; Esc closes."}
+                  : "Approve shows the page to users, whole. Click a block, on either side, to compare it with the live page's block by block, and to hide it from the wall or fix its type first. Arrows move; Esc closes."}
               </p>
             </>
           )}
