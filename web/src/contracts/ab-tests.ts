@@ -129,3 +129,38 @@ export type AbTrace = {
   /** The group that still lists it (Intelligems: an exclusion group's name). */
   group: string | null;
 };
+
+/**
+ * What one variation does, in plain words (additive). Written by Claude from the variation's own part of the
+ * tool's configuration: its code, styles, text edits and redirects, with the test's version names
+ * (platform/src/ab-describe.ts, run after ab-import). Kept on the variation (ab_variations.described,
+ * migration 0037), never by the tests pass. No class name, selector, address or code in any of it.
+ */
+export type AbDescribed = {
+  /** One sentence: what a shopper sees differently in this version. Empty when Claude could not tell, or declined. */
+  summary: string;
+  /** Each change: the part of the page and what happens to it. */
+  items: AbDescribedItem[];
+  /**
+   * Whether any change shows or alters a price, a discount, a shipping cost or an offer. Such a description
+   * is kept but never shown, like the price, shipping and offer tests themselves.
+   */
+  pricing: boolean;
+  /**
+   * SHA-256 of what it was written from: the variation's part of the configuration, the test's name and pages,
+   * the version names, the prompt's version and the model. A variation is described again when it changes.
+   */
+  hash: string;
+  /** The model that wrote it, and when (ISO 8601). */
+  model: string;
+  at: string;
+};
+
+export type AbDescribedItem = {
+  /** The part of the page, in plain words: "Add to cart button", "the headline at the top". */
+  part: string;
+  /** What happens to it: "turns green", "reads 'Shop the collection' instead". */
+  change: string;
+  /** Colours the change sets, as #rrggbb, when its styles or code name them. */
+  colors: string[];
+};
