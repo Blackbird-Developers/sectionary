@@ -20,6 +20,7 @@ import type {
   AbChangeShown, AbOutcome, AbPageKind, AbTestBlock, AbTestKind, AbTestShown, AbTestStore, AbVariationShown, AbWhere, BlockTests, LibraryTestFacet, LibraryTestShown,
   LibraryTests, SiteTestShown, SiteTests, SiteTestsSummary,
 } from "@/contracts/api";
+import { cleanDescribed, DESCRIBED_KINDS, type DescribedWords } from "./ab-described.ts";
 
 /** A row of ab_tests_shown, read with care: every JSON column is checked, nothing is taken on trust. */
 export type ShownTest = {
@@ -32,8 +33,11 @@ export type ShownTest = {
   firstLiveAt: Date;
   lastSeenAt: Date;
   endedAt: Date | null;
-  /** id: ours for the variation (not the tool's), which pictures of it carry. */
-  variations: { id: string | null; name: string; control: boolean; share: number | null; changes: AbChange[] }[];
+  /**
+   * id: ours for the variation (not the tool's), which pictures of it carry. described: what it does in plain words
+   * (platform's ab-describe), checked again here (lib/ab-described.ts); null when there is none to show.
+   */
+  variations: { id: string | null; name: string; control: boolean; share: number | null; changes: AbChange[]; described: DescribedWords | null }[];
 };
 
 /**
@@ -113,6 +117,7 @@ export function shownTest(row: Record<string, unknown>): ShownTest | null {
     control: v.control === true,
     share: typeof v.share === "number" && Number.isFinite(v.share) ? v.share : null,
     changes: (Array.isArray(v.changes) ? v.changes : []).filter((c): c is AbChange => isObj(c) && typeof c.kind === "string"),
+    described: cleanDescribed(v.described),
   }));
   if (variations.some((v) => v.changes.some((c) => HELD_BACK.has(c.kind)))) return null;
   return {
@@ -398,7 +403,10 @@ export const daysSeen = (from: Date, to: Date) => Math.max(1, Math.floor(to.getT
 
 const toolLabel = (tool: string) => TOOL_LABEL[tool as AbToolName] ?? (tool ? tool[0].toUpperCase() + tool.slice(1) : "A testing tool");
 
-/** Each version as it may be shown, with the picture Blimp made of it when there is one. */
+/**
+ * Each version as it may be shown, with the picture Blimp made of it when there is one. A description in plain words
+ * stands in for the notes it says more than ("Restyles part of the page"); text changes and another theme stay.
+ */
 function variationsShown(test: ShownTest, pictures: Map<string, VersionShot>): AbVariationShown[] {
   return test.variations.map((v, i) => {
     const shot = v.id ? pictures.get(v.id) : undefined;
@@ -406,8 +414,9 @@ function variationsShown(test: ShownTest, pictures: Map<string, VersionShot>): A
       name: clip(v.name.replace(/\s+/g, " ").trim(), 80) || (v.control ? "Control" : `Variation ${String.fromCharCode(65 + (i % 26))}`),
       control: v.control,
       share: v.share,
-      changes: changesShown(v.changes),
+      changes: changesShown(v.described ? v.changes.filter((c) => !DESCRIBED_KINDS.has(c.kind)) : v.changes),
       picture: shot ? { src: shot.src, thumb: shot.thumb, width: shot.width, height: shot.height } : null,
+      described: v.described,
     };
   });
 }

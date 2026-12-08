@@ -27,11 +27,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ host
       WHERE s.host=${host.toLowerCase()} AND p.url=${url} AND ${LIVE(sql)}
       ORDER BY b.viewport, b.block_index, b.id`;
     const blocks = rows.map((r) => ({ ...toBlock(r), top: r.top as number }));
-    const [capture] = await sql`SELECT c.desktop, c.mobile FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+    const [capture] = await sql`SELECT c.id, c.desktop, c.mobile FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
       WHERE s.host=${host.toLowerCase()} AND p.url=${url} AND ${LIVE(sql)} LIMIT 1`;
     return { body: {
       desktop: blocks.filter((b) => b.viewport === "desktop"), mobile: blocks.filter((b) => b.viewport === "mobile"),
-      shots: { desktop: shotsOf(capture?.desktop as StoredViewport), mobile: shotsOf(capture?.mobile as StoredViewport) },
+      shots: { desktop: shotsOf(capture?.desktop as StoredViewport, capture?.id as string), mobile: shotsOf(capture?.mobile as StoredViewport, capture?.id as string) },
     } };
     }, request);
   } catch (error) { return apiError(error); }

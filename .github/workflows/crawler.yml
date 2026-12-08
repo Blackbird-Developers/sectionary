@@ -99,13 +99,17 @@ jobs:
           IMAGE: ${{ steps.image.outputs.image }}
           EFS: ${{ vars.CRAWLER_EFS }}
           ACCESS_POINT: ${{ vars.CRAWLER_EFS_ACCESS_POINT }}
+          # "on" once the secret holds Claude's key too (bash crawler-setup.sh --claude-key), for ab-describe.
+          CLAUDE: ${{ vars.CRAWLER_ANTHROPIC }}
         run: |
           # The secret sectionary/crawler holds DATABASE_URL, the database the importer writes to, and FIRECRAWL_API_KEY,
           # the harvester's. ECS wants its full ARN, which ends in a suffix AWS picked, so it is looked up here: the ARN
-          # only, never the values. Each secret in the task is that key of it.
+          # only, never the values. Each secret in the task is that key of it. ANTHROPIC_API_KEY, which ab-describe uses,
+          # is added only while CRAWLER_ANTHROPIC is on: a task naming a key its secret lacks does not start at all.
           secret=$(aws secretsmanager describe-secret --secret-id sectionary/crawler --query ARN --output text)
-          jq --arg image "$IMAGE" --arg secret "$secret" --arg efs "$EFS" --arg ap "$ACCESS_POINT" '
+          jq --arg image "$IMAGE" --arg secret "$secret" --arg efs "$EFS" --arg ap "$ACCESS_POINT" --arg claude "$CLAUDE" '
             .containerDefinitions[0].image = $image
+            | if $claude == "on" then .containerDefinitions[0].secrets += [{ name: "ANTHROPIC_API_KEY" }] else . end
             | .containerDefinitions[0].secrets |= map(.valueFrom = "\($secret):\(.name)::")
             | .volumes[0].efsVolumeConfiguration.fileSystemId = $efs
             | .volumes[0].efsVolumeConfiguration.authorizationConfig.accessPointId = $ap' \
@@ -244,6 +248,10 @@ jobs:
           # Chromium starts, with what it needs from Debian. No network: the wall cases are set as the page's content.
           start works wall-check
           printed "wall cases pass"
+          # Captures run in Google Chrome, which plays H.264 (src/capture-browser.ts): without it most stores' videos
+          # never start and get no clip. Also says whether Playwright's Chromium does, for the record.
+          start works codec-check
+          printed "H.264 plays"
 
           # These stop at the settings or input they lack here, with their own message. By then all they import has
           # loaded: a file or package missing from the image would have stopped them sooner.
@@ -257,7 +265,7 @@ jobs:
           printed "No tests pass at"
           start stops queue-copy-in
           printed "Where is the computer's queue?"
-          for command in import retakes recipes ab-library ab-import ab-report retake-run retake-dispatch; do
+          for command in import retakes recipes ab-library ab-import ab-report ab-describe retake-run retake-dispatch; do
             start stops "$command"
             printed "DATABASE_URL is required"
           done

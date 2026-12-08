@@ -148,6 +148,13 @@ test('the task definition, the workflow and the setup script name the same thing
   assert.match(workflow, /--secret-id sectionary\/crawler /);
   assert.deepEqual(container.secrets.map((s: { name: string }) => s.name), ['DATABASE_URL', 'FIRECRAWL_API_KEY']);
   assert.match(setup, /'\{DATABASE_URL: \$db, FIRECRAWL_API_KEY: \$fc\}'/, 'the setup script puts the two keys the task reads in the secret');
+  // Claude's key, for ab-describe: in the task only while CRAWLER_ANTHROPIC is on, which comes after
+  // crawler-setup.sh --claude-key has put it in the secret. A task naming a key its secret lacks does not start.
+  assert.match(workflow, /CLAUDE: \$\{\{ vars\.CRAWLER_ANTHROPIC \}\}/);
+  assert.match(workflow, /if \$claude == "on" then \.containerDefinitions\[0\]\.secrets \+= \[\{ name: "ANTHROPIC_API_KEY" \}\] else \. end\r?\n *\| \.containerDefinitions\[0\]\.secrets \|= map/,
+    'the key is added before every secret gets its valueFrom');
+  assert.match(setup, /--claude-key\) CLAUDE_KEY=yes/);
+  assert.match(setup, /jq '\. \+ \{ANTHROPIC_API_KEY: env\.KEY\}'/, 'crawler-setup.sh --claude-key adds the key the task reads, beside what is there');
   assert.deepEqual(container.mountPoints, [{ sourceVolume: task.volumes[0].name, containerPath: '/mnt/crawler', readOnly: false }]);
   assert.equal(task.volumes[0].efsVolumeConfiguration.transitEncryption, 'ENABLED');
   assert.equal(container.stopTimeout, 120);
@@ -187,7 +194,7 @@ test('a pull request that changes what goes into the image builds it as a run wo
   assert.match(workflow, /^ {4}if: github\.event_name == 'pull_request'\r?$/m);
   for (const start of [
     "start works npm run crawl -- --report '&&' crawl --stop", 'start works wall-check', 'start stops image-process data', 'start stops hello-capture',
-    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report retake-run retake-dispatch; do',
+    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report ab-describe retake-run retake-dispatch; do',
   ]) {
     assert.ok(workflow.includes(start), `the pull request check has: ${start}`);
   }
@@ -210,7 +217,7 @@ test('run.ts reads a command as npm run does, and refuses what needs a shell', (
   assert.deepEqual(steps('import ../data --rule-hides'), [{ name: 'import', args: ['../data', '--rule-hides'], folder: 'platform' }]);
   assert.deepEqual(steps('retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data').map((s) => [s.name, s.folder]),
     [['retakes', 'platform'], ['crawl', 'root'], ['image-process', 'root'], ['import', 'platform']]);
-  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report, retake-run, retake-dispatch\./);
+  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report, ab-describe, retake-run, retake-dispatch\./);
   assert.throws(() => steps('crawl &&'), /A command is missing next to &&/);
   assert.throws(() => steps('crawl ; rm -rf data'), /";" needs a shell/);
   assert.throws(() => steps('crawl --report > out.txt'), /">" needs a shell/);

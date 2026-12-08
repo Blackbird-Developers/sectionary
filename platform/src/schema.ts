@@ -244,6 +244,8 @@ export const abVariations = pgTable("ab_variations", {
   id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").notNull().references(() => abExperiments.id, { onDelete: "cascade" }),
   toolId: text("tool_id").notNull(), name: text("name").notNull(), control: boolean("control").notNull().default(false), share: real("share"),
   changes: jsonb("changes").notNull().default([]),
+  // What the version does, in plain words (migration 0037): written by ab-describe, never by the importer.
+  described: jsonb("described"),
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull(), lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(), ...timestamps,
 }, (t) => [uniqueIndex("ab_variations_experiment_tool_id_uidx").on(t.experimentId, t.toolId)]);
 

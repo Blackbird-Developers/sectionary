@@ -77,6 +77,8 @@ jobs:
         working-directory: web
       - run: npm run account:acceptance
         working-directory: web
+      - run: npm run ab:acceptance
+        working-directory: web
       - run: npm run boards:acceptance
         working-directory: web
       - run: npm run review:acceptance

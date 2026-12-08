@@ -49,10 +49,11 @@ export async function findBlockTests(id: string, opts: { any?: boolean } = {}): 
   }
   // Live tests, ended ones for ENDED_LISTED_DAYS, and an ended one pictured on this page for good, those first.
   const pictured = [...new Set(shots.map((s) => s.testId))];
-  const isPictured = () => (pictured.length ? sql`id = ANY(${pgArray(pictured)}::uuid[])` : sql`false`);
+  // With nothing pictured there is no "pictured first": Postgres refuses a bare `false` in ORDER BY (a 500 on 8 Dec 2026).
+  const isPictured = () => sql`id = ANY(${pgArray(pictured)}::uuid[])`;
   const rows = await sql`SELECT id, tool, type, status, pages, audience, first_live_at, last_seen_at, ended_at, variations FROM ab_tests_shown
-    WHERE host=${host} AND (status='live' OR ended_at > now() - make_interval(days => ${ENDED_LISTED_DAYS}) OR ${isPictured()})
-    ORDER BY ${isPictured()} DESC, last_seen_at DESC LIMIT 50`;
+    WHERE host=${host} AND (status='live' OR ended_at > now() - make_interval(days => ${ENDED_LISTED_DAYS})${pictured.length ? sql` OR ${isPictured()}` : sql``})
+    ORDER BY ${pictured.length ? sql`(${isPictured()}) DESC,` : sql``} last_seen_at DESC LIMIT 50`;
   const tests = rows.map((r) => shownTest(r)).filter((t): t is ShownTest => t !== null);
   // What each ended test left on the store's pages, to say what the store kept and whether this block came out of it.
   const after = await afterBlocks(sql, tests.filter((t) => t.status === "ended").map((t) => ({ testId: t.id, siteId: String(block.site_id) })));

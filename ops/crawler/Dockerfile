@@ -20,10 +20,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY package.json package-lock.json ./
 # tsx, which runs the TypeScript as npm run does, is a dev dependency: install those too. Chromium goes where every
-# user finds it, with the system libraries and fonts it needs; playwright is pinned in package.json.
+# user finds it, with the system libraries and fonts it needs; playwright is pinned in package.json. Google Chrome too:
+# captures run in it (CRAWLER_BROWSER below, src/capture-browser.ts) because Chromium on Linux cannot play H.264, the
+# format of most stores' videos, so they never started and got no clip. The checks keep Playwright's Chromium.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN npm ci --no-audit --no-fund \
- && npx playwright install --with-deps chromium \
+ && npx playwright install --with-deps chromium chrome \
  && rm -rf /var/lib/apt/lists/* && npm cache clean --force
 COPY platform/package.json platform/package-lock.json ./platform/
 RUN cd platform && npm ci --no-audit --no-fund && npm cache clean --force
@@ -57,6 +59,7 @@ RUN mkdir -p /mnt/crawler && chown node:node /mnt/crawler /app \
 # and the queue keeps a journal that works there (QUEUE_JOURNAL_MODE, src/queue.ts).
 ARG CRAWLER_COMMIT=""
 ENV CRAWLER_COMMIT=$CRAWLER_COMMIT \
+    CRAWLER_BROWSER=chrome \
     CRAWLER_STATE=/mnt/crawler \
     CRAWL_TMP=/tmp/crawl \
     QUEUE_JOURNAL_MODE=DELETE
