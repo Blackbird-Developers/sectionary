@@ -8,8 +8,8 @@ run-name: npm run ai -- ${{ inputs.command }}
 #
 # It builds this commit's image (platform/Dockerfile) unless ECR has it already, registers
 # ops/aws/blimp-ai-task.json with that image and the databases' secret's ARN, runs the task once, prints its log as
-# it comes, and fails when the command does. Cancelling the run stops the task too. Only main's code runs: the
-# deploy role it signs in as trusts main and nothing else. No AWS keys are stored in GitHub, it signs in through
+# it comes, and fails when the command does. Cancelling the run stops the task too. Only main's code runs, once a
+# reviewer approves: the deploy role trusts the production environment. No AWS keys are stored in GitHub, it signs in through
 # OIDC. Off until the repository variable AI_SUBNETS is set (docs/AI.md, What Ben sets up in AWS).
 on:
   workflow_dispatch:
@@ -26,6 +26,8 @@ permissions:
 jobs:
   run:
     name: npm run ai -- ${{ inputs.command }}
+    # Reads the databases' secret, so a reviewer approves each run (docs/AWS.md, GitHub environments).
+    environment: production
     if: vars.AI_SUBNETS != ''
     runs-on: ubuntu-latest
     timeout-minutes: 360

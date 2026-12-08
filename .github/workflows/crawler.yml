@@ -11,8 +11,8 @@ run-name: "crawler: ${{ inputs.command || 'image check' }}"
 # prints its log as it comes. A run fails when its command does. Cancelling the run stops the task the way Ctrl+C stops a
 # crawl: the pages in flight finish first (ECS waits two minutes at most). GitHub ends a job after six hours, so after
 # five hours and forty minutes the run stops following and the task carries on by itself: `crawl --report` says how it
-# is doing, and `crawl --stop` stops it. Only main's code runs: the deploy role it signs in as trusts main and nothing
-# else, through OIDC, with no AWS keys in GitHub. Off until the repository variable CRAWLER_SUBNETS is set
+# is doing, and `crawl --stop` stops it. Only main's code runs: the deploy role it signs in as trusts the crawler
+# environment, which only main may use, through OIDC, with no AWS keys in GitHub. Off until the repository variable CRAWLER_SUBNETS is set
 # (docs/CRAWLER-AWS.md, Setting it up).
 #
 # On a pull request that changes what goes into the image, the job `image` checks it before it reaches main, without
@@ -53,6 +53,8 @@ permissions:
 jobs:
   run:
     name: "crawler: ${{ inputs.command }}"
+    # Only main may use this environment, and the deploy role trusts nothing else (docs/AWS.md, GitHub environments).
+    environment: crawler
     if: github.event_name == 'workflow_dispatch' && vars.CRAWLER_SUBNETS != ''
     permissions:
       id-token: write
