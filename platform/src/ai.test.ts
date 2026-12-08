@@ -102,9 +102,9 @@ before(async () => {
 after(async () => { await sql.end(); await ai.end(); await local.stop(); await aiLocal.stop(); });
 
 test("the model's database has its own migrations, each applied once, and the app's database has none of its tables", async () => {
-  assert.deepEqual(await migrateAiDb(ai), { applied: [], had: ["0001_versions.sql"] }, "a second run applies nothing");
-  assert.deepEqual((await ai`SELECT name FROM ai_migrations`).map((r) => r.name), ["0001_versions.sql"]);
-  for (const table of ["ai_models", "ai_benchmarks", "ai_model_events"]) {
+  assert.deepEqual(await migrateAiDb(ai), { applied: [], had: ["0001_versions.sql", "0002_checks.sql"] }, "a second run applies nothing");
+  assert.deepEqual((await ai`SELECT name FROM ai_migrations ORDER BY name`).map((r) => r.name), ["0001_versions.sql", "0002_checks.sql"]);
+  for (const table of ["ai_models", "ai_benchmarks", "ai_model_events", "ai_checks"]) {
     const [{ here }] = await sql`SELECT to_regclass(${table}) IS NOT NULL AS here`;
     assert.equal(here, false, `${table} is not in the app's database`);
   }
@@ -113,7 +113,7 @@ test("the model's database has its own migrations, each applied once, and the ap
   assert.match(AI_MIGRATIONS_DIR.replaceAll("\\", "/"), /platform\/ai-db$/);
 
   // The reader, what the web app's page of versions will read as, reads every table and writes none.
-  for (const table of ["ai_models", "ai_benchmarks", "ai_model_events"]) {
+  for (const table of ["ai_models", "ai_benchmarks", "ai_model_events", "ai_checks"]) {
     const [rights] = await ai`SELECT has_table_privilege('blimp_ai_reader', ${table}, 'SELECT') AS reads,
       has_table_privilege('blimp_ai_reader', ${table}, 'INSERT, UPDATE, DELETE, TRUNCATE') AS writes`;
     assert.deepEqual({ ...rights }, { reads: true, writes: false }, table);

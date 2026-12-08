@@ -1,5 +1,7 @@
 // Training a version of Blimp's model in SageMaker (docs/AI.md): `npm run ai -- train` starts a training job, and
-// `npm run ai -- job` follows it, then registers the version it made.
+// `npm run ai -- job` follows it, then registers the version it made. A version that is trained already answers
+// items in a job of the same kind that trains nothing (predictingJob): new blocks for `npm run ai -- check`, and a
+// new snapshot's test items when the weekly round scores a trained live version on it (ai-round.ts).
 //
 // A training job runs platform/trainer/job.py in AWS's PyTorch image, on a machine with a GPU. It reads the
 // snapshot from S3, fetches the base model from Hugging Face at its pinned revision, trains, has the new version
@@ -34,6 +36,8 @@ const IMAGE_ACCOUNT = "763104351884";
 export const INSTANCE = "ml.g5.xlarge";
 /** A job that runs longer than this is stopped: training and answering should take a fraction of it. */
 export const MAX_HOURS = 8;
+/** A job that only answers is stopped after this: a day's new blocks take well under an hour. */
+export const PREDICT_HOURS = 3;
 
 /** Where the model's files are, and the role SageMaker trains as. */
 export type AwsSettings = Store & { role: string };
@@ -97,23 +101,41 @@ export function trainSettings(option: (name: string) => string | undefined, flag
   return { options, instance, hours: hours ?? MAX_HOURS };
 }
 
+/** Files a job reads, from S3: SageMaker puts them in /opt/ml/input/data/<name>/ before job.py starts. */
+export type Channel = {
+  ChannelName: string;
+  DataSource: { S3DataSource: { S3DataType: "S3Prefix"; S3Uri: string; S3DataDistributionType: "FullyReplicated" } };
+  InputMode: "File";
+};
+const channel = (name: string, uri: string): Channel => ({
+  ChannelName: name, DataSource: { S3DataSource: { S3DataType: "S3Prefix", S3Uri: uri, S3DataDistributionType: "FullyReplicated" } }, InputMode: "File",
+});
+
 /** The part of SageMaker's CreateTrainingJob request that Blimp uses. */
 export type TrainingJobRequest = {
   TrainingJobName: string;
   RoleArn: string;
   AlgorithmSpecification: { TrainingImage: string; TrainingInputMode: "File" };
   HyperParameters: Record<string, string>;
-  InputDataConfig: {
-    ChannelName: string;
-    DataSource: { S3DataSource: { S3DataType: "S3Prefix"; S3Uri: string; S3DataDistributionType: "FullyReplicated" } };
-    InputMode: "File";
-  }[];
+  InputDataConfig: Channel[];
   OutputDataConfig: { S3OutputPath: string };
   ResourceConfig: { InstanceType: string; InstanceCount: number; VolumeSizeInGB: number };
   StoppingCondition: { MaxRuntimeInSeconds: number };
   Environment: Record<string, string>;
   Tags: { Key: string; Value: string }[];
 };
+
+/**
+ * job.py's options and what SageMaker's own tools add, each JSON-encoded the way those tools send them, so job.py
+ * gets them back as they were.
+ */
+function hyperParameters(s: AwsSettings, job: string, options: Record<string, string | number>): Record<string, string> {
+  const sagemaker = {
+    sagemaker_program: "job.py", sagemaker_submit_directory: `s3://${s.bucket}/${codeKey(job)}`, sagemaker_region: s.region,
+    sagemaker_job_name: job, sagemaker_container_log_level: 20,
+  };
+  return Object.fromEntries(Object.entries({ ...options, ...sagemaker }).map(([key, value]) => [key, JSON.stringify(value)]));
+}
 
 /**
  * The training job for a version: job.py in AWS's PyTorch image, the snapshot as its "snapshot" channel. The
@@ -130,25 +152,42 @@ export function trainingJob(o: {
     ...(t.limit ? { limit: t.limit } : {}),
     ...(t.imageBase ? { image_base: t.imageBase } : {}),
   };
-  const sagemaker = {
-    sagemaker_program: "job.py", sagemaker_submit_directory: `s3://${s.bucket}/${codeKey(o.job)}`, sagemaker_region: s.region,
-    sagemaker_job_name: o.job, sagemaker_container_log_level: 20,
-  };
   return {
     TrainingJobName: o.job,
     RoleArn: s.role,
     AlgorithmSpecification: { TrainingImage: imageUri(s.region), TrainingInputMode: "File" },
-    HyperParameters: Object.fromEntries(Object.entries({ ...options, ...sagemaker }).map(([key, value]) => [key, JSON.stringify(value)])),
-    InputDataConfig: [{
-      ChannelName: "snapshot",
-      DataSource: { S3DataSource: { S3DataType: "S3Prefix", S3Uri: snapshotUri(s, o.snapshot), S3DataDistributionType: "FullyReplicated" } },
-      InputMode: "File",
-    }],
+    HyperParameters: hyperParameters(s, o.job, options),
+    InputDataConfig: [channel("snapshot", snapshotUri(s, o.snapshot))],
     OutputDataConfig: { S3OutputPath: jobsUri(s) },
     ResourceConfig: { InstanceType: o.instance ?? INSTANCE, InstanceCount: 1, VolumeSizeInGB: 60 },
     StoppingCondition: { MaxRuntimeInSeconds: Math.round((o.hours ?? MAX_HOURS) * 3600) },
     Environment: { HF_HUB_DISABLE_TELEMETRY: "1" },
     Tags: [{ Key: "blimp-model", Value: o.version }, { Key: "blimp-snapshot", Value: o.snapshot }],
+  };
+}
+
+/**
+ * A job in which a trained version answers items and learns nothing: job.py --predict_only 1, on the same machine
+ * and image as training. Its weights (the model.tar.gz of the job that trained it) are the "model" channel, and the
+ * items the test.jsonl under `items`, a check's new blocks or a snapshot. It leaves predictions.jsonl alone in the
+ * job's output.tar.gz, where getPredictions reads it. Its base model and options are the version's own, from the
+ * blimp-run.json in its weights.
+ */
+export function predictingJob(o: {
+  settings: AwsSettings; job: string; version: string; base: string; artifact: string; items: string; instance?: string; hours?: number;
+}): TrainingJobRequest {
+  const { settings: s } = o;
+  return {
+    TrainingJobName: o.job,
+    RoleArn: s.role,
+    AlgorithmSpecification: { TrainingImage: imageUri(s.region), TrainingInputMode: "File" },
+    HyperParameters: hyperParameters(s, o.job, { base: o.base, predict_only: 1 }),
+    InputDataConfig: [channel("snapshot", o.items), channel("model", o.artifact)],
+    OutputDataConfig: { S3OutputPath: jobsUri(s) },
+    ResourceConfig: { InstanceType: o.instance ?? INSTANCE, InstanceCount: 1, VolumeSizeInGB: 60 },
+    StoppingCondition: { MaxRuntimeInSeconds: Math.round((o.hours ?? PREDICT_HOURS) * 3600) },
+    Environment: { HF_HUB_DISABLE_TELEMETRY: "1" },
+    Tags: [{ Key: "blimp-model", Value: o.version }, { Key: "blimp-answers", Value: o.items }],
   };
 }
 
@@ -217,16 +256,30 @@ export async function startTraining(call: AwsJson, s3: S3, s: AwsSettings, recor
   });
   await uploadTrainer(s3, s, record.job);
   await s3.send(new PutObjectCommand({ Bucket: s.bucket, Key: recordKey(record.job), Body: `${JSON.stringify(record, null, 2)}\n`, ContentType: "application/json" }));
+  await createJob(call, request);
+  return request;
+}
+
+/** Start a job in which a trained version answers items (predictingJob): the trainer goes to S3 beside it first. */
+export async function startPredicting(call: AwsJson, s3: S3, s: AwsSettings, o: Omit<Parameters<typeof predictingJob>[0], "settings">): Promise<TrainingJobRequest> {
+  const request = predictingJob({ settings: s, ...o });
+  await uploadTrainer(s3, s, o.job);
+  await createJob(call, request);
+  return request;
+}
+
+/** Ask SageMaker for the job. When it has it already, the call was tried again after the first got through: that job is the one. */
+async function createJob(call: AwsJson, request: TrainingJobRequest): Promise<void> {
+  const instance = request.ResourceConfig.InstanceType;
   try {
     await call("sagemaker", "CreateTrainingJob", request);
   } catch (err) {
     if (err instanceof AwsError && err.code === "ResourceLimitExceeded") {
-      throw new Error(`${err.message}\nThe account may not run an ${record.instance} for training yet: Service Quotas, SageMaker, "${record.instance} for training job usage" (docs/AI.md, What Ben sets up in AWS).`);
+      throw new Error(`${err.message}\nEither another job has the account's ${instance} (one runs at a time: npm run ai -- job <job> --once says how it stands), or the account may not run one for training yet: Service Quotas, SageMaker, "${instance} for training job usage" (docs/AI.md, What Ben sets up in AWS).`);
     }
     if (!(err instanceof AwsError && err.code === "ResourceInUse")) throw err;
-    await describeTraining(call, record.job);
+    await describeTraining(call, request.TrainingJobName);
   }
-  return request;
 }
 
 /** Where SageMaker keeps what a training job prints: a stream for each machine, <job>/algo-1-<time>. */

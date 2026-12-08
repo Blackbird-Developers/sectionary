@@ -39,9 +39,21 @@
 //   npm run ai -- card <v> [--out <file>]         a version's model card: what it is, its scores, its history
 //   npm run ai -- failures [--weeks 8]            problems per week by kind of failure, the most frequent first
 //   npm run ai -- migrate                         give the model's database the tables it lacks (platform/ai-db/)
+//   npm run ai -- round [--by "weekly round"] [--min 100] [--hours 4] [--dry-run]
+//       The weekly round (ai-round.ts): when there are at least --min new decisions since the last trained version,
+//       export, train the next version, score it and the live version on the snapshot, and put it in shadow if it
+//       passes the gate (turn it down if not). It waits while a version is in shadow, for a person to decide on it,
+//       and first takes a version an earlier round trained but did not get to the gate through it, training nothing.
+//       --dry-run counts the new decisions and says what it would do. The Blimp AI workflow runs it every Monday.
+//   npm run ai -- check [--limit 5000] [--hide-at 0.9] [--flag-at 0.6] [--hours 3] [--dry-run]
+//       The daily check (ai-check.ts): every trained version in shadow or live looks at the new blocks it has not
+//       looked at, in a SageMaker job, and what it said is kept. The live one also hides the blocks it is sure of and
+//       flags the ones it is less sure of, in the app, as "Blimp <version>". Then how each version's answers stand
+//       beside people's decisions. Nothing to do until a trained version is in shadow. The workflow runs it daily.
 // --name <model> for a model other than blimp. A <snapshot> is its id: export says it, and reads it from S3.
-// Environment: DATABASE_URL, the app's database, for export and failures; AI_DATABASE_URL, the model's database, for
-// the rest; for export, rules, bench, train and job also AI_BUCKET and AWS_REGION (eu-west-1), and for train
+// Environment: DATABASE_URL, the app's database, for export, failures, round and check (check writes the live
+// version's flags and hides there); AI_DATABASE_URL, the model's database, for the rest; for export, rules, bench,
+// train, job, round and check also AI_BUCKET and AWS_REGION (eu-west-1), and for train, round and check
 // AI_SAGEMAKER_ROLE_ARN. The blimp-ai task has them (ops/aws/blimp-ai-task.json), and its role is what lets it into
 // the bucket and SageMaker.
 
@@ -62,12 +74,14 @@ import {
   trainSettings, type JobRecord,
 } from "./ai-train.js";
 import { awsJson } from "./aws-json.js";
+import { CHECK_DEFAULTS, dailyCheck } from "./ai-check.js";
+import { MIN_NEW_DECISIONS, ROUND_BY, ROUND_HOURS, weeklyRound } from "./ai-round.js";
 import { imageSource } from "./tagger-images.js";
 
 /** Options that take a value: the word after them is not a command word. */
 const VALUED = new Set([
   "name", "clean", "out", "by", "version", "base", "artifact", "dataset", "notes", "notes-file", "card", "to", "note", "early", "weeks",
-  "epochs", "lr", "rank", "limit", "seed", "instance", "hours",
+  "epochs", "lr", "rank", "limit", "seed", "instance", "hours", "min", "hide-at", "flag-at",
 ]);
 
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "error" in r;
@@ -374,6 +388,40 @@ async function main() {
         if (!rows.length) { console.log(`No problems recorded in the last ${weeks} weeks.`); return; }
         console.log(`Problems per week (weeks starting Monday, UTC), the most frequent kinds of failure first:\n`);
         console.log(failureTable(rows, weekStarts(weeks)));
+        return;
+      }
+
+      case "round": {
+        const settings = awsSettings();
+        if (refused(settings)) throw new Error(settings.error);
+        const min = Number(option("min") ?? MIN_NEW_DECISIONS);
+        const hours = Number(option("hours") ?? ROUND_HOURS);
+        if (!Number.isInteger(min) || min < 1) throw new Error("--min takes a whole number of new decisions, 1 or more");
+        if (!(hours > 0 && hours <= 5)) throw new Error("--hours takes the hours training may take, above 0 and at most 5, so the round fits in its six hours");
+        const { client } = aws();
+        const read = imageSource();
+        const r = await weeklyRound(
+          { app: app(), ai: ai(), s3: client, settings, call: calls(), print: (line) => console.log(line), shot: (e) => read(e.thumb ?? e.image) },
+          { name, by: option("by")?.trim() || ROUND_BY, min, hours, dryRun: flag("dry-run") },
+        );
+        if (done(r) && r.outcome === "failed") process.exitCode = 1;
+        return;
+      }
+
+      case "check": {
+        const settings = awsSettings();
+        if (refused(settings)) throw new Error(settings.error);
+        const limit = Number(option("limit") ?? CHECK_DEFAULTS.limit);
+        const hours = Number(option("hours") ?? CHECK_DEFAULTS.hours);
+        const limits = { hideAt: Number(option("hide-at") ?? CHECK_DEFAULTS.limits.hideAt), flagAt: Number(option("flag-at") ?? CHECK_DEFAULTS.limits.flagAt) };
+        if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit takes a whole number of blocks, 1 or more");
+        if (!(hours > 0 && hours <= 5)) throw new Error("--hours takes the hours each version's job may take, above 0 and at most 5");
+        const { client } = aws();
+        const r = await dailyCheck(
+          { app: app(), ai: ai(), s3: client, settings, call: calls(), print: (line) => console.log(line) },
+          { name, limit, limits, hours, dryRun: flag("dry-run") },
+        );
+        if (done(r) && r.some((c) => c.failed)) process.exitCode = 1;
         return;
       }
 
