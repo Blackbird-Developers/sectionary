@@ -68,6 +68,9 @@ export function resetDatabase() {
  */
 export const READ_LIMIT_MS = 20_000;
 
+/** How long a cancelled read has to stop before limited() gives up on it anyway. */
+export const CANCEL_GRACE_MS = 3_000;
+
 /** A read that limited() stopped: the browser left (`gone`), or it ran past its limit (`slow`). */
 export class ReadStopped extends Error {
   readonly why: "gone" | "slow";
@@ -100,24 +103,36 @@ export function forRequest<T>(request: Request, fn: () => T): T {
  * Give it a query no one else awaits, straight from sql`...`: not a fragment
  * that goes inside another query, which must never be cancelled.
  */
-export function limited<T>(query: PromiseLike<T> & { cancel(): unknown }, ms = READ_LIMIT_MS): Promise<T> {
+export function limited<T>(query: PromiseLike<T> & { cancel(): unknown }, ms = READ_LIMIT_MS, grace = CANCEL_GRACE_MS): Promise<T> {
   const signal = requestSignals().getStore();
   // Not sent at all: once a query is sent, a cancel does not keep it off a connection.
   if (signal?.aborted) return Promise.reject(new ReadStopped("gone"));
   return new Promise<T>((resolve, reject) => {
     let stopped: ReadStopped | undefined;
+    let wedged: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      clearTimeout(timer);
+      clearTimeout(wedged);
+      signal?.removeEventListener("abort", onAbort);
+    };
     const stop = (why: ReadStopped) => {
       if (stopped) return;
       stopped = why;
       query.cancel();
+      // A cancel stops what the database is running. A query wedged between the
+      // app and the pooler (8 Dec 2026: the database waiting for the app's next
+      // message, the app waiting for the database's answer) is running nothing,
+      // so it never hears it. Answer anyway: the database ends that session by
+      // itself (transaction_timeout, migration 0036).
+      wedged = setTimeout(() => {
+        console.error(`[db] a read did not stop ${grace / 1000} s after its cancel: its connection looks wedged`);
+        settle();
+        reject(why);
+      }, grace);
     };
     const timer = setTimeout(() => stop(new ReadStopped("slow", ms)), ms);
     const onAbort = () => stop(new ReadStopped("gone"));
     signal?.addEventListener("abort", onAbort, { once: true });
-    const settle = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-    };
     query.then(
       (rows) => { settle(); resolve(rows); },
       (error: unknown) => { settle(); reject(stopped ?? error); },
