@@ -559,10 +559,13 @@ versions. Nothing is visited for it.
   item that still has one.
 - **What the web app shows.** `ab_tests_shown`'s variations carry `described`
   (migration 0037). `AbVariationShown.described` (additive) is `{ summary,
-  items }`, or absent or null in two cases: the version is not described yet,
-  or `pricing` is true. The second is held back like price, shipping and
-  offer tests themselves. When a version has one, its sentences of ours
-  (`note`) give way to it, and the text it swaps stays.
+  items }`, or absent or null in three cases: the version is not described
+  yet; `pricing` is true, held back like price, shipping and offer tests
+  themselves; or nothing is left to show, because Claude could not tell or
+  declined, or every line read as code (`cleanDescribed` drops them).
+  `summary` can be empty while `items` still show: a summary that reads as
+  code is emptied, and the items stay. When a version has one, its sentences
+  of ours (`note`) give way to it, and the text it swaps stays.
 - **Agents.** `blimp_list_ab_tests` gives the same, as `described` on each
   version.
 - **Theme and template versions are left undescribed.** Their configuration

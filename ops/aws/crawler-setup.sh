@@ -2,8 +2,10 @@
 # The crawler in AWS (docs/CRAWLER-AWS.md): everything the sectionary-crawler task needs, in account 944851228389,
 # eu-west-1. Made for AWS CloudShell, run by someone who may create IAM roles, security groups and file systems.
 #
-#   bash crawler-setup.sh --check   says what is there and what it would make; changes nothing and asks nothing
-#   bash crawler-setup.sh           makes what is missing
+#   bash crawler-setup.sh --check        says what is there and what it would make; changes nothing and asks nothing
+#   bash crawler-setup.sh                makes what is missing
+#   bash crawler-setup.sh --claude-key   adds Claude's key to the secret, for ab-describe; asks for it, shows it nowhere,
+#                                        and changes nothing else
 #
 # It may be run again at any time: what exists is left as it is, and only the policies are written again. If the
 # secret sectionary/crawler is not there yet, it first asks for what only a person may type: the address of the
@@ -39,10 +41,12 @@ DEPLOY_ROLE=sectionary-github-deploy
 DISPATCH=sectionary-retake-dispatch
 SESSION=21600
 CHECK=no
+CLAUDE_KEY=no
 case "${1:-}" in
   --check) CHECK=yes ;;
+  --claude-key) CLAUDE_KEY=yes ;;
   "") ;;
-  *) echo "usage: bash crawler-setup.sh [--check]" >&2; exit 2 ;;
+  *) echo "usage: bash crawler-setup.sh [--check | --claude-key]" >&2; exit 2 ;;
 esac
 DIR=$(mktemp -d)
 chmod 700 "$DIR"
@@ -191,6 +195,29 @@ JSON
 step "Account and region"
 [ "$(aws sts get-caller-identity --query Account --output text)" = "$ACCOUNT" ] || fail "this is not account $ACCOUNT"
 note "account $ACCOUNT, region $AWS_REGION"
+
+if [ "$CLAUDE_KEY" = yes ]; then
+  # ab-describe's key (docs/CRAWLER-AWS.md, "What each A/B test version does"), put in the secret the task reads, beside
+  # what is there. The repository variable CRAWLER_ANTHROPIC is set to on only after this: a task that names a key its
+  # secret lacks does not start at all.
+  step "Claude's key, in the secret $SECRET"
+  aws secretsmanager describe-secret --secret-id "$SECRET" >/dev/null 2>&1 || fail "there is no secret $SECRET yet: run bash crawler-setup.sh first"
+  note "An Anthropic API key of the Sectionary workspace (console.anthropic.com, docs/OPS.md)."
+  read -rsp "   Paste ANTHROPIC_API_KEY (not shown): " CLAUDE; echo
+  CLAUDE=$(trimmed "$CLAUDE")
+  case $CLAUDE in sk-ant-?*) ;; *) fail "that does not look like an Anthropic key (sk-ant-...); nothing was changed" ;; esac
+  # The key reaches jq through its environment, so it is on no command line.
+  (umask 077 && aws secretsmanager get-secret-value --secret-id "$SECRET" --query SecretString --output text \
+    | KEY=$CLAUDE jq '. + {ANTHROPIC_API_KEY: env.KEY}' > "$DIR/secret.json")
+  jq -e 'has("DATABASE_URL") and (.ANTHROPIC_API_KEY | startswith("sk-ant-"))' "$DIR/secret.json" >/dev/null \
+    || fail "the secret could not be read as it should be; nothing was changed"
+  aws secretsmanager put-secret-value --secret-id "$SECRET" --secret-string "file://$DIR/secret.json" >/dev/null
+  rm -f "$DIR/secret.json"
+  unset CLAUDE
+  note "ANTHROPIC_API_KEY is in $SECRET now (not shown), beside what was there"
+  step "Done. Next, in GitHub: the repository variable CRAWLER_ANTHROPIC, set to on (Settings > Secrets and variables > Actions > Variables)."
+  exit 0
+fi
 [ "$(aws ecs describe-clusters --clusters sectionary --query 'clusters[0].status' --output text 2>/dev/null)" = ACTIVE ] \
   || fail "the ECS cluster sectionary is not there"
 note "ECS cluster sectionary is there"

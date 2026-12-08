@@ -13,10 +13,11 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ArrowRight, Camera, FlaskConical, PackageCheck } from "lucide-react";
-import type { AbOutcome, AbTestBlock, AbTestShown, AbVariationShown, AbWhere, BlockTests } from "@/contracts/api";
+import type { AbDescribedShown, AbOutcome, AbTestBlock, AbTestShown, AbVariationShown, AbWhere, BlockTests } from "@/contracts/api";
 import { ProOnly } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { API_MODE, assetUrl } from "@/lib/data-source";
+import { hexColor } from "@/lib/ab-described";
 import { wordDiff } from "@/lib/ab-tests";
 import { cn } from "@/lib/utils";
 
@@ -276,6 +277,7 @@ const SIDE_COLUMNS: Record<number, string> = { 2: "sm:grid-cols-2", 3: "sm:grid-
 export function TestVersions({ test, side = false }: { test: Pick<TestLike, "variations" | "captured" | "outcome" | "picturedAt">; side?: boolean }) {
   const pair = texts(test.variations);
   const pictured = test.variations.some((v) => v.picture);
+  const described = test.variations.some((v) => v.described);
   return (
     <div className="flex flex-col gap-1.5">
       <ol aria-label="Versions" className={side ? cn("grid gap-3", SIDE_COLUMNS[Math.min(test.variations.length, 4)]) : "flex flex-col gap-2"}>
@@ -291,6 +293,47 @@ export function TestVersions({ test, side = false }: { test: Pick<TestLike, "var
             ? <>Pictured by Blimp on {day(test.picturedAt)}, while the test was live: we showed each version in our own browser, on the page we captured that day. Nothing was asked of the store.</>
             : "Pictured by Blimp: we showed each version in our own browser, on the page we captured. Nothing was asked of the store."}
         </p>
+      )}
+      {described && (
+        <p className="text-[11px] text-muted-foreground text-pretty">
+          Described by AI from the test&apos;s own settings: the code and styles each version adds, read and put in plain words.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** What a version does, in plain words (platform's ab-describe): a sentence, then each part of the page and what happens to it. */
+function Described({ d }: { d: AbDescribedShown }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      {d.summary && <p className="text-[13px] leading-snug text-pretty">{d.summary}</p>}
+      {d.items.length > 0 && (
+        <details open>
+          <summary className="cursor-pointer select-none text-[12px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground">
+            What it changes
+          </summary>
+          <ul className="mt-1.5 flex flex-col gap-1.5 border-l pl-2.5 text-[12px]">
+            {d.items.map((item, i) => (
+              <li key={i} className="flex flex-col gap-0.5">
+                <span className="font-medium">{item.part}</span>
+                <span className="text-muted-foreground text-pretty">
+                  {item.change}
+                  {item.colors.flatMap((c) => hexColor(c) ?? []).map((c) => (
+                    <span
+                      key={c}
+                      role="img"
+                      aria-label={`colour ${c}`}
+                      title={c}
+                      className="ml-1.5 inline-block size-3 translate-y-0.5 rounded-full border border-foreground/20"
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );
@@ -360,9 +403,10 @@ function Version({ v, letter, pair, captured, fate, large }: {
             reads
           )}
         </p>
-      ) : v.control && !notes.length ? (
+      ) : v.control && !notes.length && !v.described ? (
         <p className="text-[12px] text-muted-foreground">The page as the store made it.</p>
       ) : null}
+      {v.described && <Described d={v.described} />}
       {(notes.length > 0 || more > 0) && (
         <ul className="flex flex-col gap-0.5 text-[12px] text-muted-foreground">
           {notes.map((n) => (
