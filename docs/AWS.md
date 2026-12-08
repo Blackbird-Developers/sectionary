@@ -30,7 +30,7 @@ nothing changes for users while AWS is tested.
 | Thing | Name | Notes |
 |---|---|---|
 | ECR repository | `sectionary-web` | scan on push, keep the last 20 images |
-| GitHub deploy role | `sectionary-github-deploy` | OIDC, `main` of Benjovii/sectionary only. Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
+| GitHub deploy role | `sectionary-github-deploy` | OIDC, the `production` and `crawler` environments of Blackbird-Developers/sectionary only ([ops/aws/github-deploy-trust-policy.json](../ops/aws/github-deploy-trust-policy.json), GitHub environments below). Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
 | Secret | `sectionary/web` | the server secrets, below |
 | Task execution role | `sectionary-web-execution` | trusts `ecs-tasks`; `AmazonECSTaskExecutionRolePolicy` plus `secretsmanager:GetSecretValue` on `sectionary/web` only |
 | Infrastructure role | `sectionary-web-infrastructure` | trusts `ecs`; `AmazonECSInfrastructureRoleforExpressGatewayServices` |
@@ -101,6 +101,28 @@ the site runs without them, but **must be set before the switch**):
 To add them, write the full container settings (include `TRUSTED_PROXY_HOPS`
 and the secrets again, so nothing is lost) and run
 `aws ecs update-express-gateway-service --cli-input-json file://...`.
+
+### GitHub environments
+
+Three workflows sign in to AWS as the deploy role. Each job that does names a
+GitHub environment, and the role trusts those environments and nothing else
+([ops/aws/github-deploy-trust-policy.json](../ops/aws/github-deploy-trust-policy.json)):
+
+| Environment | Used by | Settings (Settings → Environments) |
+|---|---|---|
+| `production` | Deploy to AWS (`deploy`), Blimp AI | Required reviewers; deployment branches: `main` only |
+| `crawler` | Crawler (`run`) | No reviewers (crawls are started by hand often); deployment branches: `main` only |
+
+A job naming an environment gets an OIDC subject of
+`repo:Blackbird-Developers/sectionary:environment:<name>` instead of
+`...:ref:refs/heads/main`. So the order matters:
+
+1. A GitHub admin creates both environments as above.
+2. In IAM, the trust policy of `sectionary-github-deploy` gets both
+   environment subjects. Keep the old `ref:refs/heads/main` subject in the list
+   for now, so deploys keep working until step 3 is on `main`.
+3. Merge the workflow change; check one deploy and one crawler run.
+4. Drop the `ref:refs/heads/main` subject, leaving exactly the file above.
 
 ### GitHub repository variables
 
