@@ -190,7 +190,7 @@ test("each capture of a page uploads into its own folder, so a retake never over
   const keysOf = async (capturedAt: string) => {
     const { root, manifestPath, page } = await captureDir({ "desktop.jpg": await plainJpeg(400, 900), "blocks/d-02-hero.jpg": await plainJpeg(1440, 600), "blocks/d-02-hero.mp4": Buffer.from("clip") }, ["blocks/d-02-hero.jpg"], "desktop.jpg");
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-    manifest.capturedAt = capturedAt;
+    manifest.page.capturedAt = capturedAt;
     manifest.blocks[0].clip = { kind: "video", file: "blocks/d-02-hero.mp4", width: 1080, height: 450, durationMs: 5000, bytes: 4 };
     await writeFile(manifestPath, JSON.stringify(manifest));
     const audit = emptyAudit(DEFAULT_SLICE_HEIGHT);

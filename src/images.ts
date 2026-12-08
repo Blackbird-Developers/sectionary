@@ -20,7 +20,7 @@
 // scaled down to that width first and the record says so (`scale`).
 //
 // Keys are the image's path under the capture root with the extension swapped,
-// in a folder of the capture's own named after its capturedAt:
+// in a folder of the capture's own named after its page.capturedAt:
 //
 //   zwift.com/home/blocks/d-02-hero.jpg (captured 2026-12-08T10:52:50.406Z)
 //     -> zwift.com/home/20261208T105250406Z/blocks/d-02-hero.webp
@@ -30,7 +30,7 @@
 // it, the old capture's blocks showed the new pictures (Incoming's side by side
 // compared a page with itself), and browsers and the CDN kept the old file for a
 // day (max-age=86400) after the retake was approved. Uploading the same capture
-// again writes the same keys. A manifest without capturedAt keeps the old keys,
+// again writes the same keys. A manifest without page.capturedAt keeps the old keys,
 // which are also what platform/src/import.ts derives when there is no images.json.
 // Each page also gets an `images.json` (next to its manifest and uploaded beside
 // the images) listing every image, its slices in order and their offsets, which
@@ -138,7 +138,7 @@ export function baseKey(source: string): string {
   return source.split(sep).join("/").replace(/^\/+/, "").replace(/\.(jpe?g|png|webp)$/i, "");
 }
 /**
- * The folder a capture's files go in, from its manifest's capturedAt: "2026-12-08T10:52:50.406Z" ->
+ * The folder a capture's files go in, from its manifest's page.capturedAt: "2026-12-08T10:52:50.406Z" ->
  * "20261208T105250406Z". Null when there is no usable time, and the page's files keep their old keys.
  */
 export function captureFolder(capturedAt: unknown): string | null {
@@ -267,7 +267,7 @@ export async function processManifest(manifestPath: string, root: string, storag
 
   const dir = dirname(manifestPath);
   // Each capture of the page in its own folder, so a new one never overwrites what users see (captureFolder).
-  const folder = captureFolder(manifest.capturedAt);
+  const folder = captureFolder(manifest.page?.capturedAt);
   const keySourceOf = (path: string) => (folder ? `${rel(dir)}/${folder}/${relative(dir, path).split(sep).join("/")}` : rel(path));
   const refs = [
     ...(["desktop", "mobile"] as const).map((vp) => manifest.viewports[vp]).flatMap((v) => (v && "file" in v && v.file ? [v.file] : [])),
