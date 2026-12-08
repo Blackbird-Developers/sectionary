@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { apiError, browserLeft, forRequest, limited, ReadStopped } from "./db.ts";
 
-function read<T>() {
+function read<T>({ hearsCancel = true } = {}) {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
   const answer = new Promise<T>((a, b) => ((resolve = a), (reject = b)));
   const q = {
@@ -16,6 +16,8 @@ function read<T>() {
     },
     cancel() {
       q.cancelled = true;
+      // A wedged query: the cancel reaches nothing the database is running.
+      if (!hearsCancel) return;
       reject(Object.assign(new Error("canceling statement due to user request"), { code: "57014" }));
     },
     resolve: (value: T) => resolve(value),
@@ -78,4 +80,18 @@ test("outside a request only the time limit applies, and a slow read is a 503 li
   } finally {
     console.error = original;
   }
+});
+
+test("a wedged read that never hears its cancel is given up after the grace, and said so", async () => {
+  const q = read<number[]>({ hearsCancel: false });
+  const original = console.error;
+  const said: string[] = [];
+  console.error = (message: string) => said.push(message);
+  try {
+    await assert.rejects(limited(q, 20, 30), (e: unknown) => e instanceof ReadStopped && e.why === "slow");
+  } finally {
+    console.error = original;
+  }
+  assert.equal(q.cancelled, true);
+  assert.match(said.join(" "), /looks wedged/);
 });
