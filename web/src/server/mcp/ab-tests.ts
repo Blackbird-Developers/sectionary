@@ -35,7 +35,11 @@ export type McpAbTest = {
   last_seen_at: string;
   ended_at: string | null;
   days: number;
-  versions: { letter: string; name: string; control: boolean; share: number | null; changes: McpAbChange[]; picture_url: string | null }[];
+  versions: {
+    letter: string; name: string; control: boolean; share: number | null; changes: McpAbChange[]; picture_url: string | null;
+    /** What the version does, in plain words, for code and style changes (AbVariationShown.described); null when not described. */
+    described: { summary: string; items: { part: string; change: string; colors: string[] }[] } | null;
+  }[];
   block: { id: string; page_url: string; page_type: string; viewport: "desktop" | "mobile"; captured_at: string; shows_version: string | null; blimp_url: string } | null;
   outcome: { kind: "shipped" | "kept"; version: string | null; version_name: string | null; block_id: string; page_url: string; seen_at: string } | null;
   blimp_url: string;
@@ -71,6 +75,9 @@ export function mcpAbTest(t: LibraryTestShown, origin: string, asset: (src: stri
       share: v.share,
       changes: v.changes.map(change),
       picture_url: v.picture ? asset(v.picture.src) : null,
+      described: v.described
+        ? { summary: v.described.summary, items: v.described.items.map((d) => ({ part: d.part, change: d.change, colors: [...d.colors] })) }
+        : null,
     })),
     block: t.block && {
       id: t.block.blockId,
@@ -122,7 +129,9 @@ export function abTestLine(t: McpAbTest): string {
   const versions = t.versions
     .map((v, i) => {
       const said = reads(t, i);
-      return `${v.letter} ${v.name}${v.share !== null ? ` (${Math.round(v.share)}%)` : ""}${said ? `: ${quote(said)}` : ""}`;
+      // The store's own text, quoted; else what the version does, in our words.
+      const does = said ? `: ${quote(said)}` : v.described?.summary ? `: ${clip(v.described.summary.replace(/[\s.]+$/, ""), 160)}` : "";
+      return `${v.letter} ${v.name}${v.share !== null ? ` (${Math.round(v.share)}%)` : ""}${does}`;
     })
     .join("; ");
   const o = t.outcome;

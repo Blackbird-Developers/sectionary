@@ -31,7 +31,7 @@ does three things:
 | Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
 | The day's A/B tests pass, then a capture of each new test | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture` |
-| What the pass saw, into the database, and its numbers | `ab-import && ab-report` |
+| What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
 
 > **Before the first `crawl --seed` in AWS:** the queue there starts empty
@@ -50,7 +50,7 @@ does three things:
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
   - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
-    `retake-run` and `retake-dispatch` run in `platform/`.
+    `ab-describe`, `retake-run` and `retake-dispatch` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -201,11 +201,17 @@ are done, which failed and which wait. The captures stay on the computer.
 
 - **The task definition,** `ops/aws/crawler-task.json`: 2 vCPU, 8 GB, the S3
   settings, the bot page, and the hand-over bucket (`CRAWLER_HANDOVER`).
-- **The secret `sectionary/crawler`** holds two values:
+- **The secret `sectionary/crawler`** holds two values, and a third once
+  Claude's key is added:
   - `DATABASE_URL`: the database that `import`, `retakes` and `recipes` use.
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
+  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` (Setting it up, step
+    7). The task gets it only while the repository variable
+    `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
+    not start at all, so the key goes in first and the variable after. Without
+    it, `ab-describe` sends nothing, says so, and does not fail.
 - **The image** is `ops/crawler/Dockerfile`, and
   `ops/crawler/Dockerfile.dockerignore` says what goes into it.
   `src/crawler-image.test.ts` checks that it holds every file the commands
@@ -246,6 +252,16 @@ roles, security groups and file systems.
    `bash crawler-setup.sh` again. It makes the role and the service
    `sectionary-retake-dispatch` on that image. Migration 0035 must be applied
    first (`cd platform && npm run db:migrate`).
+7. **What each A/B test version does.** `ab-describe` asks Claude what each
+   version of a test changes, from the test's own settings (docs/CONTRACTS.md,
+   "What each version does"). Migration 0037 must be applied first. Then:
+   - run `bash crawler-setup.sh --claude-key`. It asks for an Anthropic API
+     key of the Sectionary workspace (docs/OPS.md), shows it nowhere, and adds
+     it to the secret beside what is there. It changes nothing else;
+   - after that, add the repository variable `CRAWLER_ANTHROPIC` with the
+     value `on`;
+   - the first run, `ab-describe --dry-run`, lists what it would send and about
+     what that would cost, and sends nothing. Then `ab-describe`.
 
 ## Cost
 
@@ -257,6 +273,11 @@ roles, security groups and file systems.
 - **Instant retakes:** the dispatcher is always on, at 0.25 vCPU and 1 GB:
   about 14 dollars a month with its public address. Each retake run is a crawler task for a few
   minutes, about 1 cent a page.
+- **Claude, for `ab-describe`:** Opus 5.5, at 4 dollars a million tokens in and
+  20 out, comes to a few cents a version. The first run, over the versions of
+  the tests live now, is a few dollars; after that only new and changed
+  versions are sent, cents a day. Each run prints its tokens and about what
+  they cost, and sends 100 versions at most (`--limit`).
 - **The rest is small:** ECR keeps the last 10 images, about 1.5 GB each, and
   the logs are kept 30 days.
 

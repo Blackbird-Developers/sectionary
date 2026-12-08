@@ -67,6 +67,10 @@ const abTestItem = z.object({
       z.object({ kind: z.literal("note"), text: z.string() }),
     ])),
     picture_url: z.string().nullable(),
+    described: z.object({
+      summary: z.string(),
+      items: z.array(z.object({ part: z.string(), change: z.string(), colors: z.array(z.string()) })),
+    }).nullable(),
   })),
   block: z.object({
     id: z.string(), page_url: z.string(), page_type: z.string(), viewport: z.enum(VIEWPORTS), captured_at: z.string(),
@@ -563,7 +567,8 @@ export function blimpServer(origin: string, given?: McpAccess): McpServer {
     {
       title: "List A/B tests",
       description:
-        "A/B tests stores in the library run, read from their testing tool once a day: what each version changes (the text it swaps, or a note), " +
+        "A/B tests stores in the library run, read from their testing tool once a day: what each version changes (the text it swaps, or a note; " +
+        "for code and style changes, `described`: what a shopper sees differently, part by part, with its colours, in plain words), " +
         "the share of visitors each gets, where it runs and for whom, and when it was seen live. Only content, redirect and theme tests that were live " +
         "for shoppers; never price, shipping or offer tests. `status` 'live' (default) lists the tests running now, newest first; 'ended', those that " +
         `ended in the last ${ENDED_LISTED_DAYS} days, most recently seen first, each with \`outcome\` when our first capture after the end shows which ` +

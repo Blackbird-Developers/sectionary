@@ -23,6 +23,7 @@
     "benchmarks": "tsx src/benchmarks.ts",
     "ab-import": "tsx src/ab-import.ts",
     "ab-report": "tsx src/ab-report.ts",
+    "ab-describe": "tsx src/ab-describe.ts",
     "ab-library": "tsx src/ab-library.ts",
     "search:eval": "tsx src/search-eval.ts",
     "typecheck": "tsc --noEmit",
