@@ -75,9 +75,14 @@ The service reads each one as `arn:...:secret:sectionary/web-0CD2aY:<KEY>::`.
 Tasks read secrets only when they start: after changing a value, roll out
 again (below).
 
-`DATABASE_URL`: Supabase's pooler address. The app turns TLS on by itself;
-`sslmode=require` at the end does no harm. Use the `sectionary_app` user once
-it has a password (OPS.md, Security).
+`DATABASE_URL`: Supabase's **session** pooler address (port 5432), not the
+transaction pooler (6543), where the app's connections wedged for minutes
+(8 Dec 2026). The session pooler lets one login hold 15 connections (the pool
+size, Supabase → Database → Connection pooling); each server opens at most
+five (server/db.ts), so three servers fit. A fourth server, or more
+connections per server, needs a bigger pool size first. The app turns TLS on
+by itself; `sslmode=require` at the end does no harm. Use the `sectionary_app`
+user once it has a password (OPS.md, Security).
 
 ### Plain settings on the service
 

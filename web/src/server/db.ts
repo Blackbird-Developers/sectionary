@@ -18,28 +18,43 @@ function databaseUrl() {
 const openPool = (url: string, max: number) =>
   postgres(url, { max, prepare: false, idle_timeout: 20, connect_timeout: 10, ...(needsTls(url) && { ssl: "require" as const }) });
 
+/**
+ * Connections per server: four here and one for sign-in, five in all (8 Dec 2026).
+ *
+ * DATABASE_URL is Supabase's session pooler (port 5432), which lets one login
+ * hold at most 15 connections at once (the pool size, Supabase → Database →
+ * Connection pooling), and the site runs on up to three servers: 3 × 5 = 15.
+ * These are ceilings: postgres.js opens a connection only when a query needs
+ * one and closes it after 20 s idle, so a server usually holds one or two.
+ * Raise them only with the pool size, or a busy moment answers "max clients
+ * reached" instead of waiting its turn.
+ *
+ * The transaction pooler (port 6543) has no such limit, but connections wedged
+ * on it: the database waiting minutes for the rest of a query the app had
+ * already sent (limited(), below). 13 Nov 2026's stuck pool looks like the same.
+ */
 export function database() {
   const url = databaseUrl();
   // DATABASE_POOL_MAX=1 for a local PGlite (platform/src/local-db.ts), which mixes up statements from parallel connections.
-  const max = Number(process.env.DATABASE_POOL_MAX) || 5;
+  const max = Number(process.env.DATABASE_POOL_MAX) || 4;
   return globalThis.sectionarySql ??= openPool(url, max);
 }
 
 /**
- * Sign-in and account checks, on two connections of their own (8 Dec 2026).
+ * Sign-in and account checks, on a connection of their own (8 Dec 2026).
  *
  * Every page asks /api/account, and every signed-in page looks up its session.
- * On database()'s five connections those waited behind whatever held them:
- * moving quickly between tabs on a cold cache started five slow block lists,
- * and the account looked signed out for a minute or more until they finished.
- * The queries here are small and quick, so two connections are plenty, and no
- * block list can take them.
+ * On database()'s connections those waited behind whatever held them: moving
+ * quickly between tabs on a cold cache started five slow block lists, and the
+ * account looked signed out for a minute or more until they finished. The
+ * queries here are small and quick, so one connection is enough, and no block
+ * list can take it.
  */
 export function authDatabase() {
   // A local PGlite takes one connection in all (see database()).
   if (Number(process.env.DATABASE_POOL_MAX) === 1) return database();
   const url = databaseUrl();
-  return globalThis.sectionaryAuthSql ??= openPool(url, Number(process.env.DATABASE_AUTH_POOL_MAX) || 2);
+  return globalThis.sectionaryAuthSql ??= openPool(url, Number(process.env.DATABASE_AUTH_POOL_MAX) || 1);
 }
 
 /**
