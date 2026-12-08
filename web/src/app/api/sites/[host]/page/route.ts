@@ -33,6 +33,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ host
       desktop: blocks.filter((b) => b.viewport === "desktop"), mobile: blocks.filter((b) => b.viewport === "mobile"),
       shots: { desktop: shotsOf(capture?.desktop as StoredViewport, capture?.id as string), mobile: shotsOf(capture?.mobile as StoredViewport, capture?.id as string) },
     } };
-    }, request);
+    });
   } catch (error) { return apiError(error); }
 }
