@@ -13,7 +13,7 @@ import { latestLessons } from "@/server/learner-run";
 import {
   DECISION_SOURCES, decisionExamples, decisionLine, designExamples, LESSON_PARTS, lessonsText, lessonsView,
 } from "@/server/mcp/learning";
-import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
+import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, isMachineReviewer, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
 import { RETAKE_RULES } from "@/lib/recipes";
 
 // The review tools (block-review brief, section 5): an agent reads the reviews people and other
@@ -136,6 +136,7 @@ export function registerReviewTools(
         "Staff only. Reviews of blocks left by people and agents: a flag waiting for a decision, a page retake waiting for the crawler, a hide in force, or one already closed. " +
         "A flag from the reviewer '" + RULES_REVIEWER + "' is a rule's suspicion from what it measured (blank, whole-page or sliver), not a judgement. You cannot hide one, whatever its issue: " +
         "if the rule is right, mark it needs_person and say what you see; if it is wrong, keep it. " +
+        "The same goes for a flag from Blimp's own model, a reviewer named 'Blimp' and its version (such as 'Blimp 1.0'): a person decides those too. " +
         "By default the ones waiting (open, and needs_person: an agent was unsure). Oldest first. At most 20; page on with `cursor`. " +
         "Open one with blimp_get_review before deciding it.",
       inputSchema: z.object({
@@ -222,7 +223,8 @@ export function registerReviewTools(
       const forPerson = review.action === "retake" && review.status === "needs_person" && review.resolved_by === RETAKE_RULES;
       const decisions = !waiting || forPerson ? []
         : review.action === "retake" ? ["keep (no retake needed)", "needs_person"]
-        : review.reviewer.label === RULES_REVIEWER ? ["keep", "retake", "retag", "needs_person (a capture rule's flag is hidden only by a person)"]
+        : isMachineReviewer(review.reviewer.label) ? ["keep", "retake", "retag",
+          `needs_person (${review.reviewer.label === RULES_REVIEWER ? "a capture rule's flag" : "a flag from Blimp's model"} is hidden only by a person)`]
         : [review.agent_may_hide ? "hide" : `hide (only after you set issue to one of: ${mayHide}; otherwise a person decides)`, "keep", "retake", "retag", "needs_person"];
       return ok({ review, block, page, earlier, decisions },
         [line(review).slice(2), ...partLines(review),
@@ -241,7 +243,7 @@ export function registerReviewTools(
       description:
         "Staff only. Decide a review that is waiting, and say what you did: the reviewer reads `note` under their reviews. " +
         "hide: take the block off the wall (it stays on its page). An agent may hide only when the issue is one of: " + mayHide + "; pass `issue` if the reviewer gave another and you are sure. " +
-        "A flag made by '" + RULES_REVIEWER + "' is never yours to hide. Hiding a blank block also opens a page retake by itself. A hidden block stays on its page and in its store's flow: the answer says so when it is on a flow page. " +
+        "A flag made by '" + RULES_REVIEWER + "' or by Blimp's model ('Blimp 1.0' and so on) is never yours to hide. Hiding a blank block also opens a page retake by itself. A hidden block stays on its page and in its store's flow: the answer says so when it is on a flow page. " +
         "keep: nothing is wrong; the flag closes. retake: the page was captured wrongly; queues it for the crawler (a page whose retakes did not fix it twice waits for a person instead, and only a person sends it back). " +
         "retag: set the block's type (and style tags) from blimp_list_taxonomy; left out, the type the reviewer proposed. The type is then kept from the tagger. " +
         "needs_person: you are not sure, or the fix is not yours to make; say why. " +

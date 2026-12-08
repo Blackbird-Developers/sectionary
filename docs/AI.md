@@ -39,7 +39,7 @@ the end of this page.
 | The trainer: fine-tunes the base model on a snapshot, and answers its test items | `platform/trainer/blimp_trainer.py` (Python) |
 | The training job in AWS: what SageMaker runs, what we send it, and following it | `platform/trainer/job.py`, `platform/src/ai-train.ts` (`train`, `job`) |
 | The weekly round: export, train, score, gate, shadow, in one go | `platform/src/ai-round.ts` (`round`) |
-| The daily check: what the versions in shadow and live say of new blocks, and what the live one does about it | `platform/src/ai-check.ts` (`check`); its answers in the model's database, table `ai_checks` (`platform/ai-db/0002_checks.sql`) |
+| The daily check: what the versions in shadow and live say of new blocks, and what the live one does about it | `platform/src/ai-check.ts` (`check`); its answers in the model's database, table `ai_checks` (`platform/ai-db/0002_checks.sql`, `0003_check_cursor.sql`) |
 | The live version's reviews in the app, as `Blimp <version>`, withdrawn when a page is captured again | `modelReviewer` in `web/src/lib/review-rules.ts`, `withdrawRuleFlags` in `web/src/server/recapture.ts` |
 | The calls to SageMaker and CloudWatch Logs, signed as the AWS SDK signs its own | `platform/src/aws-json.ts` |
 | Running the commands in AWS | `.github/workflows/blimp-ai.yml`, `platform/Dockerfile`, `ops/aws/blimp-ai-*.json` |
@@ -323,6 +323,12 @@ trained version in shadow or live, the live one first, looks at the blocks it ha
 - **Which blocks**: those with a screenshot, of captures made since the version went into shadow,
   that are their page's live capture or still wait in Incoming. The oldest first, at most 5000 a day
   (`--limit`), so a backlog is worked off over a few days. A version looks at each block once.
+- **Where it goes on from**: a day before the newest capture the version has looked at. The blocks it
+  has looked at are passed over, by asking the model's database a page of blocks at a time. So a
+  capture whose import was still running at the last look, or that came into Incoming late, is still
+  looked at. A block older than that, which it never looked at, is not. The app's database is never
+  sent the list of blocks a version has looked at, which grows every day: only the blocks it will be
+  asked about, at most 5000.
 - **How**: the blocks go to S3 as a check set (`checks/<job>/`), and a job that only answers (above)
   has the version say of each one: fine, or a fault and how sure it is.
 - **What is kept**: one row per version and block in the model's database, `ai_checks`: its answer,
@@ -339,7 +345,11 @@ do, under the name `Blimp <version>` (for example `Blimp 1.0`):
 | fine, or a fault it is less than 60% sure of | nothing |
 
 It touches only blocks still on the wall that nobody has reviewed. A store's last blocks on the wall
-are flagged and not hidden, with a note saying why. When it hid anything, the wall is refreshed. When
+are flagged and not hidden, with a note saying why. When it hid anything, the wall is refreshed. A
+check that acted on blocks and then could not keep its answers looks at those blocks again the next
+day; it does nothing to them twice, and keeps what it did the day before as its own doing. Its flags
+are a person's to decide, as the rules' are: an agent on the MCP may keep one, send its page for a
+retake or hand it to a person, but never hide it (docs/MCP.md). When
 a page is captured again, what it did to the old capture and nobody decided is withdrawn, as the
 capture rules' work is: an open flag is closed and a hide is undone, with a note that the model looks
 at the new capture in its daily check.
@@ -351,7 +361,9 @@ person decides them, teach it nothing: `feedback_log` counts them as raised by `
 person, and a snapshot leaves them out.
 
 **The report.** After each version, the check prints how its answers stand beside what people decided
-on the same blocks, and beside the capture rules. For example:
+on the same blocks, and beside the capture rules. It starts from the decisions people made since the
+version went into shadow, so what it sends either database grows with those decisions, not with the
+blocks the version looked at. For example:
 
 ```text
 Blimp 1.1, in shadow: it has answered for 812 new blocks since 2027-01-11.
@@ -453,7 +465,9 @@ All in eu-west-1, in our account (944851228389). The policies are in `ops/aws/`,
 
 Then run `migrate` through the workflow, once: it makes the model's tables, version 0, and the
 `blimp_ai_reader` role. Run it again whenever `platform/ai-db/` has a new file: `0002_checks.sql` adds
-`ai_checks`, where the daily check keeps its answers, so it goes before the check first runs.
+`ai_checks`, where the daily check keeps its answers, and `0003_check_cursor.sql` the time each
+block's capture came in, which the check goes on from. Both go before the check first runs; one run
+of `migrate` applies every file it has not applied yet.
 
 7. **The page of versions in the web app** (`/review/model`), after `migrate`:
    - a login for `blimp_ai_reader`. As the master user, from inside the VPC: AWS CloudShell in a VPC
@@ -512,8 +526,8 @@ Two databases, two steps:
   `feedback_log` and `failure_weekly` views, which the web app's role can read and the Data API's roles
   cannot. Until it is applied, the web app's `/api/health` reports the missing migration (with the `x-health-secret` header, docs/AWS.md).
 - The model's database gets its tables from `migrate`, run through the workflow (What Ben sets up in
-  AWS), and `ai_checks` from it again, before the daily check first runs. They are not in the app's
-  database at all.
+  AWS), and `ai_checks` (`0002`, `0003`) from it again, before the daily check first runs. They are
+  not in the app's database at all.
 - The web app reads the model's database only for its page of versions, once it has `AI_DATABASE_URL`
   (What Ben sets up in AWS, item 7). Nothing in the app waits for it.
 

@@ -4,7 +4,7 @@ import { database, limited, pgArray } from "@/server/db";
 import { refreshWallSoon } from "@/server/wall";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
-  AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, issueLabel, RULES_REVIEWER,
+  AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, isMachineReviewer, issueLabel, RULES_REVIEWER,
   type CaptureKey, type ReviewCheck, type ReviewRecord, type ReviewRegion, type ReviewStatus,
 } from "@/lib/review-rules";
 import type { QueueAges, QueueItem, QueueSource, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
@@ -344,9 +344,12 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const issue = isIssue(input.issue) ? input.issue : ((row.issue as string | null) ?? null);
       // A flag made with one press says nothing: whoever hides it says what is wrong.
       if (!issue) throw new ReviewError("Say what is wrong: pick an issue.", 400, "BAD_REQUEST");
-      // A capture rule's flag is a suspicion nobody has looked at: a person hides it, not a rule and an agent between them.
-      if (agent && row.reviewer_label === RULES_REVIEWER) {
-        throw new ReviewError("This flag was made by a capture rule, and a person decides those: an agent cannot hide it. Keep it, send its page for a retake, or mark it needs_person and say what you see.", 403, "AGENT_NOT_ALLOWED");
+      // A machine's flag, a capture rule's or Blimp's model's, is a suspicion nobody has looked at: a person hides it,
+      // not a machine and an agent between them.
+      const flaggedBy = row.reviewer_label as string | null;
+      if (agent && isMachineReviewer(flaggedBy)) {
+        const who = flaggedBy === RULES_REVIEWER ? "a capture rule" : `Blimp's model (${flaggedBy})`;
+        throw new ReviewError(`This flag was made by ${who}, and a person decides those: an agent cannot hide it. Keep it, send its page for a retake, or mark it needs_person and say what you see.`, 403, "AGENT_NOT_ALLOWED");
       }
       if (agent && !(issue && AGENT_MAY_HIDE.includes(issue))) {
         throw new ReviewError(`An agent may hide only ${AGENT_MAY_HIDE.map((i) => issueLabel(i).toLowerCase()).join(" and ")} blocks without a person. ` +
