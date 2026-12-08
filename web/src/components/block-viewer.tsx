@@ -616,7 +616,7 @@ function Stage({ block }: { block: Block }) {
                 />
               ))}
             {/* A block that moves plays its clip over the screenshot while it is on screen; clicks still zoom. */}
-            <BlockClip block={block} mode="view" />
+            <BlockClip block={block} mode="view" label />
           </div>
         ) : null}
       </div>

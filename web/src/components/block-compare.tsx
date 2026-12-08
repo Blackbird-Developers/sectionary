@@ -51,7 +51,9 @@ export function BlockCompare({ cuts, liveCuts, at, liveAt, mobile, incomingLabel
   const old = liveCuts && liveAt != null ? liveCuts[liveAt] ?? null : null;
   // Captures from before each had its own folder in storage share one file per block (src/images.ts captureFolder):
   // the retake overwrote it, so the old block shows the new picture. Said rather than shown as "no change".
-  const sameFile = Boolean(old?.block?.src && cut?.block?.src && old.block.src === cut.block.src);
+  // Addresses carry their capture after `?v=` (versioned in server/blocks.ts), so the file is compared without it.
+  const file = (src: string | undefined) => src?.split("?")[0];
+  const sameFile = Boolean(file(old?.block?.src) && file(old?.block?.src) === file(cut?.block?.src));
   return (
     <div className="flex flex-col gap-3">
       <div className="sticky top-0 z-10 -mx-4 -mt-4 flex flex-wrap items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur">

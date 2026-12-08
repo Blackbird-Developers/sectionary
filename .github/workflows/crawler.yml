@@ -248,6 +248,10 @@ jobs:
           # Chromium starts, with what it needs from Debian. No network: the wall cases are set as the page's content.
           start works wall-check
           printed "wall cases pass"
+          # Captures run in Google Chrome, which plays H.264 (src/capture-browser.ts): without it most stores' videos
+          # never start and get no clip. Also says whether Playwright's Chromium does, for the record.
+          start works codec-check
+          printed "H.264 plays"
 
           # These stop at the settings or input they lack here, with their own message. By then all they import has
           # loaded: a file or package missing from the image would have stopped them sooner.

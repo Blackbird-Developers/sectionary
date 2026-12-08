@@ -85,9 +85,18 @@ export type ManifestMoment = {
 /** Why a block was considered for a clip. */
 export type MotionKind = "video" | "embed" | "carousel" | "marquee" | "animation";
 
+/**
+ * What the crawler did to make a clip move, when it was not moving by itself: hovered a product card, opened an FAQ
+ * question, a quick view or the filters, pressed a slider, pressed play, went through the product gallery, the product
+ * options or the size guide. Absent on a clip of a block that moves by itself.
+ */
+export type ClipAction = "hover" | "faq" | "quickview" | "filters" | "slider" | "play" | "gallery" | "options" | "size-guide";
+
 /** A short, silent, looping recording of a block that moves by itself. The block's screenshot is its poster. */
 export type ManifestClip = {
   kind: MotionKind;
+  /** What made it move, when the crawler did (additive: absent on manifests from before 8 Dec 2026). */
+  action?: ClipAction;
   /** Path relative to the manifest's folder (blocks/d-02-hero.mp4), or null when recording or encoding failed. */
   file: string | null;
   /** Pixels of the encoded file. */

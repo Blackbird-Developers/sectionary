@@ -9,6 +9,7 @@
 // src/capture-page.ts, so a page is captured the same way either way.
 
 import { chromium } from 'playwright';
+import { captureBrowser } from './capture-browser.js';
 import { mkdir, readFile, appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import { discoverShopify } from './discover.js';
@@ -142,7 +143,7 @@ async function main(): Promise<void> {
   const uniq = [...new Set(targets)];
   console.log(`Capturing ${uniq.length} page(s) x ${opts.only ? 1 : 2} viewport(s) -> ${opts.out}/`);
 
-  const launch = () => chromium.launch({ headless: !opts.headed });
+  const launch = () => chromium.launch({ ...captureBrowser(), headless: !opts.headed });
   let browser = await launch();
   // A filled cart travels from its product page to the same store's cart page, then is emptied (src/cart-session.ts).
   const held = new Map<string, Partial<Record<ViewportName, HeldCart>>>();

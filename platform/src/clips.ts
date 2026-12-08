@@ -7,6 +7,8 @@ export type UploadedClip = { source: string; key: string; bytes: number };
 /** blocks.clip: the manifest's clip with the uploaded MP4's public URL. The web API serves it as Block.clip. */
 export type StoredClip = {
   kind: string;
+  /** What the crawler did to make it move (a hover, an FAQ opened…); absent for a block that moves by itself. */
+  action?: string;
   url: string;
   width: number;
   height: number;
@@ -23,5 +25,5 @@ export function clipOf(block: Pick<ManifestBlock, "clip">, clips: Record<string,
   const c = block.clip;
   const uploaded = c?.file ? clips[c.file] : undefined;
   if (!c || !uploaded) return null;
-  return { kind: c.kind, url: toUrl(uploaded.key), width: c.width, height: c.height, durationMs: c.durationMs, bytes: c.bytes, rect: c.rect };
+  return { kind: c.kind, ...(c.action ? { action: c.action } : {}), url: toUrl(uploaded.key), width: c.width, height: c.height, durationMs: c.durationMs, bytes: c.bytes, rect: c.rect };
 }

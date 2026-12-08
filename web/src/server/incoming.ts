@@ -104,8 +104,8 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
       capturedAt: iso(r.captured_at)!, importedAt: iso(r.created_at)!, run: (r.import_run as string | null) ?? null,
       status: r.review_status as CaptureStatus, pile: r.pile as IncomingPile, retaken: r.retaken === true,
       findings: r.blocks === 0 ? [{ reviewId: null, blockId: null, issue: "blank", comment: "No blocks were captured on this page.", by: "incoming check", unsure: false }, ...own] : own,
-      blocks: r.blocks as number, desktop: shotOf(r.desktop as StoredViewport), mobile: shotOf(r.mobile as StoredViewport), isLive: r.is_live === true,
-      live: r.live_id ? { id: r.live_id as string, capturedAt: iso(r.live_at)!, blocks: r.live_blocks as number, desktop: shotOf(r.live_desktop as StoredViewport), mobile: shotOf(r.live_mobile as StoredViewport) } : null,
+      blocks: r.blocks as number, desktop: shotOf(r.desktop as StoredViewport, r.id as string), mobile: shotOf(r.mobile as StoredViewport, r.id as string), isLive: r.is_live === true,
+      live: r.live_id ? { id: r.live_id as string, capturedAt: iso(r.live_at)!, blocks: r.live_blocks as number, desktop: shotOf(r.live_desktop as StoredViewport, r.live_id as string), mobile: shotOf(r.live_mobile as StoredViewport, r.live_id as string) } : null,
       // Counted against the capture that was live at import: only said while that one still is.
       diff: d && r.live_id && d.from_capture_id === r.live_id ? { added: d.added_block_count as number, removed: d.removed_block_count as number, changed: d.changed_block_count as number } : null,
       reviewedBy: (r.reviewed_by as string | null) ?? null, reviewedAt: iso(r.reviewed_at), reviewNote: (r.review_note as string | null) ?? null,
@@ -197,7 +197,7 @@ export async function incomingDetail(id: string): Promise<IncomingDetail | null>
     }));
     const cut = own.reduce((max, b) => Math.max(max, b.top + b.height), 0);
     const full = Number(stored?.fullHeight);
-    return { shots: shotsOf(stored), fullHeight: Math.max(Number.isFinite(full) ? full : 0, cut) || null, cuts: own };
+    return { shots: shotsOf(stored, captureId), fullHeight: Math.max(Number.isFinite(full) ? full : 0, cut) || null, cuts: own };
   };
   const mine = captures.find((x) => x.id === id)!;
   return {
