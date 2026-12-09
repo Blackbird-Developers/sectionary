@@ -481,9 +481,14 @@ swaps, such as Sisterly's headline test), the capture shows each version in
 its own browser after the block pictures, takes a picture of each block that
 changes, and puts the page back as the tool left it (`src/ab-versions.ts`).
 No second visit and no request: the tool's script is the one the page loaded,
-kept by the browser, and none of the tool's code runs again. A test whose
-versions need the tool's own code is left alone; other tools wait for AB-08.
-`--no-ab-versions` turns the step off.
+kept by the browser, and none of the tool's code runs again.
+`--no-ab-versions` turns the step off. A test whose versions need the tool's
+own code is pictured the other way, and only when asked for (AB-09,
+`ab-capture --pin`): the page is opened once per version with the tool's
+preview link, marked as a preview so the store's results leave the visit out
+(`docs/AB-PINNING.md`), and the blocks of the capture that the version changes
+are pictured. Both ways write the same fields, below. Other tools wait for
+AB-08.
 
 - `abVersions[]` on the manifest (additive) holds one `ManifestAbVersion` per
   picture: the tool's `experimentId` and `variationId` (never shown), the
@@ -525,7 +530,11 @@ versions need the tool's own code is left alone; other tools wait for AB-08.
   capture only when it pictured a version (`src/ab-capture.ts`, its plan in
   `src/ab-capture-plan.ts`, its tries in `data/ab-captures.jsonl`). Its
   captures are ordinary manifests: the image pipeline and the importer take
-  them as they are, and they wait in Incoming like any other.
+  them as they are, and they wait in Incoming like any other. With `--pin` it
+  also pictures, by pinning, a test whose versions need the tool (AB-09,
+  `docs/AB-PINNING.md`): a ledger line then carries the pinned visits made
+  for the test (`visits`), and a test whose audience rule the crawler never
+  gets round is written down as `skipped`, with the rule as the reason.
 
 ### What each version does (additive)
 

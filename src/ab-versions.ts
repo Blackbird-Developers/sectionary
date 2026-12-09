@@ -15,8 +15,8 @@
 //   - only tests that are live for shoppers (not in preview), of the one type the app may show here
 //     (content), on this page and this kind of device, whose every version is nothing but classes on
 //     <html> or <body>. A version that runs its own code, edits the page or swaps an image needs the
-//     tool itself (docs/AB-PINNING.md), and is left alone. Other tools wait for a reader (AB-13) and
-//     their own AB-08 check.
+//     tool itself (docs/AB-PINNING.md): left alone here, and pictured only when ab-capture is asked to
+//     pin it (AB-09, src/ab-pin.ts). Other tools wait for a reader (AB-13) and their own AB-08 check.
 //
 // The pictures go in the manifest (abVersions, web/src/contracts/manifest.ts) and, through the image
 // pipeline and the importer, to ab_version_shots (platform migration 0033). The app shows them only
@@ -256,9 +256,10 @@ export type VersionsResult = { versions: CrawlerAbVersion[]; notes: string[] };
 /**
  * A block's picture as the block loop takes it: nothing pinned on top, lazy pictures given a moment to load.
  * `rescan` looks for pinned layers again first: the block loop looked once, at its start, and a popup on a
- * timer opens later (sisterlylab.com's sign-up form covered the whole hero in both phone pictures).
+ * timer opens later (sisterlylab.com's sign-up form covered the whole hero in both phone pictures). The pinned
+ * versions (src/ab-pin-visit.ts) are taken the same way.
  */
-async function shoot(page: Page, ref: string, filePath: string, quality: number, rescan: boolean): Promise<{ width: number; height: number; text: string; error?: string }> {
+export async function shoot(page: Page, ref: string, filePath: string, quality: number, rescan: boolean): Promise<{ width: number; height: number; text: string; error?: string }> {
   const loc = page.locator(`[data-secref="${ref}"]`).first();
   try {
     await page.evaluate(hidePinned, { ref, rescan }).catch(() => 0);

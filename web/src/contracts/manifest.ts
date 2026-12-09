@@ -239,10 +239,13 @@ export type Manifest = {
 };
 
 /**
- * A picture of one version of a store's A/B test, made in the crawler's own browser (src/ab-versions.ts): when the
- * page holds every version of a content test and the tool picks one with classes on <html> or <body>, the crawler
- * puts each version's classes on the page it has open and pictures every block that changed. No second visit.
- * One entry per block and version, the version the block's own screenshot shows included.
+ * A picture of one version of a store's A/B test, made one of two ways, with the same fields. Either in the crawler's
+ * own browser, on the captured page (src/ab-versions.ts): when the page holds every version of a content test and the
+ * tool picks one with classes on <html> or <body>, the crawler puts each version's classes on the page it has open
+ * and pictures every block that changed, with no second visit. Or, for a test whose versions need the tool (AB-09,
+ * `ab-capture --pin`), by opening the page once per version with the tool's preview link and picturing the blocks of
+ * the capture that the version changes. One entry per block and version, the version the block's own screenshot
+ * shows included.
  */
 export type ManifestAbVersion = {
   tool: "intelligems";

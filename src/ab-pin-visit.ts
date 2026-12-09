@@ -1,0 +1,281 @@
+// Pinned versions of an A/B test (AB-09): the visits. The rules are in src/ab-pin.ts; this opens the pages.
+//
+// Only for npm run ab-capture -- --pin, after one width of a page has been captured as always (src/capture-page.ts):
+// for the test the tests pass found (one a page), each version is opened in a browser of its own, with the same
+// width and settings as the capture, the testing tool's reports stopped as in every capture (src/ab-guard.ts), and
+// the tool's preview link (src/ab-pin.ts pinUrl). The page is made ready exactly as the capture made its own, with
+// the preview widget hidden, and its blocks are found again and matched to the capture's. Once every version has
+// been seen, the blocks the test changes are chosen and each version's picture of them is kept: a version that
+// leaves a block as the capture shows it gets a copy of the capture's own picture. The entries are the same as the
+// class-only path's (web/src/contracts/manifest.ts ManifestAbVersion): the capture's block ref, every version on
+// one block, `captured` only for the version the capture's own picture shows.
+//
+// Before any visit, the script the capture's visit kept must still read both parameters and mark its reports as a
+// preview (pinSupport); nothing is fetched for it. In every visit, before any picture: every report the tool tried
+// to send, as the guard stopped it, says preview, igTg has gone from the address (the script read it) and the widget
+// was found and hidden. One failure throws the visit away and stops pinning for the rest of the run (PinRun).
+// The people on the page are blurred before its pictures, as in the capture's own (src/people-blur.ts).
+// A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
+// says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
+import type { BrowserContext, Page } from 'playwright';
+import { copyFile, mkdir, rm, rmdir } from 'node:fs/promises';
+import path from 'node:path';
+import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
+import type { TestReports } from './ab-guard.js';
+import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
+import {
+  AB_PIN_LIMITS, BAR_CANDIDATES, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
+  type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
+} from './ab-pin.js';
+import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
+import type { CollectResult } from './page-script.js';
+import { blurLine, type BlurCount } from './people-blur.js';
+import type { Lane, Politeness } from './polite.js';
+
+type ViewportName = 'desktop' | 'mobile';
+
+/** What ab-capture asks of one page: the tests to pin (by the tool's id, from the tests pass) and the run's state. */
+export type PinAsk = { run: PinRun; tests: string[] };
+
+/** What opening a page came to (src/capture-page.ts openAndSettle). */
+export type Opened = { ok: true; status: number | null } | { ok: false; status: number | null; error: string };
+
+/** The capture's own steps, handed in by src/capture-page.ts so a pinned page is made exactly as the capture's was. */
+export type PinHooks = {
+  /** A browser for one visit, as the capture's (captureContext): the same width and settings, the tool's reports stopped. */
+  newContext: () => Promise<{ context: BrowserContext; reports: TestReports }>;
+  /** Opens and readies the page as the capture does, with these style rules on it. */
+  open: (page: Page, url: string, css: string) => Promise<Opened>;
+  /** Finds the page's blocks with the capture's settings. */
+  collect: (page: Page) => Promise<CollectResult>;
+  /** Motion off for the pictures, as the capture's own. */
+  stills: (page: Page) => Promise<void>;
+  /**
+   * Blurs the people on the page as the capture does (src/people-blur.ts): the whole page with no ref, one block just
+   * before its picture. Null when the run does not blur or a step could not run.
+   */
+  people: (page: Page, ref: string | null) => Promise<BlurCount | null>;
+};
+
+/** A block of the capture: where it sits, and its picture. */
+export type CapturedPlace = BlockPlace & { file: string | null; width: number; height: number; text: string };
+
+export type PinInput = {
+  vp: ViewportName;
+  host: string;
+  pageDir: string;
+  quality: number;
+  lane?: Lane;
+  polite: Politeness;
+  /** Where the capture's own visit ended up: each version is asked for there. */
+  pageUrl: string;
+  /** The capture's blocks that have a picture, in page order. */
+  blocks: CapturedPlace[];
+  /** How they looked in the capture (src/capture-page.ts, read with readLooks). */
+  looks: Record<string, BlockLook> | null;
+  /** The testing tool's scripts as the capture's visit received them. */
+  scripts: TestScript[];
+  ask: PinAsk;
+  hooks: PinHooks;
+  visitMs?: number;
+  /** Names for the preview bar given for this run (ab-capture --preview-bar), tried beside PREVIEW_WIDGET_SELECTORS. */
+  barSelectors?: readonly string[];
+};
+
+export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits: number };
+
+type Shot = { file: string; width: number; height: number; text: string; error?: string };
+type Visit =
+  | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null }
+  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] } };
+
+const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
+
+/** One version's visit (see the top of this file). Never throws; the browser is always closed. */
+async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: CapturedPlace[], hints: Hints, others: Hints, written: Set<string>): Promise<Visit> {
+  const url = pinUrl(input.pageUrl, test, test.variations[k].id);
+  // robots.txt and the block list, on the very address asked for.
+  const verdict = await input.polite.allowed(url, input.lane);
+  if (!verdict.ok) return { ok: false, visited: false, error: `not asked for (${verdict.reason})` };
+  if (!input.ask.run.take(input.host)) return { ok: false, visited: false, error: 'no pinned visit left for this store today' };
+  let context: BrowserContext | null = null;
+  let over = false;
+  let timer: NodeJS.Timeout | undefined;
+  const stop = (error: string): Extract<Visit, { ok: false }> => ({ ok: false, visited: true, stop: true, error });
+  const inner = async (): Promise<Visit> => {
+    const made = await input.hooks.newContext();
+    context = made.context;
+    if (over) return { ok: false, visited: true, error: 'visit-timeout' };
+    let lone = 0;
+    // igTg without ig-preview would count as a real visitor in that version: no page is ever opened so.
+    await made.context.route(
+      (u) => u.searchParams.has(PIN_VERSION_PARAM) && !u.searchParams.has(PIN_PREVIEW_PARAM),
+      (route) => {
+        if (route.request().resourceType() !== 'document') return route.fallback().catch(() => {});
+        lone++;
+        return route.abort('blockedbyclient').catch(() => {});
+      },
+    );
+    const page = await made.context.newPage();
+    page.setDefaultTimeout(45_000);
+    const barNames = [...PREVIEW_WIDGET_SELECTORS, ...(input.barSelectors ?? [])];
+    const opened = await input.hooks.open(page, url, widgetCss(barNames));
+    if (lone) return stop(`a page was asked for with ${PIN_VERSION_PARAM} and no ${PIN_PREVIEW_PARAM}`);
+    if (!opened.ok) return { ok: false, visited: true, error: opened.error };
+    if (!samePage(page.url(), input.pageUrl)) return { ok: false, visited: true, error: 'the version opened another page' };
+    // Before any picture: the visit was a preview, as the tool's own reports say, the tool read the version from the
+    // address, and its widget is out of the way.
+    const marks = [...made.reports.marks];
+    if (!marks.length) return stop("no report of the visit to read the preview mark from (the tool's script may have changed)");
+    if (!marks.every(Boolean)) return stop(`${marks.filter((m) => !m).length} of ${marks.length} report(s) of the visit not marked as a preview`);
+    if (new URL(page.url()).searchParams.has(PIN_VERSION_PARAM)) return stop(`the tool's script left ${PIN_VERSION_PARAM} in the address`);
+    // A bar that is still there would be in the pictures. It stops pinning like any failed check, and is flagged with
+    // what on the page may be the bar, so a person can name it (PinRun.flagBar, ab-capture --preview-bar).
+    const widget = await page.evaluate(previewWidget, barNames);
+    if (!widget.found || widget.hidden < widget.found) {
+      const reason = !widget.found
+        ? 'none of the names the preview bar may go by is on the page'
+        : `${widget.found - widget.hidden} of ${widget.found} element(s) named like the preview bar would not hide`;
+      const candidates = await page.evaluate(barCandidates, BAR_CANDIDATES).catch((): BarCandidate[] => []);
+      return { ...stop(`preview bar not removed: ${reason}`), bar: { reason, candidates } };
+    }
+
+    const collected = await input.hooks.collect(page);
+    const read = await page.evaluate(readLooks, collected.blocks.map((b) => b.ref));
+    const match = matchBlocks(places, collected.blocks);
+    const looks: Record<string, BlockLook | undefined> = {};
+    for (const [mine, theirs] of match) looks[mine] = read[theirs];
+    // Pictures of the blocks that look different from the capture, before the blocks are chosen (which needs every
+    // version): what the test says it changes first, then what no other test says it changes, in page order.
+    const ordinary = input.looks!;
+    const rank = (p: CapturedPlace) => {
+      const l = [ordinary[p.ref], looks[p.ref]!];
+      return l.some((x) => holdsHint(x, hints)) ? 0 : l.some((x) => holdsHint(x, others)) ? 2 : 1;
+    };
+    const differ = places
+      .filter((p) => looks[p.ref] && lookKey(looks[p.ref]!) !== lookKey(ordinary[p.ref]))
+      .sort((a, b) => rank(a) - rank(b) || a.index - b.index)
+      .slice(0, AB_PIN_LIMITS.shotsPerVisit);
+    const shots = new Map<string, Shot>();
+    let people: BlurCount | null = null;
+    const counted = (c: BlurCount | null) => { if (c) people = people ? { names: people.names + c.names, photos: people.photos + c.photos, frames: people.frames + c.frames } : c; };
+    if (differ.length) {
+      // After the looks were read, as in the capture: the blur changes how a block looks, never which version it is.
+      counted(await input.hooks.people(page, null));
+      await input.hooks.stills(page);
+      await mkdir(path.join(input.pageDir, 'versions'), { recursive: true });
+      const key = testKey(test.id);
+      let rescan = true;
+      for (const p of differ) {
+        if (over) break;
+        const file = fileOf(input.vp, p.index, key, k);
+        written.add(file);
+        const ref = match.get(p.ref)!;
+        // A review widget that only loads once on screen: its people are blurred before the picture, as in the capture.
+        await page.locator(`[data-secref="${ref}"]`).first().scrollIntoViewIfNeeded({ timeout: 5_000 }).catch(() => {});
+        counted(await input.hooks.people(page, ref));
+        const shot = await shoot(page, ref, path.join(input.pageDir, file), input.quality, rescan);
+        rescan = false;
+        shots.set(p.ref, { file, ...shot });
+      }
+    }
+    return { ok: true, visited: true, looks, shots, people };
+  };
+  const ceiling = new Promise<Visit>((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, visited: true, error: 'visit-timeout' }), input.visitMs ?? AB_PIN_LIMITS.visitMs);
+  });
+  try {
+    return await Promise.race([inner().catch((e: Error): Visit => ({ ok: false, visited: true, error: e.message.split('\n')[0] })), ceiling]);
+  } finally {
+    over = true;
+    if (timer) clearTimeout(timer);
+    await (context as BrowserContext | null)?.close().catch(() => {});
+  }
+}
+
+/**
+ * Pictures of each version of the page's pinned test at this width (see the top of this file), with a few words on
+ * what came of it and the visits made. Never throws.
+ */
+export async function pinViewport(input: PinInput): Promise<PinResult> {
+  const { vp, host, ask } = input;
+  const none = (note: string, visits = 0): PinResult => ({ versions: [], notes: [note], visits });
+  if (ask.run.stopped) return none(`pinning stopped for this run: ${ask.run.stopped}`);
+  const reading = readTests(input.scripts);
+  if (!reading) return none("no testing tool's configuration on the page");
+  const here = pinnableHere(reading, ask.tests, vp, input.pageUrl);
+  if ('note' in here) return none(here.note);
+  const test = here.test;
+  const support = pinSupport(input.scripts);
+  if ('missing' in support) return none(`script changed: ${support.missing.join(', ')}; not visited`);
+  if (!input.looks) return none('could not read the page as captured');
+  const left = ask.run.visitsLeft(host);
+  if (left < test.variations.length) return none(`${test.variations.length} visits needed and ${left} left for this store today: left for another day`);
+
+  const ordinary = input.looks;
+  const places = input.blocks.filter((b) => ordinary[b.ref]);
+  const hints = testHints(test);
+  const others = otherHints(reading, test, input.pageUrl);
+  const written = new Set<string>();
+  const used = new Set<string>();
+  const visits: Visit[] = [];
+  const versions: CrawlerAbVersion[] = [];
+  const notes: string[] = [];
+  try {
+    for (const k of test.variations.keys()) {
+      const visit = await pinVisit(input, test, k, places, hints, others, written);
+      visits.push(visit);
+      if (visit.ok) continue;
+      if (visit.stop) {
+        ask.run.stop(visit.error);
+        if (visit.bar) ask.run.flagBar({ host, url: input.pageUrl, vp, ...visit.bar });
+        notes.push(`pinning stopped for this run: ${visit.error}`);
+      } else {
+        notes.push(`version ${k + 1} of ${test.variations.length}: ${visit.error}; not pictured`);
+      }
+      break;
+    }
+    const made = visits.filter((v) => v.visited).length;
+    if (visits.length < test.variations.length || visits.some((v) => !v.ok)) return { versions, notes, visits: made };
+    const seen = visits as Extract<Visit, { ok: true }>[];
+    const pinned = seen.map((v) => v.looks);
+    const choice = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned, hints, others });
+    if (!choice.refs.length) return { versions, notes: [`${choice.note ?? 'nothing to picture'} (${made} visits)`], visits: made };
+    const key = testKey(test.id);
+    for (const [k, v] of test.variations.entries()) {
+      for (const ref of choice.refs) {
+        const place = places.find((p) => p.ref === ref)!;
+        const file = fileOf(vp, place.index, key, k);
+        const base = { tool: 'intelligems' as const, experimentId: test.id, variationId: v.id, viewport: vp, ref, captured: choice.dealt === k };
+        if (lookKey(pinned[k][ref]!) === lookKey(ordinary[ref])) {
+          // This version leaves the block as the capture shows it: the capture's own picture of it.
+          written.add(file);
+          const copied = place.file ? await copyFile(path.join(input.pageDir, place.file), path.join(input.pageDir, file)).then(() => true, () => false) : false;
+          if (copied) used.add(file);
+          versions.push({ ...base, file: copied ? file : null, width: place.width, height: place.height, text: place.text.slice(0, 400), ...(copied ? {} : { error: 'the capture has no picture of this block' }) });
+          continue;
+        }
+        const shot = seen[k].shots.get(ref);
+        if (shot && !shot.error) used.add(file);
+        versions.push({
+          ...base, file: shot && !shot.error ? file : null, width: shot?.width ?? 0, height: shot?.height ?? 0, text: shot?.text ?? '',
+          ...(shot && !shot.error ? {} : { error: shot?.error ?? 'not pictured: more blocks changed than one visit pictures' }),
+        });
+      }
+    }
+    const pictured = versions.filter((x) => x.file).length;
+    // The most any one visit blurred (each visit sees the same people), only when there were some.
+    const total = (c: BlurCount | null) => (c ? c.names + c.photos + c.frames : 0);
+    const most = seen.map((v) => v.people).reduce<BlurCount | null>((a, b) => (total(b) > total(a) ? b : a), null);
+    notes.push(`${pictured} picture(s) of ${test.variations.length} versions, ${choice.refs.length} block(s), ${made} visits${choice.dealt === null ? '' : `, the capture shows "${test.variations[choice.dealt].name}"`}${most && total(most) ? `, people: ${blurLine(most)}` : ''}`);
+    return { versions, notes, visits: made };
+  } catch (e) {
+    used.clear();
+    notes.push(`failed: ${(e as Error).message.split('\n')[0]}`);
+    return { versions: [], notes, visits: visits.filter((v) => v.visited).length };
+  } finally {
+    // The pictures taken of blocks that were not chosen, and of a visit thrown away, go.
+    for (const f of written) if (!used.has(f)) await rm(path.join(input.pageDir, f), { force: true }).catch(() => {});
+    await rmdir(path.join(input.pageDir, 'versions')).catch(() => {}); // only when empty
+  }
+}

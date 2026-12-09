@@ -14,10 +14,20 @@
 //                         as the crawl's (src/crawl.ts): give the ones the crawl runs with, so a page's new capture
 //                         is as complete as its last one
 //   --force               ignore the crawl's lock, as the crawl's --force
+//   --pin                 also tests whose versions need the testing tool (AB-09): each version of such a test is
+//                         opened once with the tool's preview link, marked as a preview so the store's results leave
+//                         it out, and the blocks the test changes are pictured (src/ab-pin.ts, src/ab-pin-visit.ts).
+//                         One such test a page, at most eight pinned visits a store a day (the ledger's `visits`); a
+//                         test with a country or another audience rule but a device is skipped, the rule written as
+//                         the reason. One failed safety check stops pinning for the rest of the run. The crawl never pins.
+//   --preview-bar "<css>" with --pin: one more name for the testing tool's preview bar, hidden before each pinned
+//                         picture (repeat it for more). When a pinned page's bar could not be removed, the run ends
+//                         with a FLAG listing what on the page may be the bar: its selector goes here, then into
+//                         src/ab-tools.ts PREVIEW_WIDGET_SELECTORS so later runs know it.
 //
 // Which pages, and how often: src/ab-capture-plan.ts. At most two pages a store a day and forty a run; a test is tried
 // at most twice, never twice in one day, and once its versions are pictured it is never asked for again. Every
-// try is a line in <out>/ab-captures.jsonl (the ledger), with what came of it.
+// try is a line in <out>/ab-captures.jsonl (the ledger), with what came of it, and with --pin the visits it made.
 //
 // A page is captured as the crawl captures it (src/capture-page.ts: both widths, filed under the store's own
 // name, through the Shopify lane of src/polite.ts), into a folder beside the captures first. Only a capture that
@@ -37,7 +47,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, plainHost, planCaptures, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
+import { PinRun, previewBarFlagLines } from './ab-pin.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -59,10 +70,12 @@ type Options = {
   product: boolean;
   play: boolean;
   interact: boolean;
+  pin: boolean;
+  bar: string[];
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false };
+  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false, bar: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--pass') o.pass = argv[++i];
@@ -78,10 +91,23 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--product') o.product = true;
     else if (a === '--play') o.play = true;
     else if (a === '--interact') o.interact = true;
+    else if (a === '--pin') o.pin = true;
+    else if (a === '--preview-bar') {
+      const name = (argv[++i] ?? '').trim();
+      if (!name) {
+        console.error('--preview-bar needs the CSS selector of the testing tool\'s preview bar, such as --preview-bar "#ig-preview".');
+        process.exit(1);
+      }
+      o.bar.push(name);
+    }
     else {
       console.error(`Unknown option ${a}. See the top of src/ab-capture.ts.`);
       process.exit(1);
     }
+  }
+  if (o.bar.length && !o.pin) {
+    console.error('--preview-bar goes with --pin.');
+    process.exit(1);
   }
   return o;
 }
@@ -169,7 +195,7 @@ export async function settleCapture(input: { out: string; staging: string; day: 
   const lines = judgeCapture(
     ask,
     r
-      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => l.includes('A/B versions:')).map((l) => l.trim()), shots: m ? shotsOf(m) : [] }
+      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits }
       : { status: 'failed', reason: input.error, blocks: 0, notes: [], shots: [] },
     input.when,
   );
@@ -193,7 +219,7 @@ export async function settleCapture(input: { out: string; staging: string; day: 
 // ---- The run ---------------------------------------------------------------------
 
 const BROWSER_GONE = /browser:|has been closed|Target closed|Browser closed|disconnected|crashed/i;
-const testName = (t: CaptureAsk['tests'][number]) => (t.name ? `"${t.name}"` : 'a test');
+const testName = (t: CaptureAsk['tests'][number]) => `${t.name ? `"${t.name}"` : 'a test'}${t.pinned ? ' (pinned)' : ''}`;
 
 async function main(): Promise<void> {
   const o = parseArgs(process.argv.slice(2));
@@ -208,9 +234,9 @@ async function main(): Promise<void> {
   const polite = await Politeness.fromConfig();
   const ledger = path.join(o.out, 'ab-captures.jsonl');
   const tries = await readLines<CaptureTry>(ledger);
-  const hosts = [...new Set(observations.filter((x) => picturableTests(x).length).map((x) => plainHost(x.host)))];
+  const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && pinnableTests(x).length)).map((x) => plainHost(x.host)))];
   const known = await knownPages(o.out, hosts);
-  const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit } });
+  const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, at: new Date().toISOString() });
 
   const c = plan.counts;
   console.log(`A/B captures ${day}, from ${passFile}: ${plan.asks.length} page(s) to capture, for ${plan.asks.reduce((n, a) => n + a.tests.length, 0)} test(s).`);
@@ -223,12 +249,14 @@ async function main(): Promise<void> {
   ].filter(Boolean);
   if (rest.length) console.log(`  other tests: ${rest.join(', ')}`);
   for (const n of plan.notes) console.log(`  ${n}`);
+  for (const sk of plan.skips) console.log(`  ${sk.host}: a test skipped, never pinned · ${sk.reason}`);
+  if (o.pin && o.bar.length) console.log(`  preview bar, also hidden by these names this run: ${o.bar.join(' | ')}`);
   for (const a of plan.asks) console.log(`  ${a.url} · ${a.tests.map((t) => `${testName(t)} (${t.variations.length} versions)`).join(', ')}`);
   if (o.dryRun) {
     console.log('Dry run: nothing was visited.');
     return;
   }
-  if (!plan.asks.length) return;
+  if (!plan.asks.length && !plan.skips.length) return;
 
   await mkdir(o.out, { recursive: true });
   const lock = path.join(o.out, 'crawl.lock');
@@ -238,6 +266,8 @@ async function main(): Promise<void> {
   takeLock(lock, o.force);
   const touching = setInterval(() => touchLock(lock), LOCK_TOUCH_MS);
   touching.unref();
+  // A skipped test is a try like any other, so the ledger says why it was never asked for.
+  if (plan.skips.length) await appendFile(ledger, plan.skips.map((l) => `${JSON.stringify(l)}\n`).join(''));
   dropLock(stopFile); // a stop request left over from an earlier run
   // New captures wait beside the captures folder until they are judged, never inside it: an import running
   // meanwhile would take them. A run that was killed leaves its folder behind, cleared here.
@@ -248,7 +278,9 @@ async function main(): Promise<void> {
   await mkdir(tmp, { recursive: true });
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = tmp;
 
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out: staging, styles: o.styles, clips: o.clips, sliders: o.sliders, product: o.product, play: o.play, interact: o.interact, abVersions: true };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out: staging, styles: o.styles, clips: o.clips, sliders: o.sliders, product: o.product, play: o.play, interact: o.interact, abVersions: true, abPin: o.pin, abPinBar: o.bar.length ? o.bar : undefined };
+  // The run's pinned visits: what each store has left today, and whether a failed safety check stopped them all.
+  const pinRun = new PinRun(AB_CAPTURE_LIMITS.pinnedVisitsPerStore, visitsToday(tries, day));
 
   // One browser for the run, replaced when it dies. Playwright's own Ctrl+C handling is off: it would kill the browser under the page in flight.
   let browser: Browser | null = null;
@@ -294,11 +326,20 @@ async function main(): Promise<void> {
   /** One page: captured aside, judged, then kept in place of its last capture or thrown away. */
   async function captureOne(ask: CaptureAsk): Promise<{ r: PageResult | null; lines: CaptureTry[]; kept: boolean; dir: string | null }> {
     const opts: CaptureOptions = { ...capture, host: ask.host, lane: laneFor('shopify') }; // Intelligems runs on Shopify stores only
+    const pinned = ask.tests.filter((t) => t.pinned).map((t) => t.experimentId);
+    const pin = o.pin && pinned.length ? { run: pinRun, tests: pinned } : undefined;
+    // Pinning stopped earlier in the run, and the page was asked for nothing else: not visited at all.
+    if (pin && pinRun.stopped && pinned.length === ask.tests.length) {
+      const when = new Date();
+      const lines = ask.tests.map((t): CaptureTry => ({ day: when.toISOString().slice(0, 10), at: when.toISOString(), host: ask.host, experimentId: t.experimentId, url: ask.url, outcome: 'skipped', pictures: 0, reason: `pinning stopped for this run: ${pinRun.stopped}` }));
+      await write(lines);
+      return { r: null, lines, kept: false, dir: null };
+    }
     let r: PageResult | null = null;
     let error: string | null = null;
     try {
-      r = await capturePage(await getBrowser(), ask.url, opts, polite);
-      if (r.status === 'failed' && r.reason && BROWSER_GONE.test(r.reason) && !isStopping()) r = await capturePage(await getBrowser(), ask.url, opts, polite);
+      r = await capturePage(await getBrowser(), ask.url, opts, polite, pin);
+      if (r.status === 'failed' && r.reason && BROWSER_GONE.test(r.reason) && !isStopping()) r = await capturePage(await getBrowser(), ask.url, opts, polite, pin);
     } catch (e) {
       error = (e as Error).message.split('\n')[0];
     }
@@ -322,7 +363,7 @@ async function main(): Promise<void> {
         const one = await captureOne(ask);
         finished++;
         if (one.dir) keptDirs.push(one.dir);
-        const what = one.lines.map((l) => `${testName(ask.tests.find((t) => t.experimentId === l.experimentId)!)}: ${l.outcome}${l.pictures ? ` (${l.pictures} picture(s))` : ''}${l.reason && l.outcome !== 'pictured' ? ` · ${l.reason.slice(0, 160)}` : ''}`);
+        const what = one.lines.map((l) => `${testName(ask.tests.find((t) => t.experimentId === l.experimentId)!)}: ${l.outcome}${l.pictures ? ` (${l.pictures} picture(s))` : ''}${l.visits ? ` · ${l.visits} pinned visit(s)` : ''}${l.reason && l.outcome !== 'pictured' ? ` · ${l.reason.slice(0, 160)}` : ''}`);
         console.log(`[${finished}/${total}] ${ask.url} · ${one.r ? `${one.r.status} · ${one.r.blocks} blocks` : 'failed'} · ${what.join(' · ')} · ${one.kept ? 'kept' : 'not kept'} · ${((Date.now() - t0) / 1000).toFixed(0)}s`);
       }
     }
@@ -340,6 +381,9 @@ async function main(): Promise<void> {
   }
 
   const kept = [...new Set(keptDirs)];
+  if (pinRun.stopped) console.log(`\nPinning stopped for the rest of this run: ${pinRun.stopped}. Nothing more was pinned; the ledger says so on the tests it touched.`);
+  // A preview bar that was not removed is flagged loudly, with what on the page may be it, so a person can name it.
+  if (pinRun.bar) for (const line of previewBarFlagLines(pinRun.bar)) console.log(line);
   if (kept.length) await buildIndex(o.out).catch(() => 0);
   console.log(`\n${finished} page(s) captured${stopping ? ' (stopped early)' : ''}: ${kept.length} kept with version pictures, ${finished - kept.length} thrown away (each page keeps its last capture). The tries are in ${ledger}.`);
   if (!kept.length) return;

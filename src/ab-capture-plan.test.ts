@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbExperiment, AbObservation, AbPageRule } from '../web/src/contracts/ab-tests.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, planCaptures, plainUrl, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, pinnedVisits, planCaptures, plainUrl, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
 
 const experiment = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => ({
   id, name: `Test ${id}`, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [],
@@ -33,12 +33,17 @@ test('a live test whose versions are classes, never pictured: its store home pag
   assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
 });
 
-test('only tests a capture could picture: never one in preview, a price, shipping or offer test, nor one that needs the tool', () => {
+test('only tests a capture could picture: never one in preview, a price, shipping or offer test, nor, without --pin, one that needs the tool', () => {
   const needsTool = experiment('e4');
   needsTool.variations[1].changes.push({ kind: 'script' });
-  const p = plan([observation('shop.test', experiment('e1', { preview: true }), experiment('e2', { type: 'price' }), experiment('e3', { type: 'shipping' }), needsTool)]);
+  const tests = [experiment('e1', { preview: true }), experiment('e2', { type: 'price' }), experiment('e3', { type: 'shipping' }), needsTool];
+  const p = plan([observation('shop.test', ...tests)]);
   assert.deepEqual(p.asks, []);
   assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
+  // With --pin, the one that needs the tool is pinned; the others still never are.
+  const pinned = plan([observation('shop.test', ...tests)], [], [], { pin: true });
+  assert.deepEqual(urls(pinned.asks), ['https://shop.test/ e4']);
+  assert.equal(pinned.asks[0].tests[0].pinned, true);
   // A store that was not read, or without a tool: nothing.
   assert.deepEqual(plan([{ host: 'x.test', observedAt: DAY, status: 'no-tool', toolsSeen: [] }]).asks, []);
 });
@@ -136,4 +141,54 @@ test('what a capture made: a line per test, and it is kept only when it pictured
     assert.equal(l[0].outcome, outcome, JSON.stringify(done));
     assert.equal(worthKeeping(l), false);
   }
+});
+
+/** A live content test whose second version edits a text: it needs the tool (AB-09). */
+const needsTool = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => {
+  const e = experiment(id, over);
+  e.variations[1].changes = [{ kind: 'text', from: [`Old ${id}`], to: [`New ${id}`] }];
+  return e;
+};
+
+test('with --pin: one pinned test a page, beside the class tests, while the store\'s eight pinned visits a day last', () => {
+  const o = observation('shop.test', experiment('c1'), needsTool('p1'), needsTool('p2', on(path('equals', '/pages/x'))), needsTool('p3'));
+  const p = plan([o], [], [], { pin: true });
+  // p1 takes the home page with c1 (4 visits: two versions, two widths), p2 its own page (4 more); p3 waits.
+  assert.deepEqual(urls(p.asks), ['https://shop.test/ c1,p1', 'https://shop.test/pages/x p2']);
+  assert.deepEqual(p.asks[0].tests.map((t) => [t.experimentId, t.pinned === true]), [['c1', false], ['p1', true]]);
+  assert.equal(p.counts.later, 1);
+  assert.equal(AB_CAPTURE_LIMITS.pinnedVisitsPerStore, 8);
+  // Visits the ledger counts for today come off: two left, too few for any of them.
+  const used: CaptureTry = { ...tried('old', DAY, 'pictured'), visits: 6 };
+  const late = plan([o], [], [used], { pin: true });
+  assert.deepEqual(urls(late.asks), ['https://shop.test/ c1']);
+  assert.equal(late.counts.later, 3);
+  // Yesterday's do not.
+  assert.equal(plan([o], [], [{ ...used, day: '2026-12-06' }], { pin: true }).asks.length, 2);
+  assert.deepEqual([...visitsToday([used, { ...used, host: 'www.shop.test', visits: 1 }, { ...used, day: '2026-12-06' }], DAY)], [['shop.test', 7]]);
+});
+
+test('with --pin: a device rule picks the widths visited; a country or any other rule skips the test, written down', () => {
+  const phone = needsTool('m1', { audience: { countries: [], excludedCountries: [], devices: ['mobile'], rules: [] } });
+  assert.equal(pinnedVisits(phone), 2);
+  assert.equal(pinnedVisits(needsTool('p1')), 4);
+  const geo = needsTool('geo', { audience: { countries: ['IE', 'GB'], excludedCountries: [], devices: [], rules: [] } });
+  const tablet = needsTool('tab', { audience: { countries: [], excludedCountries: [], devices: ['tablet'], rules: [] } });
+  const p = plan([observation('shop.test', phone, geo, tablet)], [], [], { pin: true, at: '2026-12-07T09:30:00.000Z' });
+  assert.deepEqual(urls(p.asks), ['https://shop.test/ m1']);
+  assert.deepEqual(p.skips.map((l) => [l.experimentId, l.outcome, l.reason, l.at]), [
+    ['geo', 'skipped', 'audience: visitors from IE, GB only', '2026-12-07T09:30:00.000Z'],
+    ['tab', 'skipped', 'audience: tablet only, a width the crawler does not take', '2026-12-07T09:30:00.000Z'],
+  ]);
+  // Without --pin they are not looked at at all.
+  assert.deepEqual(plan([observation('shop.test', phone, geo, tablet)]).skips, []);
+  // Skipped twice: given up, like any test tried twice.
+  assert.equal(plan([observation('shop.test', geo)], [], [tried('geo', '2026-12-05', 'skipped'), tried('geo', '2026-12-06', 'skipped')], { pin: true }).skips.length, 0);
+});
+
+test("with --pin: a pinned test's visits go on its own ledger line", () => {
+  const ask: CaptureAsk = { host: 'shop.test', url: 'https://shop.test/', tests: [{ experimentId: 'c1', name: null, variations: ['a', 'b'] }, { experimentId: 'p1', name: null, variations: ['c', 'd'], pinned: true }] };
+  const lines = judgeCapture(ask, { status: 'captured', reason: null, blocks: 8, notes: ['desktop A/B pinned versions: 4 picture(s) of 2 versions, 1 block(s), 2 visits'], shots: [{ experimentId: 'p1', variationId: 'c' }, { experimentId: 'p1', variationId: 'd' }], visits: 4 }, new Date('2026-12-07T10:00:00.000Z'));
+  assert.deepEqual(lines.map((l) => [l.experimentId, l.outcome, l.visits]), [['c1', 'not-pictured', undefined], ['p1', 'pictured', 4]]);
+  assert.ok(!('visits' in lines[0]));
 });

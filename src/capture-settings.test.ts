@@ -17,7 +17,7 @@ test("a capture records the crawler, its commit and the options that change it",
   assert.deepEqual(settings.options, {
     only: "mobile", maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000,
     moments: ["first-visit-popup", "menu-open"], momentsCartScope: "own",
-    styles: false, clips: true, sliders: true, product: false, play: false, interact: false, blurPeople: true,
+    styles: false, clips: true, sliders: true, product: false, play: false, interact: false, abPin: false, blurPeople: true,
   });
   // Where files went, the robots lane, links and a cart's cookies change nothing about how the page looks.
   for (const key of ["out", "host", "lane", "wantLinks", "cartStates"]) assert.ok(!(key in settings.options), key);
@@ -30,6 +30,12 @@ test("options left out read as off, and the manifest gets its own copy of the mo
   assert.equal(settings.options.interact, false);
   opts.moments.push("cart-drawer");
   assert.deepEqual(settings.options.moments, ["add-to-cart"]);
+});
+
+test("pinned versions (ab-capture --pin) are recorded, off unless asked for", () => {
+  assert.equal(DEFAULT_CAPTURE.abPin, false, "the crawl never pins");
+  assert.equal(captureSettings({ ...DEFAULT_CAPTURE, abPin: true }).options.abPin, true);
+  assert.equal(captureSettings({ ...DEFAULT_CAPTURE, abPin: undefined }).options.abPin, false);
 });
 
 test("a recipe is recorded beside the options, as its own copy, and only when there is one", () => {

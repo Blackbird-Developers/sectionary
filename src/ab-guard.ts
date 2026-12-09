@@ -7,7 +7,7 @@
 // infrastructure smoke test's (ops/hello-capture.ts). The addresses are in src/ab-tools.ts (TEST_REPORT_ADDRESSES).
 // The bot page says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 0.9).
 import type { BrowserContext, Page } from 'playwright';
-import { isTestReport, TEST_REPORT_ADDRESSES } from './ab-tools.js';
+import { isTestReport, previewMarked, TEST_REPORT_ADDRESSES } from './ab-tools.js';
 
 /** The same addresses, as Chromium's own list of blocked addresses takes them. */
 const BLOCKED_URLS = TEST_REPORT_ADDRESSES.map((a) => `*://${a}*`);
@@ -44,16 +44,29 @@ async function blockListOn(context: BrowserContext, page: Page): Promise<void> {
  *     does not stop itself, so this one is always reached.
  *
  * src/ab-versions-check.ts checks both. Put it on a context before its first page. Returns how many reports were
- * stopped, as far as Playwright saw them, and how many of those the route stopped; both kept up to date.
+ * stopped, as far as Playwright saw them, and how many of those the route stopped; both kept up to date. `marks`
+ * (additive, AB-09): for each report stopped, whether it said the visit was a preview (src/ab-tools.ts
+ * previewMarked), read from the report as it was stopped. A pinned visit is used only when every one says so
+ * (src/ab-pin-visit.ts); src/ab-pin-check.ts checks the reading for fetch, a fetch kept alive and a beacon.
  */
-export async function blockTestReports(context: BrowserContext): Promise<{ blocked: number; byRoute: number }> {
-  const seen = { blocked: 0, byRoute: 0 };
+export type TestReports = { blocked: number; byRoute: number; marks: boolean[] };
+
+export async function blockTestReports(context: BrowserContext): Promise<TestReports> {
+  const seen: TestReports = { blocked: 0, byRoute: 0, marks: [] };
   await context.route(isTestReport, (route) => {
     seen.byRoute++;
     return route.abort('blockedbyclient').catch(() => {});
   });
   context.on('requestfailed', (request) => {
-    if (STOPPED.test(request.failure()?.errorText ?? '') && isTestReport(new URL(request.url()))) seen.blocked++;
+    if (!STOPPED.test(request.failure()?.errorText ?? '') || !isTestReport(new URL(request.url()))) return;
+    seen.blocked++;
+    let body: string | null = null;
+    try {
+      body = request.postData();
+    } catch {
+      // a body Playwright cannot read as text: not a preview's mark
+    }
+    seen.marks.push(previewMarked(body, request.url()));
   });
   context.on('page', (page) => void blockListOn(context, page));
   await Promise.all(context.pages().map((page) => blockListOn(context, page)));
