@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { rememberNext, safeNext } from "@/server/auth";
+import { rememberNext, safeNext, startedOnThisSite } from "@/server/auth";
 import { configuredOrigin } from "@/server/site-url";
 import { enabledProvider } from "@/lib/sign-in";
 import { googleAuthorizeUrl, googleSignInConfigured } from "@/server/google-sign-in";
@@ -21,11 +21,19 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const origin = configuredOrigin() ?? request.nextUrl.origin;
   if (!provider || !supabase) return NextResponse.redirect(new URL("/account", origin));
 
-  await rememberNext(safeNext(request.nextUrl.searchParams.get("next"), "/"));
+  const next = safeNext(request.nextUrl.searchParams.get("next"), "/");
   // Google straight from our own address when its client is set on the server,
   // so Google's screen names getblimp.ai, not the Supabase project
-  // (server/google-sign-in.ts). Back at /auth/google/callback.
-  if (provider === "google" && googleSignInConfigured()) return NextResponse.redirect(await googleAuthorizeUrl(origin));
+  // (server/google-sign-in.ts). Back at /auth/google/callback, whose state
+  // cookie is the proof this browser started it, so no provider cookie here:
+  // it would only let a token pasted into /auth/callback skip "Continue as …?".
+  if (provider === "google" && googleSignInConfigured()) {
+    await rememberNext(next, false);
+    return NextResponse.redirect(await googleAuthorizeUrl(origin));
+  }
+  // Through Supabase, back at /auth/callback#access_token=...: that page can
+  // sign in without asking only if the press came from our own page.
+  await rememberNext(next, startedOnThisSite(request.headers));
   const authorize = new URL(`${supabase}/auth/v1/authorize`);
   authorize.searchParams.set("provider", provider);
   authorize.searchParams.set("redirect_to", `${origin}/auth/callback`);
