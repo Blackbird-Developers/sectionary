@@ -4,12 +4,13 @@
 library of real website and online-store designs, built by Blackbird.
 
 **What it does.** It visits public pages of online stores the way a browser
-does, once, and takes screenshots of those pages, plus short silent screen
+does and takes screenshots of those pages, plus short silent screen
 recordings of the sections that move (slideshows, videos, scrolling text), so
 designers can study how stores are built. It captures at most a handful of pages per store (home,
 one or two collections, one or two products, and a page where a new A/B test
 runs) at desktop and phone width, no
-more than one page per second, and identifies itself in every request as
+more than one page per second. A capture loads each page once at each width; we may
+capture a store again later, to keep the library current. It identifies itself in every request as
 `SectionaryBot/<version>` with a link to this page.
 
 To show how a page behaves, it may scroll, open the navigation menu, move a
@@ -37,8 +38,9 @@ a visitor.
 order, never enters any details, never captures account, checkout or search pages, never
 collects personal data, and never copies your code, images or files. Recordings
 are made by our own browser as it shows the page; your video files are never
-downloaded. The only things stored are our own screenshots and short screen
-recordings, plus public facts about the page (its address, the platform it runs
+downloaded. What we store is our own screenshots and short screen
+recordings, the text the page shows (so a section can be found by its words),
+and public facts about the page (its address, title and description, the platform it runs
 on, the apps it loads, the A/B tests it runs) and, for our staff only, the
 testing tool's configuration those tests are read from, with any keys or tokens
 removed.
@@ -53,7 +55,7 @@ Disallow: /
 **Opt out or ask for removal.** Send the store address to [contact address,
 set when the domain is bought] or use the form on this page. We add the store
 to a block list our crawler checks before every run and remove its screenshots,
-recordings and A/B test records within 48 hours.
+recordings, stored text and A/B test records within 48 hours.
 
 **Attribution.** Every screenshot and recording in Blimp names the store and
 links to the page it came from.
