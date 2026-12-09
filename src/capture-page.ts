@@ -24,7 +24,8 @@ import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type Mo
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import { blockTestReports, type TestReports } from './ab-guard.js';
-import { BAR_SCAN, barCandidates, readLooks, type BlockLook } from './ab-pin.js';
+import { BAR_SCAN, barCandidates, pinViewports, readLooks, type BlockLook } from './ab-pin.js';
+import { pagePlan, pageVersions, type CrawlerAbPage } from './ab-page-versions.js';
 import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
 import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
@@ -939,6 +940,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     pageStyles?: Partial<Record<ViewportName, PageStylesC>>;
     capture: CaptureSettings;
     abVersions?: CrawlerAbVersion[];
+    abPages?: CrawlerAbPage[];
   } = { site: { host, origin: u.origin }, page: { url, type, slug, capturedAt: new Date().toISOString() }, viewports: {}, blocks: [], capture: captureSettings(opts) };
   // Present whenever moments were asked for, even if the store did nothing; absent otherwise, as before.
   if (opts.moments.length) manifest.moments = [];
@@ -1015,7 +1017,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (r.people && r.people.names + r.people.photos + r.people.frames > 0) result.lines.push(`  ${vp} people: ${blurLine(r.people)}`);
     // Pinned versions (AB-09, src/ab-pin-visit.ts), only when ab-capture asks for them: now that this width's capture is
     // done and its browser closed, the page is opened once per version of the test, each in a fresh browser.
-    if (opts.abPin && pin) {
+    if (opts.abPin && pin?.tests.length) {
       const pv = await pinViewport({
         vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, pageUrl: r.finalUrl, ask: pin,
         blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null,
@@ -1031,6 +1033,29 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
       if (pv.versions.length) (manifest.abVersions ||= []).push(...pv.versions);
       if (pv.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pv.visits;
       if (pv.notes.length) result.lines.push(`  ${vp} A/B pinned versions: ${pv.notes.join('; ')}`);
+    }
+    // A test whose versions are other pages (src/ab-page-versions.ts): each version's page, its first screen, opened by its
+    // own address with the testing tool kept off, at the widths the test runs at.
+    for (const test of opts.abPin ? pin?.pages ?? [] : []) {
+      // On the page as asked for: its own site (www or not, the host the store's home page lands on).
+      const plan = pagePlan(test, host, [u.hostname], u.origin);
+      if (!pinViewports(test).includes(vp)) continue;
+      if ('note' in plan) {
+        result.lines.push(`  ${vp} A/B page versions: ${plan.note}`);
+        continue;
+      }
+      const pg = await pageVersions({
+        vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, test, plan, run: pin!.run,
+        hooks: {
+          newContext: () => captureContext(browser, vp, opts),
+          open: (page, address, css) => openAndSettle(page, address, vp, opts, polite, { css }),
+          stills: (page) => stillsOnly(page, opts),
+          people: (page) => (opts.blurPeople ? blurPeople(page).catch(() => null) : Promise.resolve(null)),
+        },
+      });
+      if (pg.pages.length) (manifest.abPages ||= []).push(...pg.pages);
+      if (pg.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pg.visits;
+      result.lines.push(`  ${vp} A/B page versions: ${pg.notes.join('; ')}`);
     }
     if (manifest.moments) {
       manifest.moments.push(...r.moments);

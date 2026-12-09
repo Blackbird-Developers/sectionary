@@ -20,6 +20,7 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { Manifest } from '../web/src/contracts/manifest.js';
+import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import { blockTestReports } from './ab-guard.js';
 import { PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
 import { capturePage, DEFAULT_CAPTURE, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -233,13 +234,13 @@ const polite = new Politeness({ ownSites: ['shop.test'] });
 /** A pinned page the crawler asked for: one that names a version. A page the store's script opens afterwards does not (the tool takes igTg out first). */
 const pinned = (a: Asked) => a.page && a.url.includes('igTg=');
 
-async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean }) {
+async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[] }) {
   site = { html: opts.html ?? STORE, script: toolScript(opts.exps, opts.variant) };
   const out = path.join(DIR, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60));
   const run = opts.run ?? new PinRun(8);
   const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
   const from = asked.length;
-  const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin });
+  const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin, pages: opts.pages });
   const dir = path.join(out, 'shop.test', r.slug);
   const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => 'null')) as Manifest | null;
   const mine = asked.slice(from);
@@ -480,6 +481,37 @@ async function main(): Promise<void> {
       const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && /left igTg in the address \(its reports marked as a preview\)/.test(c.said)
         && bad.versions.length === 0 && !!bad.run.stopped;
       note(name, ok, `${c.said} · without a preview: stopped: ${bad.run.stopped ?? 'no'}`);
+    }
+    {
+      // A test whose versions are other pages (src/ab-page-versions.ts; Craft Mix's redirect, Once Upon a Farm's home
+      // page template, 9 Dec 2026): each version's page opened by its own address, the tool's script never loaded in
+      // those visits, and the first screen pictured. Nothing reported (the last check).
+      const name = 'a redirect and a home page template: each version page pictured, the tool kept off';
+      const base = { name: 'Test', toolType: 'redirect', preview: false, pages: [], audience: { countries: [], excludedCountries: [], devices: [], rules: [] } };
+      const moves: AbExperiment = {
+        ...base, id: 'exp-move', type: 'redirect',
+        variations: [
+          { id: 'exp-move-a', name: 'Control', control: true, share: 50, changes: [] },
+          { id: 'exp-move-b', name: 'Elsewhere', control: false, share: 50, changes: [{ kind: 'redirect', from: `${ORIGIN}/pages/second`, to: `${ORIGIN}/pages/third` }] },
+        ],
+      };
+      const c = await capture(browser, name, { url: `${ORIGIN}/pages/second`, exps: [TEXT_TEST()], variant: { widget: 'none' }, pin: [], pages: [moves] });
+      const tool = c.asked.filter((a) => a.url === TOOL).length;
+      const [a, b] = c.manifest?.abPages ?? [];
+      const files = await Promise.all((c.manifest?.abPages ?? []).map((p) => (p.file ? readFile(path.join(c.dir, p.file)).then((x) => x.length, () => 0) : Promise.resolve(0))));
+      const farm: AbExperiment = {
+        ...base, id: 'exp-view', type: 'theme',
+        variations: [
+          { id: 'exp-view-a', name: 'Control', control: true, share: 50, changes: [{ kind: 'template', template: 'index', view: null }] },
+          { id: 'exp-view-b', name: 'Video', control: false, share: 50, changes: [{ kind: 'template', template: 'index', view: 'video' }] },
+        ],
+      };
+      const t = await capture(browser, `${name} (template)`, { exps: [TEXT_TEST()], variant: { widget: 'none' }, pin: [], pages: [farm] });
+      const views = t.asked.filter((x) => x.page && /\?view=video$/.test(x.url)).length;
+      const ok = c.manifest?.abPages?.length === 2 && a.original && a.url === `${ORIGIN}/pages/second` && !b.original && b.url === `${ORIGIN}/pages/third`
+        && files.every((n) => n > 1000) && a.width === 1440 && a.kind === 'redirect' && tool === 1 && c.r.pinnedVisits === 2 && /2 page\(s\) of 2 versions \(redirect\)/.test(c.said)
+        && t.manifest?.abPages?.filter((p) => p.file).length === 2 && views === 1 && !c.run.stopped;
+      note(name, ok, `${(c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`).join(', ')} · the tool's script asked for ${tool} time(s) · ${c.said} · template: ${t.said}`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them

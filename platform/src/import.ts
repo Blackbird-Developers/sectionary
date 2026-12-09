@@ -7,7 +7,7 @@ import postgres from "postgres";
 import sharp from "sharp";
 import { encode as blurhashEncode } from "blurhash";
 import { clipOf, type UploadedClip } from "./clips.js";
-import type { Manifest, ManifestAbVersion, ManifestBlock, PageStyles } from "../../web/src/contracts/manifest.js";
+import type { Manifest, ManifestAbPage, ManifestAbVersion, ManifestBlock, PageStyles } from "../../web/src/contracts/manifest.js";
 import { bucketFor } from "../../web/src/lib/colour.js";
 import { blocks, captures, pages, sites, captureDiffs } from "./schema.js";
 import { refreshWall } from "./wall.js";
@@ -381,6 +381,21 @@ try {
           const pic = await versionPicture(v.file, manifestPath, root, images);
           await tx.execute(sql`INSERT INTO ab_version_shots (block_id, host, tool, experiment_tool_id, variation_tool_id, captured, image_key, thumbnail_key, image_width, image_height, blurhash, text)
             VALUES (${row.id}, ${host}, ${v.tool}, ${v.experimentId}, ${v.variationId}, ${v.captured === true}, ${pic.imageKey}, ${pic.thumbnailKey}, ${pic.width}, ${pic.height}, ${pic.blurhash}, ${(v.text ?? "").slice(0, 400)})
+            ON CONFLICT (block_id, tool, experiment_tool_id, variation_tool_id) DO NOTHING`);
+          versionShots++;
+        }
+        // Pictures of each version's page, for a test whose versions are other pages (manifest abPages, a redirect, a
+        // template or a theme: src/ab-page-versions.ts). Each is the version's first screen, filed on the capture's
+        // first block at its width, the top of the page it pictures, so it shows wherever version pictures show and
+        // under the same view and rules. `captured` stays false: the capture's own screenshot says nothing of the version.
+        for (const p of (manifest.abPages ?? []) as ManifestAbPage[]) {
+          if (!p.file) continue;
+          const [row] = await tx.select({ id: blocks.id }).from(blocks)
+            .where(and(eq(blocks.captureId, capture.id), eq(blocks.viewport, p.viewport))).orderBy(blocks.blockIndex).limit(1);
+          if (!row) continue;
+          const pic = await versionPicture(p.file, manifestPath, root, images);
+          await tx.execute(sql`INSERT INTO ab_version_shots (block_id, host, tool, experiment_tool_id, variation_tool_id, captured, image_key, thumbnail_key, image_width, image_height, blurhash, text)
+            VALUES (${row.id}, ${host}, ${p.tool}, ${p.experimentId}, ${p.variationId}, false, ${pic.imageKey}, ${pic.thumbnailKey}, ${pic.width}, ${pic.height}, ${pic.blurhash}, ${(p.title ?? "").slice(0, 400)})
             ON CONFLICT (block_id, tool, experiment_tool_id, variation_tool_id) DO NOTHING`);
           versionShots++;
         }

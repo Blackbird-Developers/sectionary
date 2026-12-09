@@ -315,7 +315,9 @@ whose reports of the visit are blocked as in every capture, and the tool marks
 the visit as a preview, so the store's results leave it out. Only the blocks
 the test changes are pictured, at most two (by how they read, or by their
 pictures when the reading sees no change), and the test is left alone when
-that cannot be told. One such test a page, at most eight pinned visits a store
+that cannot be told. A test whose versions are other pages (a redirect, the
+home page's template, a theme) is pictured whole: each version's page, opened
+by its own address with the tool kept off, its first screen into `abPages`. One such test a page, at most eight pinned visits a store
 a day; a test meant only for some countries is skipped, never got round. The
 tool's script is checked before each test, and every visit is checked as it
 runs (its reports marked as a preview, `igTg` gone or the reports marked, no preview bar left; a page

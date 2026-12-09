@@ -35,8 +35,10 @@ page once per version with the tool's own preview link, at most eight such
 visits per store a day. The tool marks these visits as a preview, so the
 store's test results leave them out. It never does this for a test of prices,
 shipping or offers, or for a test meant only for visitors from some countries.
-On every page it opens, it blocks that tool's tracking, so it is not counted as
-a visitor.
+For a test that sends visitors to another page, or shows them another template
+or theme, it may open each version's page by its own address, with the testing
+tool turned off, within the same eight visits. On every page it opens, it
+blocks that tool's tracking, so it is not counted as a visitor.
 
 **What it does not do.** It never signs in, never goes to checkout or places an
 order, never enters any details, never captures account, checkout or search pages, never

@@ -51,8 +51,11 @@ import type { Lane, Politeness } from './polite.js';
 
 type ViewportName = 'desktop' | 'mobile';
 
-/** What ab-capture asks of one page: the tests to pin (by the tool's id, from the tests pass) and the run's state. */
-export type PinAsk = { run: PinRun; tests: string[] };
+/**
+ * What ab-capture asks of one page: the tests to pin (by the tool's id, from the tests pass), the run's state, and a
+ * test whose versions are other pages, pictured whole (src/ab-page-versions.ts).
+ */
+export type PinAsk = { run: PinRun; tests: string[]; pages?: AbExperiment[] };
 
 /** What opening a page came to (src/capture-page.ts openAndSettle). */
 export type Opened = { ok: true; status: number | null } | { ok: false; status: number | null; error: string };

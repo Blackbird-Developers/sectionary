@@ -1,0 +1,79 @@
+// A test whose versions are other pages (src/ab-page-versions.ts): the page it runs on and each version's address.
+// No browser: src/ab-pin-check.ts opens the pages, on a store of its own.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AbChange, AbExperiment } from '../web/src/contracts/ab-tests.js';
+import { templateView } from './ab-intelligems.js';
+import { addressOf, pagePlan, samePageAddress } from './ab-page-versions.js';
+
+const experiment = (versions: AbChange[][], over: Partial<AbExperiment> = {}): AbExperiment => ({
+  id: 'e1', name: 'Test', type: 'redirect', toolType: 'redirect', preview: false, pages: [],
+  audience: { countries: [], excludedCountries: [], devices: [], rules: [] },
+  variations: versions.map((changes, k) => ({ id: `v${k + 1}`, name: k ? `New ${k}` : 'Control', control: k === 0, share: 50, changes })),
+  ...over,
+});
+const redirect = (from: string | null, to: string | null): AbChange => ({ kind: 'redirect', from, to });
+
+test('an address a test names: a whole address or a path of the store, never a word, never a private page', () => {
+  assert.equal(addressOf('https://www.craftmix.com/pages/variety-bundle/', 'craftmix.com'), 'https://www.craftmix.com/pages/variety-bundle');
+  assert.equal(addressOf('pages/epdp-2', 'clevrblends.com'), 'https://clevrblends.com/pages/epdp-2');
+  assert.equal(addressOf('/pages/blackberry-build-your-bundle-55', 'gruns.co'), 'https://gruns.co/pages/blackberry-build-your-bundle-55');
+  assert.equal(addressOf('http://x.test/products/a#top', 'x.test'), 'http://x.test/products/a');
+  assert.equal(addressOf('/pages/a', 'x.test', 'http://x.test'), 'http://x.test/pages/a');
+  for (const word of ['rmktest', '', null, 'javascript:alert(1)', '/cart', 'https://x.test/account/orders']) assert.equal(addressOf(word, 'x.test'), null, String(word));
+  assert.equal(samePageAddress('https://www.x.test/pages/a/', 'https://x.test/pages/a'), true);
+  assert.equal(samePageAddress('https://x.test/?view=b', 'https://x.test/'), false);
+});
+
+test('a redirect: its "from" page, the page itself for the version that sends nowhere, the destination for the others', () => {
+  // Craft Mix, 9 Dec 2026.
+  const craft = experiment([[], [redirect('https://www.craftmix.com/pages/variety-bundle', 'https://www.craftmix.com/products/variety-pack')]]);
+  assert.deepEqual(pagePlan(craft, 'craftmix.com'), {
+    kind: 'redirect', page: 'https://www.craftmix.com/pages/variety-bundle',
+    versions: [{ id: 'v1', url: 'https://www.craftmix.com/pages/variety-bundle', original: true }, { id: 'v2', url: 'https://www.craftmix.com/products/variety-pack', original: false }],
+  });
+  // Gruns: one version sends two pages elsewhere; the page is the first, and its own destination.
+  const gruns = experiment([[], [redirect('/pages/glp1-blackberry-build-your-bundle-55', 'https://gruns.co/pages/glp1-blackberry-flip-to-win-55'), redirect('/pages/blackberry-build-your-bundle-55', 'https://gruns.co/pages/blackberry-flip-to-win-55')]]);
+  const g = pagePlan(gruns, 'gruns.co');
+  assert.ok('versions' in g && g.page === 'https://gruns.co/pages/glp1-blackberry-build-your-bundle-55' && g.versions[1].url === 'https://gruns.co/pages/glp1-blackberry-flip-to-win-55');
+  // Walk Fulton: a landing-page site of the store's own is the store's; "rmktest" is no address.
+  const lp = experiment([[], [redirect('https://www.walkfulton.com/blogs/learn/best-insoles', 'https://get.walkfulton.com/comfortqueen-pmax')]]);
+  assert.ok('versions' in pagePlan(lp, 'walkfulton.com'));
+  assert.deepEqual(pagePlan(experiment([[], [redirect('rmktest', 'https://www.walkfulton.com/collections/all-products')]]), 'walkfulton.com'), { note: 'a redirect from "rmktest", which is not an address' });
+  // Beam: the store's home page lands on another host, where its pages are.
+  const beam = experiment([[], [redirect('https://shopbeam.com/pages/glow-jenn-founder-story', 'https://shopbeam.com/products/glow-by-jenn-todryk')]]);
+  assert.match((pagePlan(beam, 'beamtlc.com') as { note: string }).note, /another site \(shopbeam\.com\)/);
+  assert.ok('versions' in pagePlan(beam, 'beamtlc.com', ['shopbeam.com']));
+  // Never: another site, a test of prices, one in preview, one with too many versions.
+  assert.ok('note' in pagePlan(experiment([[], [redirect('/pages/a', 'https://elsewhere.test/b')]]), 'x.test'));
+  assert.ok('note' in pagePlan(experiment([[], [redirect('/pages/a', '/pages/b'), { kind: 'price' }]]), 'x.test'));
+  assert.ok('note' in pagePlan(experiment([[], [redirect('/pages/a', '/pages/b')]], { preview: true }), 'x.test'));
+  assert.ok('note' in pagePlan(experiment([[], [redirect('/pages/a', '/pages/b')], [], [], []]), 'x.test'));
+});
+
+test("a template: the home page's, by Shopify's ?view=; a page or product template has no one page to show it on", () => {
+  assert.equal(templateView('index.video_index_1796164395666.json'), 'video_index_1796164395666');
+  assert.equal(templateView('page.biotic-5rw-v2.json'), 'biotic-5rw-v2');
+  assert.equal(templateView('page.fulton-houseshoe-2026-12-02.liquid'), 'fulton-houseshoe-2026-12-02');
+  for (const usual of ['index.json', 'product', '', null, 'page.a b.json']) assert.equal(templateView(usual), null, String(usual));
+  // Once Upon a Farm, 9 Dec 2026.
+  const farm = experiment([[{ kind: 'template', template: 'index', view: null }], [{ kind: 'template', template: 'index', view: 'video_index_1796164395666' }, { kind: 'script' }]], { type: 'theme' });
+  assert.deepEqual(pagePlan(farm, 'onceuponafarmorganics.com'), {
+    kind: 'template', page: 'https://onceuponafarmorganics.com/',
+    versions: [{ id: 'v1', url: 'https://onceuponafarmorganics.com/', original: true }, { id: 'v2', url: 'https://onceuponafarmorganics.com/?view=video_index_1796164395666', original: false }],
+  });
+  // Beam's page template; and a reading from before the template's name was kept.
+  assert.match((pagePlan(experiment([[{ kind: 'template', template: 'page', view: 'biotic-5rw' }], [{ kind: 'template', template: 'page', view: 'biotic-5rw-v2' }]]), 'x.test') as { note: string }).note, /page template runs on the pages that use it/);
+  assert.match((pagePlan(experiment([[{ kind: 'template', template: 'index' }], [{ kind: 'template', template: 'index' }]]), 'x.test') as { note: string }).note, /left for the next pass/);
+});
+
+test("a theme: the home page, and Shopify's theme preview for the version that is not the live theme", () => {
+  // Begin Health, 9 Dec 2026. Shopify's own robots.txt leaves its theme previews out: the visit decides, not this.
+  const begin = experiment([[{ kind: 'theme', theme: '146430296262' }], [{ kind: 'theme', theme: '157524820166' }]], { type: 'theme' });
+  assert.deepEqual(pagePlan(begin, 'beginhealth.com'), {
+    kind: 'theme', page: 'https://beginhealth.com/',
+    versions: [{ id: 'v1', url: 'https://beginhealth.com/', original: true }, { id: 'v2', url: 'https://beginhealth.com/?preview_theme_id=157524820166', original: false }],
+  });
+  assert.equal((pagePlan(experiment([[], [{ kind: 'theme', theme: '1' }, redirect('/a', '/b')]]), 'x.test') as { note: string }).note, 'a test that changes the address and the template or theme at once is left alone');
+  assert.equal((pagePlan(experiment([[], [{ kind: 'script' }]]), 'x.test') as { note: string }).note, 'not a test of other pages');
+});
