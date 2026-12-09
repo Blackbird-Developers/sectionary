@@ -21,7 +21,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { blockTestReports } from './ab-guard.js';
-import { PinRun, previewBarFlagLines, previewReportLines } from './ab-pin.js';
+import { PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
 import { capturePage, DEFAULT_CAPTURE, type CaptureOptions, type PageResult } from './capture-page.js';
 import { Politeness } from './polite.js';
 
@@ -86,7 +86,7 @@ const reports = (detail: string) => `
  * one that will not hide (an inline !important), 'late' one that only arrives once the page is being made ready for
  * its pictures (when the people blur's style sheet goes in, after the first look for a bar).
  */
-function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA } = {}): string {
+function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA; namedSection?: boolean } = {}): string {
   const json = JSON.stringify(config(exps)).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   const deal = JSON.stringify(Object.fromEntries(exps.map((e) => [e.id, e.dealt])));
   const head = `var kv=JSON.parse(\`${json}\`);\nvar deal=${deal};${APPLY}`;
@@ -128,6 +128,14 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
       if (Array.from(document.querySelectorAll('style')).some(function (s) { return (s.textContent || '').indexOf('data-blimp-blur') >= 0; })) { o.disconnect(); show(); }
     }).observe(document.head, { childList: true });
   } else if (inPreview && mode !== 'none') show();
+  // In the page's flow, named like the tool, and only in the preview (as Gruns' buy box, 9 Dec 2026): the page's own.
+  if (inPreview && ${variant.namedSection ? 'true' : 'false'}) {
+    var s = document.createElement('div');
+    s.className = 'ig-section';
+    s.textContent = 'New buy box';
+    s.style.cssText = 'padding:40px;background:#fde8e8;min-height:200px';
+    document.body.append(s);
+  }
   ${reports("{ eventType: 'page_view', preview: inPreview ? 'true' : 'false' }")}${variant.extra ? EXTRA[variant.extra] : ''}`;
 }
 
@@ -371,6 +379,32 @@ async function main(): Promise<void> {
         && lines[0]?.startsWith('::warning title=Reports not marked as a preview::shop.test (desktop)')
         && lines.some((l) => /STOPS: a page view with no preview mark · POST api\.intelligems\.io\/v3\/track .* events: page_view$/.test(l));
       note(name, ok, `stopped: ${c.run.stopped ?? 'no'} · ${c.navigations.length} pinned visit(s) · ${lines.filter((l) => /^\s+\d+\./.test(l)).map((l) => l.trim().split(' · ')[0]).join(' | ')}`);
+    }
+    {
+      // Gruns (9 Dec 2026): something named like the tool that only the preview shows, a section in the page's flow
+      // (the buy box the test changes). Not a bar: both versions pictured, nothing flagged.
+      const name = "a section named like the tool in the page's flow, only in the preview: both versions pictured";
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'none', namedSection: true }, pin: ['exp-promo'] });
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && !c.run.bar && c.navigations.length === 2;
+      note(name, ok, `${c.versions.map((v) => v.file ?? v.error).join(', ')} · stopped: ${c.run.stopped ?? 'no'} · ${c.navigations.length} pinned visit(s)`);
+    }
+    {
+      // A survey (ab-capture --survey): a failed check stops nothing. The first page's script ignores ig-preview, so
+      // both its versions fail the reports check, and both are visited all the same; the next page is visited too.
+      // Every check is written down, and nothing is kept: no version, no picture.
+      const name = 'a survey: every check written down, a failed one stops nothing, nothing kept';
+      const run = new PinRun(8, new Map(), true);
+      const bad = await capture(browser, name, { exps: [TEXT_TEST()], variant: { ignorePreview: true }, pin: ['exp-promo'], run });
+      const good = await capture(browser, `${name} (next page)`, { url: `${ORIGIN}/pages/second`, exps: [TEXT_TEST()], pin: ['exp-promo'], run });
+      const rows = run.surveyed.map((r) => `${new URL(r.url).pathname} ${r.what}: ${r.problems.length ? r.problems.map((p) => p.split(':')[0]).join('+') : 'PASS'}`).join(' | ');
+      const pictures = async (dir: string) => (await readdir(path.join(dir, 'versions')).catch((): string[] => [])).length;
+      const lines = surveyLines(run.surveyed);
+      const ok = !run.stopped && bad.navigations.length === 2 && good.navigations.length === 2 && bad.versions.length === 0 && good.versions.length === 0
+        && (await pictures(bad.dir)) === 0 && (await pictures(good.dir)) === 0
+        && rows === '/ version 1 of 2: reports | / version 2 of 2: reports | / which blocks: PASS | /pages/second version 1 of 2: PASS | /pages/second version 2 of 2: PASS | /pages/second which blocks: PASS'
+        && lines[0].startsWith('::notice title=Pinning survey::4 pinned visit(s) on 1 store(s): 2 passed every check, 2 failed one or more.')
+        && lines.some((l) => /^ {6}reports: 3, 0 marked as a preview, 0 of another kind with no preview field, 3 stopping \(page_view\)$/.test(l));
+      note(name, ok, `${rows} · stopped: ${run.stopped ?? 'no'} · ${bad.navigations.length}+${good.navigations.length} pinned visit(s)`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them

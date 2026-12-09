@@ -11,8 +11,9 @@
 //   - never igTg alone, and only a live test, never one in preview: pinUrl, the one way a pinned address is made;
 //   - the tracking block of src/ab-guard.ts stays on, in every visit;
 //   - no preview bar is left on the page before any picture: one by a name in PREVIEW_WIDGET_SELECTORS
-//     (src/ab-tools.ts) is hidden, and one that will not hide, or something named like it that the capture's own
-//     page did not have, stops pinning; no bar at all is clean (9 Dec 2026, the first run's stores showed none);
+//     (src/ab-tools.ts) is hidden, and one that will not hide, or something named like it that floats over the page
+//     (fixed, sticky or absolute: floats) and that the capture's own page did not have, stops pinning; no bar at all
+//     is clean (9 Dec 2026, the first run's stores showed none), and a section in the page's flow is the page's own;
 //   - the script must still read ig-preview and igTg and still mark what it reports as a preview: pinSupport before
 //     any visit, and in each visit, before any picture, its reports show a preview (reportsCheck): every page view
 //     marked, none that says it is not a preview, none the guard could not read; other kinds that never carry the
@@ -324,13 +325,24 @@ export const PIN_STOPPED = 'pinning stopped for this run';
  * What one run of ab-capture may still pin: visits left for each store today (AB_CAPTURE_LIMITS.pinnedVisitsPerStore,
  * less those the ledger counts for today), and whether pinning stopped. One failed safety check in any visit stops it
  * for the rest of the run, every store included, and `stopped` says why.
+ *
+ * A survey (ab-capture --survey, Ben, 9 Dec 2026: one run that shows every problem at once): no check stops it; every
+ * check of every visit is written down in `surveyed`, and ab-capture lists them at the end (surveyLines). Nothing a
+ * survey makes is kept and no try is spent; the visits still count against each store's day, and the guard stops
+ * every report as always.
  */
 export class PinRun {
   stopped: string | null = null;
   private readonly left = new Map<string, number>();
+  /** Every check of every visit of a survey, in the order made. */
+  readonly surveyed: SurveyRow[] = [];
 
-  constructor(readonly perStore: number, usedToday: ReadonlyMap<string, number> = new Map()) {
+  constructor(readonly perStore: number, usedToday: ReadonlyMap<string, number> = new Map(), readonly survey = false) {
     for (const [host, used] of usedToday) this.left.set(storeOf(host), Math.max(0, perStore - used));
+  }
+
+  noteSurvey(row: SurveyRow): void {
+    this.surveyed.push(row);
   }
 
   visitsLeft(host: string): number {
@@ -345,7 +357,9 @@ export class PinRun {
     return true;
   }
 
+  /** A survey never stops: what failed is in `surveyed` instead. */
   stop(why: string): void {
+    if (this.survey) return;
     this.stopped ??= why;
   }
 
@@ -458,6 +472,66 @@ export function previewReportLines(flag: ReportsFlag): string[] {
   return lines;
 }
 
+// ---- A survey (ab-capture --survey) ----
+
+/**
+ * One line of a survey (PinRun.surveyed): a pinned visit ("version 1 of 2"), what came of a test before any visit or
+ * once every version was seen ("which blocks"), each check that failed as `<check>: <why>`, and what helps read it.
+ */
+export type SurveyRow = { host: string; url: string; vp: ViewportName; what: string; problems: string[]; details: string[] };
+
+/** A visit's reports in one line: how many marked, how many of another kind with no preview field, how many stop it. */
+export function reportsLine(reports: ReportSeen[]): string {
+  const marked = reports.filter((r) => r.mark === 'preview').length;
+  const stopping = reports.filter((r) => reportStops(r) !== null);
+  const kinds = [...new Set(stopping.flatMap((r) => (r.events.length ? r.events.slice(0, 2) : ['no event named'])))].slice(0, 5);
+  return `reports: ${reports.length}, ${marked} marked as a preview, ${reports.length - marked - stopping.length} of another kind with no preview field, ${stopping.length} stopping${kinds.length ? ` (${kinds.map((k) => logSafe(k, 40)).join(', ')})` : ''}`;
+}
+
+/** One element that may be the preview bar, in one line. */
+export const barLine = (c: BarCandidate): string => `${logSafe(c.selector, 120)} · ${c.position} · ${c.box}${c.named ? ' · named like the tool' : ''}`;
+
+/**
+ * The table ab-capture prints at the end of a survey: a GitHub notice with the counts (our words only), then each page
+ * and width, each visit with PASS or FAIL and every check that failed, and how often each check failed.
+ */
+export function surveyLines(rows: SurveyRow[]): string[] {
+  const visits = rows.filter((r) => r.what.startsWith('version '));
+  const failed = visits.filter((r) => r.problems.length).length;
+  const stores = new Set(rows.map((r) => r.host));
+  const lines = [
+    `::notice title=Pinning survey::${visits.length} pinned visit(s) on ${stores.size} store(s): ${visits.length - failed} passed every check, ${failed} failed one or more. The end of the log lists every check.`,
+    '',
+    'SURVEY: every check of every pinned visit, written down; none stopped the run. No picture was kept and no try was used.',
+  ];
+  if (!rows.length) lines.push('  No pinned test was surveyed.');
+  const groups = new Map<string, SurveyRow[]>();
+  for (const r of rows) {
+    const key = `${r.host} ${r.url} ${r.vp}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  for (const group of groups.values()) {
+    lines.push(`  ${logSafe(group[0].url, 200)} (${group[0].vp})`);
+    for (const r of group) {
+      lines.push(`    ${logSafe(r.what, 40)}: ${r.problems.length ? `FAIL ${r.problems.map((p) => logSafe(p, 220)).join(' | ')}` : 'PASS'}`);
+      for (const d of r.details) lines.push(`      ${logSafe(d, 220)}`);
+    }
+  }
+  const by = new Map<string, { times: number; stores: Set<string> }>();
+  for (const r of rows) {
+    for (const p of r.problems) {
+      const check = p.split(':')[0];
+      const seen = by.get(check) ?? { times: 0, stores: new Set<string>() };
+      seen.times++;
+      seen.stores.add(r.host);
+      by.set(check, seen);
+    }
+  }
+  if (by.size) lines.push(`  Failed, by check: ${[...by].map(([check, s]) => `${logSafe(check, 40)} ${s.times} time(s) on ${s.stores.size} store(s)`).join('; ')}`);
+  else if (rows.length) lines.push('  Every check passed.');
+  return lines;
+}
+
 // ---- A preview bar that was not removed ----
 
 /** An element of a pinned page that may be the testing tool's preview bar (barCandidates, in the page). */
@@ -465,6 +539,13 @@ export type BarCandidate = { selector: string; position: string; box: string; z:
 
 /** Where and why a preview bar was not removed, and what on the page may be it. */
 export type PreviewBarFlag = { host: string; url: string; vp: ViewportName; reason: string; candidates: BarCandidate[] };
+
+/**
+ * Out of the page's flow, as a preview bar is: fixed or stuck to the screen, or laid over the page. Something named
+ * like the bar that only a version shows counts as a bar under a name we do not know only when it floats: a section in
+ * the page's flow is the page's own (Gruns, 9 Dec 2026: the buy box a test changes, 2128 pixels tall, static).
+ */
+export const floats = (c: Pick<BarCandidate, 'position'>): boolean => c.position === 'fixed' || c.position === 'sticky' || c.position === 'absolute';
 
 /** How many elements a flag lists, the likeliest first. */
 export const BAR_CANDIDATES = 8;

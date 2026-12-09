@@ -75,6 +75,24 @@ test('a capture that pictured the test takes the page\'s place; the last one mov
   }
 });
 
+test('a survey keeps nothing, not even a capture that pictured the test; its lines say so', async () => {
+  const s = await scratch();
+  try {
+    await page(path.join(s.out, HOST, 'home'), ask.url, 'first');
+    const day = '2026-12-07';
+    await page(path.join(s.staging, HOST, 'home'), ask.url, 'surveyed', [version('a', 'versions/d-01-x-1.jpg'), version('b', 'versions/d-01-x-2.jpg')]);
+    const r = await settleCapture({ out: s.out, staging: s.staging, day, ask, result: result(), error: null, when: new Date(`${day}T10:00:00.000Z`), survey: true });
+    assert.equal(r.kept, false);
+    assert.equal(r.dir, null);
+    assert.deepEqual(r.lines.map((l) => [l.kept, l.survey]), [[false, true]]);
+    assert.equal(await readFile(path.join(s.out, HOST, 'home', 'mark.txt'), 'utf8'), 'first');
+    assert.equal(existsSync(path.join(s.staging, HOST, 'home')), false);
+    assert.equal(existsSync(path.join(archiveRoot(s.out), `replaced-${day}`)), false);
+  } finally {
+    await s.done();
+  }
+});
+
 test('a capture that pictured nothing, failed or never started is thrown away: the page keeps its last capture', async () => {
   const s = await scratch();
   try {

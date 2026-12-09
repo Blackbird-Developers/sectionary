@@ -97,8 +97,11 @@ width is captured as usual.
   and no preview bar may be left on the page. A bar by one of the names in
   `src/ab-tools.ts` is hidden; one that will not hide fails. When none by those
   names is there, something named like the bar ("intelligems", "preview",
-  "ig-") that the capture's own page did not have is taken for a bar under a
-  name we do not know, and fails too. No bar at all is clean: the first real
+  "ig-") that floats over the page (fixed, sticky or laid over it) and that
+  the capture's own page did not have is taken for a bar under a name we do
+  not know, and fails too. A section in the page's flow never counts: on
+  Gruns, 9 December 2026, it was the buy box the test changes, which only
+  one version shows and which carries a name like the tool's. No bar at all is clean: the first real
   run (9 December 2026) found none on the stores it visited, and Ben chose
   that. The bar is looked for again just before the pictures, for one that
   arrives late. Every block picture also makes fixed bars outside the block
@@ -126,6 +129,18 @@ width is captured as usual.
   the query, which layer stopped it, its content type, its size and the kinds
   of event it names. Never its body. "Says it is not a preview" means the tool
   counted the visit as a shopper's.
+- **A survey.** `ab-capture --survey` (Ben, 9 December 2026: one run that
+  shows every problem at once, instead of one a run) visits every pinned test
+  not pictured yet, a test tried today or given up too, and runs every check
+  of every visit without stopping at a failed one: every version is visited,
+  and once all were seen, which blocks would be pictured. It ends with a table
+  (a notice on the run's page, then each page, each visit PASS or FAIL with
+  every check that failed, the reports in one line, what may be a bar, and how
+  often each check failed). Nothing is kept: no picture, no version. Its ledger
+  lines say `survey` and are never tries; their visits and pages still count
+  against the store's day (eight pinned visits, two pages, a page visited
+  again that day not counted twice). The guard stops every report as always,
+  so no survey visit counts in a store's test.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that
