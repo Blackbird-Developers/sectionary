@@ -20,7 +20,8 @@
 //   - other live tests on the page are dealt a version as usual: only the blocks the pinned test changes are pictured
 //     (chooseChanged).
 import type { AbChange, AbExperiment, AbReading } from '../web/src/contracts/ab-tests.js';
-import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, TEST_REPORT_ADDRESSES } from './ab-tools.js';
+import type { ReportSeen } from './ab-guard.js';
+import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, TEST_REPORT_ADDRESSES, type PreviewMark } from './ab-tools.js';
 import { classPlan, runsHere } from './ab-versions.js';
 
 type ViewportName = 'desktop' | 'mobile';
@@ -357,6 +358,67 @@ export class PinRun {
   flagBar(flag: PreviewBarFlag): void {
     this.bar ??= flag;
   }
+
+  /**
+   * Set when a visit's reports did not all say preview (9 Dec 2026, Ben: say why each one lacked the mark): ab-capture
+   * lists every report of that visit at the end of the run (previewReportLines). The first one is kept.
+   */
+  reports: ReportsFlag | null = null;
+
+  flagReports(flag: ReportsFlag): void {
+    this.reports ??= flag;
+  }
+}
+
+// ---- Reports of a visit that were not all marked as a preview ----
+
+/** Where a visit's reports did not all say preview, and every report of it as the guard stopped it. */
+export type ReportsFlag = { host: string; url: string; vp: ViewportName; reports: ReportSeen[] };
+
+/** What each mark means, in the log's words. */
+export const MARK_WORDS: Record<PreviewMark, string> = {
+  preview: 'marked as a preview',
+  'not-preview': 'says it is not a preview',
+  'no-mark': 'with no preview mark',
+  unreadable: 'not readable as JSON or a form',
+  'no-body': 'with no body the browser could hand over',
+};
+
+/** The reports that lack the mark, counted by why: "2 with no preview mark, 1 says it is not a preview". */
+export function unmarkedSummary(reports: ReportSeen[]): string {
+  const counts = new Map<PreviewMark, number>();
+  for (const r of reports) if (r.mark !== 'preview') counts.set(r.mark, (counts.get(r.mark) ?? 0) + 1);
+  return [...counts].map(([mark, n]) => `${n} ${MARK_WORDS[mark]}`).join(', ');
+}
+
+/** How many reports a flag lists. */
+export const REPORTS_LISTED = 20;
+
+/**
+ * The flag ab-capture prints at the end of a run stopped because a visit's reports were not all marked as a preview:
+ * a GitHub annotation (only our words and the store's host), then every report of the visit, in the order stopped,
+ * with what it says about preview and what tells its kind: never its body.
+ */
+export function previewReportLines(flag: ReportsFlag): string[] {
+  const off = flag.reports.filter((r) => r.mark !== 'preview').length;
+  const lines = [
+    `::warning title=Reports not marked as a preview::${flag.host} (${flag.vp}): pinning stopped because ${off} of ${flag.reports.length} report(s) the testing tool tried to send did not say the visit was a preview. The guard stopped every one. The end of the log lists them.`,
+    '',
+    'FLAG: reports not marked as a preview, so pinning stopped for this run. The guard stopped every report: none reached the testing tool.',
+    `  Page:  ${logSafe(flag.url, 200)} (${flag.vp})`,
+    `  Why:   ${off} of ${flag.reports.length} report(s) ${unmarkedSummary(flag.reports) || 'not marked'}`,
+    '  The reports of the visit, in the order the guard stopped them:',
+  ];
+  flag.reports.slice(0, REPORTS_LISTED).forEach((r, i) => {
+    const said = r.mark === 'preview' ? MARK_WORDS.preview : `NOT MARKED: ${MARK_WORDS[r.mark]}`;
+    lines.push(`    ${i + 1}. ${said} · ${logSafe(r.method, 10)} ${logSafe(r.where, 80)} · stopped by ${r.how === 'route' ? 'the route' : "the browser's list"} · ${logSafe(r.type, 60) || 'no content type'} · ${r.bytes} bytes${r.events.length ? ` · events: ${r.events.map((e) => logSafe(e, 40)).join(', ')}` : ''}`);
+  });
+  if (flag.reports.length > REPORTS_LISTED) lines.push(`    and ${flag.reports.length - REPORTS_LISTED} more`);
+  lines.push(
+    '  What it means: "no preview mark" may be another kind of report that never carries the field; "says it is not a',
+    '  preview" means the tool counted the visit as a shopper\'s; the other two, the guard could not read it (docs/AB-PINNING.md).',
+  );
+  return lines;
 }
 
 // ---- A preview bar that was not removed ----

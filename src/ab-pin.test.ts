@@ -7,9 +7,10 @@ import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/sr
 import { pinnableTests } from './ab-capture-plan.js';
 import {
   audienceRule, chooseChanged, dealtVersion, holdsHint, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, previewBarFlagLines, samePage, testHints, type BlockLook,
+  pinViewports, previewBarFlagLines, previewReportLines, samePage, testHints, unmarkedSummary, type BlockLook,
 } from './ab-pin.js';
-import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked } from './ab-tools.js';
+import type { ReportSeen } from './ab-guard.js';
+import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked, previewMarkOf, reportEvents } from './ab-tools.js';
 
 const NOBODY = { countries: [], excludedCountries: [], devices: [], rules: [] };
 /** A live content test of two versions; the second changes what `change` says (a text edit unless told). */
@@ -112,6 +113,48 @@ test("a report of the visit is a preview's only when it says so, every time it s
   assert.equal(previewMarked(null), false);
   assert.equal(previewMarked(''), false);
   assert.equal(previewMarked('\u0000binary'), false);
+});
+
+test('a report that lacks the mark says why: says not a preview, no mark, not readable, no body', () => {
+  assert.equal(previewMarkOf(JSON.stringify({ Detail: { eventType: 'page_view', preview: 'true' } })), 'preview');
+  assert.equal(previewMarkOf(JSON.stringify({ Detail: { eventType: 'page_view', preview: 'false' } })), 'not-preview');
+  assert.equal(previewMarkOf(JSON.stringify([{ preview: 'true' }, { preview: 'false' }])), 'not-preview');
+  assert.equal(previewMarkOf(JSON.stringify({ Detail: { eventType: 'heartbeat' } })), 'no-mark');
+  assert.equal(previewMarkOf('eventType=heartbeat'), 'no-mark');
+  assert.equal(previewMarkOf('eventType=page_view&preview=true'), 'preview');
+  assert.equal(previewMarkOf('\u0000binary'), 'unreadable');
+  assert.equal(previewMarkOf('{"cut off'), 'unreadable');
+  assert.equal(previewMarkOf(null), 'no-body');
+  assert.equal(previewMarkOf('  '), 'no-body');
+  assert.equal(previewMarkOf(null, 'https://api.intelligems.io/v3/track?preview=true'), 'preview', 'the mark in the address');
+  assert.equal(previewMarkOf(null, 'https://api.intelligems.io/v3/track?preview=false'), 'not-preview');
+  // The kinds of event a report names, and nothing else out of it.
+  assert.deepEqual(reportEvents(JSON.stringify({ Detail: { eventType: 'page_view', email: 'a@b.test' } })), ['page_view']);
+  assert.deepEqual(reportEvents(JSON.stringify([{ event: 'a' }, { type: 'b' }, { event_type: 'c' }, { name: 'Jane Doe' }])), ['a', 'b', 'c']);
+  assert.deepEqual(reportEvents(JSON.stringify({ payload: JSON.stringify({ eventType: 'inner' }) })), ['inner']);
+  assert.deepEqual(reportEvents('eventType=heartbeat&preview=true'), ['heartbeat']);
+  assert.deepEqual(reportEvents(JSON.stringify({ eventType: 'has spaces, so not an event name' })), []);
+  assert.deepEqual(reportEvents(null), []);
+});
+
+test('reports not all marked: flagged once, every report listed with why, never its body', () => {
+  const seen = (mark: ReportSeen['mark'], events: string[], how: ReportSeen['how'] = 'route'): ReportSeen =>
+    ({ mark, where: 'api.intelligems.io/v3/track', method: 'POST', how, type: 'application/json', bytes: 120, events });
+  const reports = [seen('preview', ['page_view']), seen('no-mark', ['heartbeat']), seen('preview', ['page_view'], 'list'), seen('no-body', [], 'list'), seen('no-mark', ['heartbeat\n::error::x'])];
+  assert.equal(unmarkedSummary(reports), '2 with no preview mark, 1 with no body the browser could hand over');
+  const run = new PinRun(8);
+  const flag = { host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reports };
+  run.flagReports(flag);
+  run.flagReports({ ...flag, host: 'other.test' });
+  assert.equal(run.reports?.host, 'shop.test', 'the first flag is kept');
+  const lines = previewReportLines(run.reports!);
+  assert.ok(lines[0].startsWith('::warning title=Reports not marked as a preview::shop.test (desktop): pinning stopped because 3 of 5 report(s)'));
+  assert.ok(lines.some((l) => l.includes('Why:   3 of 5 report(s) 2 with no preview mark, 1 with no body')));
+  assert.ok(lines.some((l) => l.includes('1. marked as a preview · POST api.intelligems.io/v3/track · stopped by the route · application/json · 120 bytes · events: page_view')));
+  assert.ok(lines.some((l) => l.includes("2. NOT MARKED: with no preview mark · POST api.intelligems.io/v3/track · stopped by the route") && l.includes('events: heartbeat')));
+  assert.ok(lines.some((l) => l.includes("4. NOT MARKED: with no body the browser could hand over · POST api.intelligems.io/v3/track · stopped by the browser's list")));
+  // Whatever a report holds never starts a line or breaks one.
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
 });
 
 test('a visit is kept only on the page asked for', () => {

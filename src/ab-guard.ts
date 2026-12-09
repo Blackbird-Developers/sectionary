@@ -7,7 +7,7 @@
 // infrastructure smoke test's (ops/hello-capture.ts). The addresses are in src/ab-tools.ts (TEST_REPORT_ADDRESSES).
 // The bot page says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 0.9).
 import type { BrowserContext, Page } from 'playwright';
-import { isTestReport, previewMarked, TEST_REPORT_ADDRESSES } from './ab-tools.js';
+import { isTestReport, previewMarkOf, reportEvents, TEST_REPORT_ADDRESSES, type PreviewMark } from './ab-tools.js';
 
 /** The same addresses, as Chromium's own list of blocked addresses takes them. */
 const BLOCKED_URLS = TEST_REPORT_ADDRESSES.map((a) => `*://${a}*`);
@@ -48,17 +48,40 @@ async function blockListOn(context: BrowserContext, page: Page): Promise<void> {
  * (additive, AB-09): for each report stopped, whether it said the visit was a preview (src/ab-tools.ts
  * previewMarked), read from the report as it was stopped. A pinned visit is used only when every one says so
  * (src/ab-pin-visit.ts); src/ab-pin-check.ts checks the reading for fetch, a fetch kept alive and a beacon.
+ * `reports` (additive): each report stopped, as ReportSeen, so a visit that fails the mark can say why in the log.
  */
-export type TestReports = { blocked: number; byRoute: number; marks: boolean[] };
+export type TestReports = { blocked: number; byRoute: number; marks: boolean[]; reports: ReportSeen[] };
+
+/**
+ * One report the guard stopped, as read when it was stopped (Ben, 9 Dec 2026: say why each report lacked the mark).
+ * Never its body: only what tells one kind of report from another.
+ */
+export type ReportSeen = {
+  /** What it says about preview (src/ab-tools.ts previewMarkOf). */
+  mark: PreviewMark;
+  /** Its address, host and path only: never the query, which may carry the visitor's ids. */
+  where: string;
+  method: string;
+  /** Which layer stopped it: our route, or Chromium's own list of blocked addresses. */
+  how: 'route' | 'list';
+  /** Its content type, as the page sent it. */
+  type: string;
+  /** The size of the body the browser handed over. */
+  bytes: number;
+  /** The kinds of event it names (src/ab-tools.ts reportEvents). */
+  events: string[];
+};
 
 export async function blockTestReports(context: BrowserContext): Promise<TestReports> {
-  const seen: TestReports = { blocked: 0, byRoute: 0, marks: [] };
+  const seen: TestReports = { blocked: 0, byRoute: 0, marks: [], reports: [] };
   await context.route(isTestReport, (route) => {
     seen.byRoute++;
     return route.abort('blockedbyclient').catch(() => {});
   });
   context.on('requestfailed', (request) => {
-    if (!STOPPED.test(request.failure()?.errorText ?? '') || !isTestReport(new URL(request.url()))) return;
+    const failure = request.failure()?.errorText ?? '';
+    const u = new URL(request.url());
+    if (!STOPPED.test(failure) || !isTestReport(u)) return;
     seen.blocked++;
     let body: string | null = null;
     try {
@@ -66,7 +89,18 @@ export async function blockTestReports(context: BrowserContext): Promise<TestRep
     } catch {
       // a body Playwright cannot read as text: not a preview's mark
     }
-    seen.marks.push(previewMarked(body, request.url()));
+    const mark = previewMarkOf(body, request.url());
+    seen.marks.push(mark === 'preview');
+    let type = '';
+    try {
+      type = (request.headers()['content-type'] ?? '').slice(0, 60);
+    } catch {
+      // no headers to read
+    }
+    seen.reports.push({
+      mark, where: (u.hostname + u.pathname).slice(0, 80), method: request.method(), how: /BLOCKED_BY_CLIENT/.test(failure) ? 'route' : 'list',
+      type, bytes: body ? Buffer.byteLength(body) : 0, events: reportEvents(body),
+    });
   });
   context.on('page', (page) => void blockListOn(context, page));
   await Promise.all(context.pages().map((page) => blockListOn(context, page)));
