@@ -207,7 +207,9 @@ width is captured as usual.
   fresh browser with the testing tool's script kept off the page: no preview
   link, no version dealt, nothing reported, and no check of the tool's to make.
   Its first screen is pictured, with the people blurred, into the manifest's
-  `abPages` (`docs/CONTRACTS.md`). robots.txt and the block list hold for every
+  `abPages` (`docs/CONTRACTS.md`). The importer files each as a version picture
+  of the page's first block at its width (`ab_version_shots`), so Blimp shows
+  it wherever it shows version pictures, under the same rules. robots.txt and the block list hold for every
   address, and when one version's address is left out, no page of the test is
   visited: Shopify's own robots.txt leaves out theme previews, so a theme test
   is pictured only where a store allows them. Only the store's own addresses
