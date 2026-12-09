@@ -197,6 +197,26 @@ width is captured as usual.
   reading's for more than three. Every version's picture is its own visit's.
   When none is chosen, the note adds why, and a test whose reading saw no
   change is still sent to another page.
+- **Tests whose versions are other pages.** A redirect, a template or a theme
+  test changes no block: each version is another page (`src/ab-page-versions.ts`,
+  Ben, 9 December 2026). With `--pin`, such a test is asked for on the page it
+  runs on (a redirect's "from" page, the home page for its template or theme),
+  and after each width of that capture every version's page is opened by its
+  own address (the page itself, the redirect's destination, the page with
+  Shopify's `?view=<template>`, or with Shopify's theme preview), each in a
+  fresh browser with the testing tool's script kept off the page: no preview
+  link, no version dealt, nothing reported, and no check of the tool's to make.
+  Its first screen is pictured, with the people blurred, into the manifest's
+  `abPages` (`docs/CONTRACTS.md`). robots.txt and the block list hold for every
+  address, and when one version's address is left out, no page of the test is
+  visited: Shopify's own robots.txt leaves out theme previews, so a theme test
+  is pictured only where a store allows them. Only the store's own addresses
+  (its host, its subdomains, the host its home page lands on); a page that
+  answers with an error or sends the browser on is not pictured. A template is
+  pictured only for the home page, the one page its kind names; a page or
+  product template runs on the pages that use it, which nothing read so far
+  says. The visits count against the store's eight a day, and one such test a
+  page, on a page with no pinned test. Never in a survey.
 - **People blurred.** Reviewers' names and photos, faces in testimonial and
   gallery sections and embedded posts are blurred in a pinned page before its
   pictures, exactly as in the capture's own (`src/people-blur.ts`,

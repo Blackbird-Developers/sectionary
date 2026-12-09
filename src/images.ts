@@ -274,6 +274,8 @@ export async function processManifest(manifestPath: string, root: string, storag
     ...manifest.blocks.flatMap((b) => (b.file ? [b.file] : [])),
     // Pictures of each version of an A/B test (src/ab-versions.ts), encoded and keyed like the block pictures.
     ...(manifest.abVersions ?? []).flatMap((v) => (v.file ? [v.file] : [])),
+    // The first screen of each version's page, for a test whose versions are other pages (src/ab-page-versions.ts).
+    ...(manifest.abPages ?? []).flatMap((v) => (v.file ? [v.file] : [])),
   ];
   const page: PageImages = { version: 1, sliceHeight, images: {} };
   let failedHere = 0;

@@ -306,3 +306,21 @@ test('with --pin: a try that found nothing on its page sends the next to another
   // Every page it runs on found nothing: on no page left.
   assert.equal(plan(o, known.slice(0, 1), twice, { pin: true }).counts.nowhere, 1);
 });
+
+test('with --pin: a test whose versions are other pages, on the page it runs on; its visits count as pinned visits; never in a survey', () => {
+  const moves = experiment('r1', { type: 'redirect', toolType: 'redirect' });
+  moves.variations[0].changes = [];
+  moves.variations[1].changes = [{ kind: 'redirect', from: 'https://shop.test/pages/old', to: 'https://shop.test/pages/new' }];
+  const o = [observation('shop.test', moves)];
+  assert.deepEqual(plan(o).asks, [], 'not without --pin');
+  const p = plan(o, [], [], { pin: true });
+  assert.deepEqual(urls(p.asks), ['https://shop.test/pages/old r1']);
+  assert.equal(p.asks[0].tests[0].pages, true);
+  assert.equal(p.asks[0].tests[0].pinned, undefined);
+  assert.deepEqual(plan(o, [], [], { survey: true }).asks, []);
+  // Four visits (two versions, two widths) of the store's eight: none left after two such days' worth.
+  assert.equal(plan(o, [], [{ ...tried('x', DAY, 'pictured'), visits: 6 }], { pin: true }).asks.length, 0);
+  // Pictured by an earlier capture of its page: not asked for again.
+  const shot: KnownPage = { host: 'shop.test', url: 'https://shop.test/pages/old', shots: [{ experimentId: 'r1', variationId: 'r1-a' }, { experimentId: 'r1', variationId: 'r1-b' }] };
+  assert.equal(plan(o, [shot], [], { pin: true }).counts.pictured, 1);
+});

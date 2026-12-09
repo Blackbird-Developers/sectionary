@@ -20,6 +20,9 @@
 //                         One such test a page, at most eight pinned visits a store a day (the ledger's `visits`); a
 //                         test with a country or another audience rule but a device is skipped, the rule written as
 //                         the reason. One failed safety check stops pinning for the rest of the run. The crawl never pins.
+//                         Also tests whose versions are other pages (a redirect, the home page's template, a theme):
+//                         each version's page is opened by its own address with the tool kept off, and its first
+//                         screen pictured (src/ab-page-versions.ts); its visits count as pinned visits do.
 //   --survey              a pinned run that shows every problem at once (AB-09, Ben, 9 Dec 2026): every pinned test not
 //                         pictured yet, a test tried today or given up too, within the same limits a day; every check of
 //                         every visit is run and written down, none stops the run, and the run ends with a table of
@@ -49,9 +52,9 @@ import { appendFile, mkdir, readFile, readdir, rename, rm } from 'node:fs/promis
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AbObservation } from '../web/src/contracts/ab-tests.js';
+import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, pageTests, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
 import { PIN_STOPPED, PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
@@ -163,7 +166,7 @@ async function readManifest(file: string): Promise<Manifest | null> {
   }
 }
 
-const shotsOf = (m: Manifest): Shot[] => (m.abVersions ?? []).filter((v) => v.file).map((v) => ({ experimentId: v.experimentId, variationId: v.variationId }));
+const shotsOf = (m: Manifest): Shot[] => [...(m.abVersions ?? []), ...(m.abPages ?? [])].filter((v) => v.file).map((v) => ({ experimentId: v.experimentId, variationId: v.variationId }));
 
 /**
  * Every capture of these stores on this machine: the captures folder, and the older ones in the archive (moved
@@ -219,7 +222,7 @@ export async function settleCapture(input: { out: string; staging: string; day: 
   const lines = judgeCapture(
     ask,
     r
-      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits }
+      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned |page )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits }
       : { status: 'failed', reason: input.error, blocks: 0, notes: [], shots: [] },
     input.when,
   );
@@ -247,7 +250,7 @@ export async function settleCapture(input: { out: string; staging: string; day: 
 // ---- The run ---------------------------------------------------------------------
 
 const BROWSER_GONE = /browser:|has been closed|Target closed|Browser closed|disconnected|crashed/i;
-const testName = (t: CaptureAsk['tests'][number]) => `${t.name ? `"${t.name}"` : 'a test'}${t.pinned ? ' (pinned)' : ''}`;
+const testName = (t: CaptureAsk['tests'][number]) => `${t.name ? `"${t.name}"` : 'a test'}${t.pinned ? ' (pinned)' : t.pages ? ' (pages)' : ''}`;
 
 async function main(): Promise<void> {
   const o = parseArgs(process.argv.slice(2));
@@ -262,8 +265,10 @@ async function main(): Promise<void> {
   const polite = await Politeness.fromConfig();
   const ledger = path.join(o.out, 'ab-captures.jsonl');
   const tries = await readLines<CaptureTry>(ledger);
-  const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && pinnableTests(x).length)).map((x) => plainHost(x.host)))];
+  const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && (pinnableTests(x).length || pageTests(x).length))).map((x) => plainHost(x.host)))];
   const known = await knownPages(o.out, hosts);
+  // Each store's tests as the pass read them, for the pages of a test whose versions are other pages.
+  const testsOf = new Map(observations.flatMap((x) => (x.reading?.experiments ?? []).map((e) => [`${plainHost(x.host)} ${e.id}`, e] as const)));
   // Product and collection pages for stores Blimp has none of (catalogPages); a dry run visits nothing, so it has none.
   if ((o.pin || o.survey) && !o.dryRun) {
     const more = await catalogPages(polite, observations, known);
@@ -362,9 +367,11 @@ async function main(): Promise<void> {
   async function captureOne(ask: CaptureAsk): Promise<{ r: PageResult | null; lines: CaptureTry[]; kept: boolean; dir: string | null }> {
     const opts: CaptureOptions = { ...capture, host: ask.host, lane: laneFor('shopify') }; // Intelligems runs on Shopify stores only
     const pinned = ask.tests.filter((t) => t.pinned).map((t) => t.experimentId);
-    const pin = o.pin && pinned.length ? { run: pinRun, tests: pinned } : undefined;
+    // A test whose versions are other pages, as the day's pass read it (src/ab-page-versions.ts).
+    const paged = ask.tests.filter((t) => t.pages).map((t) => testsOf.get(`${ask.host} ${t.experimentId}`)).filter((e): e is AbExperiment => !!e);
+    const pin = o.pin && (pinned.length || paged.length) ? { run: pinRun, tests: pinned, pages: paged } : undefined;
     // Pinning stopped earlier in the run, and the page was asked for nothing else: not visited at all.
-    if (pin && pinRun.stopped && pinned.length === ask.tests.length) {
+    if (pin && pinRun.stopped && pinned.length + paged.length === ask.tests.length) {
       const when = new Date();
       const lines = ask.tests.map((t): CaptureTry => ({ day: when.toISOString().slice(0, 10), at: when.toISOString(), host: ask.host, experimentId: t.experimentId, url: ask.url, outcome: 'skipped', pictures: 0, reason: `${PIN_STOPPED}: ${pinRun.stopped}` }));
       await write(lines);

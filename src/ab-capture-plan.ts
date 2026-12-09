@@ -27,6 +27,7 @@
 import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
 import { audienceRule, PIN_STOPPED, pinCheck, pinViewports } from './ab-pin.js';
 import { classPlan, runsHere, versionPlans } from './ab-versions.js';
+import { pagePlan, samePageAddress } from './ab-page-versions.js';
 
 const VIEWPORTS = ['desktop', 'mobile'] as const;
 
@@ -74,7 +75,7 @@ export type CaptureTry = {
 export type CaptureAsk = {
   host: string;
   url: string;
-  tests: { experimentId: string; name: string | null; variations: string[]; pinned?: boolean }[];
+  tests: { experimentId: string; name: string | null; variations: string[]; pinned?: boolean; pages?: boolean }[];
 };
 
 export type CapturePlan = {
@@ -109,6 +110,27 @@ export function plainUrl(u: string): string {
 export function picturableTests(o: AbObservation): AbExperiment[] {
   if (o.status !== 'ok' || !o.reading) return [];
   return o.reading.experiments.filter((e) => !e.preview && e.type === 'content' && 'plan' in classPlan(e));
+}
+
+/** The host a store's home page landed on when the tests pass read it, when it is another (beamtlc.com is shopbeam.com). */
+const landedOn = (o: AbObservation): string[] => {
+  try {
+    return o.pageUrl ? [new URL(o.pageUrl).hostname] : [];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * With --pin: a store's live tests whose versions are other pages (a redirect, a template, a theme), pictured whole
+ * by opening each version's page with the tool kept off (src/ab-page-versions.ts), with the page each runs on.
+ */
+export function pageTests(o: AbObservation): { test: AbExperiment; page: string }[] {
+  if (o.status !== 'ok' || !o.reading) return [];
+  return o.reading.experiments.flatMap((e) => {
+    const plan = pagePlan(e, plainHost(o.host), landedOn(o));
+    return 'note' in plan ? [] : [{ test: e, page: plan.page }];
+  });
 }
 
 /** With --pin: a store's live tests whose versions need the tool, which a capture could picture by pinning them (src/ab-pin.ts). */
@@ -229,7 +251,10 @@ export function planCaptures(input: {
     seen.add(host);
     const pinnable = input.pin || input.survey ? pinnableTests(o) : [];
     const pins = new Set(pinnable.map((e) => e.id));
-    const tests = input.survey ? pinnable : [...picturableTests(o), ...pinnable];
+    // Tests whose versions are other pages, with the page each runs on; never in a survey, which is about pinning.
+    const pageable = input.pin && !input.survey ? pageTests(o) : [];
+    const paging = new Map(pageable.map((p) => [p.test.id, p.page]));
+    const tests = input.survey ? pinnable : [...picturableTests(o), ...pinnable, ...pageable.map((p) => p.test)];
     if (!tests.length || !o.reading) continue;
     if (input.blocked?.(host)) {
       notes.push(`${host}: on the block list, left alone`);
@@ -263,7 +288,7 @@ export function planCaptures(input: {
     const reading = o.reading;
     const urls: string[] = [];
     const spelled = new Set<string>();
-    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...askable.flatMap((e) => pagesNamed(e, host))]) {
+    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...askable.flatMap((e) => pagesNamed(e, host)), ...askable.flatMap((e) => (paging.has(e.id) ? [paging.get(e.id)!] : []))]) {
       if (spelled.has(plainUrl(url))) continue;
       spelled.add(plainUrl(url));
       urls.push(url);
@@ -273,12 +298,14 @@ export function planCaptures(input: {
       ids: new Set(VIEWPORTS.flatMap((vp) => versionPlans(reading, vp, url).plans.map((p) => p.experimentId))),
       // Pinned where its page rules certainly take the page in, as the capture checks again (src/ab-pin.ts pinnableHere).
       pinned: new Set(askable.filter((e) => pins.has(e.id) && runsHere(e.pages, url) && !emptyAt(e).has(plainUrl(url))).map((e) => e.id)),
+      // A test whose versions are other pages: on the page it runs on (a redirect's "from" page) only.
+      paged: new Set(askable.filter((e) => paging.has(e.id) && samePageAddress(paging.get(e.id)!, url)).map((e) => e.id)),
     }));
     const left = new Set(askable.map((e) => e.id));
     const today = todayBy.get(host) ?? new Set<string>();
     let taken = today.size;
     let budget = Math.max(0, limits.pinnedVisitsPerStore - (used.get(host) ?? 0));
-    for (const { url, ids, pinned } of reach) {
+    for (const { url, ids, pinned, paged } of reach) {
       if (!left.size) break;
       // A survey may go back to a page visited today: that is not one more page of the store's day.
       const again = !!input.survey && today.has(plainUrl(url));
@@ -288,9 +315,11 @@ export function planCaptures(input: {
       }
       const these = askable.filter((e) => left.has(e.id) && !pins.has(e.id) && ids.has(e.id));
       // One pinned test a page, while the store's pinned visits for the day last.
-      const pin = askable.find((e) => left.has(e.id) && pinned.has(e.id) && pinnedVisits(e) <= budget);
+      // Or, on a page with no pinned test, one test whose versions are other pages: its visits count the same.
+      const pin = askable.find((e) => left.has(e.id) && pinned.has(e.id) && pinnedVisits(e) <= budget)
+        ?? askable.find((e) => left.has(e.id) && paged.has(e.id) && pinnedVisits(e) <= budget);
       if (!these.length && !pin) continue;
-      const ask = (e: AbExperiment, pinnedHere: boolean) => ({ experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinnedHere ? { pinned: true } : {}) });
+      const ask = (e: AbExperiment, visited: boolean) => ({ experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(visited ? (paging.has(e.id) ? { pages: true } : { pinned: true }) : {}) });
       asks.push({ host, url, tests: [...these.map((e) => ask(e, false)), ...(pin ? [ask(pin, true)] : [])] });
       if (!again) taken++;
       for (const e of these) left.delete(e.id);
@@ -300,7 +329,7 @@ export function planCaptures(input: {
       }
     }
     for (const id of left) {
-      if (reach.some((r) => r.ids.has(id) || r.pinned.has(id))) counts.later++;
+      if (reach.some((r) => r.ids.has(id) || r.pinned.has(id) || r.paged.has(id))) counts.later++;
       else counts.nowhere++;
     }
   }
@@ -331,7 +360,7 @@ export function judgeCapture(ask: CaptureAsk, done: CaptureDone, when: Date): Ca
   const day = when.toISOString().slice(0, 10);
   const at = when.toISOString();
   return ask.tests.map((t): CaptureTry => {
-    const base = { day, at, host: ask.host, experimentId: t.experimentId, url: ask.url, ...(t.pinned && done.visits ? { visits: done.visits } : {}) };
+    const base = { day, at, host: ask.host, experimentId: t.experimentId, url: ask.url, ...((t.pinned || t.pages) && done.visits ? { visits: done.visits } : {}) };
     if (done.status === 'skipped') return { ...base, outcome: 'skipped', pictures: 0, reason: done.reason ?? 'not asked for' };
     if (done.status === 'failed' || done.blocks === 0) return { ...base, outcome: 'failed', pictures: 0, reason: done.reason ?? 'no block could be captured' };
     const mine = done.shots.filter((s) => s.experimentId === t.experimentId);
