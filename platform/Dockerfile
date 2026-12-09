@@ -9,7 +9,7 @@
 # Nothing of the model goes in: its files are in S3. platform/Dockerfile.dockerignore lists what goes in, and
 # src/ai-image.test.ts checks that it holds everything `npm run ai` imports.
 
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 WORKDIR /app/platform
 COPY platform/package.json platform/package-lock.json ./
 # tsx, which runs the TypeScript as `npm run ai` does, is a dev dependency: install those too.
