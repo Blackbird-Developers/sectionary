@@ -120,3 +120,27 @@ test("a page with no people sections is left exactly as it was", async (t) => {
   assert.equal(await blurred(page, '#p'), false);
   await page.close();
 });
+
+test("a reviewer's whole profile is blurred (age range, gender, wellness concern), not the filters or the sort control", async (t) => {
+  const arrow = `url("${PHOTO(60, 60)}")`;
+  const page = await open(t, `<section data-secref="okendo" class="product-reviews">
+    <div class="oke-w-reviews-controls"><select id="sort" class="oke-select" style="width:200px;height:44px;background-image:${arrow}"><option>Most Recent</option></select>
+      <div class="oke-w-reviews-filter"><span id="filter-age">Age Range</span></div></div>
+    <ul><li class="oke-w-reviews-list-item"><div class="oke-w-review">
+      <div class="oke-w-review-side"><div class="oke-w-review-reviewer"><span id="o-name">Sheila M. M.</span><div id="o-verified">Verified Buyer</div></div>
+        <div class="oke-w-review-selectAttributes"><div><strong id="o-age-label">Age Range</strong> : <span id="o-age">65+</span></div></div></div>
+      <div class="oke-w-review-main"><p id="o-title">Easy &amp; Effective</p><p id="o-body">I usually take half a packet.</p></div>
+    </div></li></ul>
+  </section>
+  <section data-secref="generic" class="reviews-section"><h2>Reviews</h2><div class="review-card">
+    <div class="who"><b id="g-name">Debra L.</b><div class="facts"><p id="g-age">Age: 35 - 44</p><p id="g-concern">Wellness Concern: Sleep, Immunity</p><p id="g-skin">Skin type: Dry</p></div></div>
+    <p id="g-body">Best sleep support I have tried.</p></div></section>`);
+  if (!page) return;
+  await blurPeople(page);
+  for (const id of ['#o-name', '#o-verified', '#o-age-label', '#o-age']) assert.ok(await blurred(page, id), `${id} (Okendo's reviewer column)`);
+  for (const id of ['#g-name', '#g-age', '#g-concern', '#g-skin']) assert.ok(await blurred(page, id), `${id} (found by its label)`);
+  for (const id of ['#o-title', '#o-body', '#g-body']) assert.equal(await blurred(page, id), false, `${id}: the review itself stays readable`);
+  assert.equal(await blurred(page, '#sort'), false, 'a sort control with a background arrow is not a photo');
+  assert.equal(await blurred(page, '#filter-age'), false, 'a filter labelled Age Range is not a profile');
+  await page.close();
+});
