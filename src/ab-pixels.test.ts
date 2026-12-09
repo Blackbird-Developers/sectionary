@@ -35,7 +35,7 @@ test('a picture differs by its share of cells or by its size', () => {
 test('two pictures compared: the same, a badge added, another colour, another size', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'ab-pixels-'));
   try {
-    const make = async (name: string, width: number, height: number, extra: sharp.OverlayOptions[] = [], background = { r: 246, g: 239, b: 230 }) => {
+    const make = async (name: string, width: number, height: number, extra: Parameters<ReturnType<typeof sharp>['composite']>[0] = [], background = { r: 246, g: 239, b: 230 }) => {
       const file = path.join(dir, `${name}.jpg`);
       await sharp({ create: { width, height, channels: 3, background } }).composite(extra).jpeg({ quality: 80 }).toFile(file);
       return { file, width, height };
