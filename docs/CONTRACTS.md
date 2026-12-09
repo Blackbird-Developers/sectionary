@@ -530,7 +530,11 @@ AB-08.
   capture only when it pictured a version (`src/ab-capture.ts`, its plan in
   `src/ab-capture-plan.ts`, its tries in `data/ab-captures.jsonl`). Its
   captures are ordinary manifests: the image pipeline and the importer take
-  them as they are, and they wait in Incoming like any other.
+  them as they are, and they wait in Incoming like any other. With `--pin` it
+  also pictures, by pinning, a test whose versions need the tool (AB-09,
+  `docs/AB-PINNING.md`): a ledger line then carries the pinned visits made
+  for the test (`visits`), and a test whose audience rule the crawler never
+  gets round is written down as `skipped`, with the rule as the reason.
 
 ### What each version does (additive)
 

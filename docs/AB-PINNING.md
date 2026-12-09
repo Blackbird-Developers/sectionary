@@ -1,4 +1,4 @@
-# Pinning a version of an A/B test (AB-08)
+# Pinning a version of an A/B test (AB-08, built in AB-09)
 
 Before the crawler takes a picture of a chosen version of a store's test (AB-09),
 the A/B test tracking brief asks two things of each testing tool: how a browser is
@@ -9,9 +9,11 @@ It comes from Intelligems' public docs and from the script two library stores
 served on 4 December 2026 (the same build on both: the copies the tests pass
 fetched). Nothing was visited for this. Checked on 5 December 2026.
 
-Pinning is not built: whether the crawler may pin a version at all is the owner's
-question 4 in the brief. What is built is the block on the tool's reports in
-every capture ([Our ordinary captures](#our-ordinary-captures)).
+Whether the crawler may pin a version at all was the owner's question 4 in the
+brief. Ben answered yes on 9 December 2026, and pinning is built (AB-09,
+`npm run ab-capture -- --pin`, [How the crawler pins](#how-the-crawler-pins-ab-09)).
+The block on the tool's reports is on in every capture, pinned or not
+([Our ordinary captures](#our-ordinary-captures)).
 
 ## Intelligems
 
@@ -58,13 +60,51 @@ Yes, by Intelligems' own rules, and one guard of ours is on top.
   address. A test aimed at Ireland and the UK stays out of reach of a crawler
   elsewhere: as the brief says, record the rule, do not pretend to be elsewhere.
 
-### For AB-09, if question 4 is yes
+### How the crawler pins (AB-09)
 
-- Hide the preview widget the script adds in preview mode before any picture.
-- Before each use, check that the script still reads `ig-preview` and `igTg` and
-  still marks page views as preview: it changes with every build.
-- Other live tests on the same page are dealt a version as usual. Only the blocks
-  the pinned test changes are pictured.
+Only `ab-capture --pin` pins; the crawl never does, and the capture records
+`abPin` in its settings. The code is `src/ab-pin.ts` (the rules, no browser) and
+`src/ab-pin-visit.ts` (the visits); `src/capture-page.ts` calls it after each
+width is captured as usual.
+
+- **Which tests.** A live content test whose versions need the tool to show
+  (one that only swaps classes is pictured on the captured page, with no visit,
+  by `src/ab-versions.ts`), of two to four versions, never a price, shipping,
+  offer, redirect, theme or template test, live both in the day's tests pass
+  and in the configuration the captured page itself loaded. One pinned test a
+  page.
+- **Audience.** A device rule picks the widths visited. Any other rule (a
+  country, a country left out, anything else) is never got round: the test is
+  written to the ledger as skipped, with the rule as the reason.
+- **Limits.** Every version at each width it runs at, at most eight pinned
+  visits a store a day, counted in the ledger's `visits` field
+  (`data/ab-captures.jsonl`); about 90 seconds a visit at most. Each visit is a
+  new browser with the capture's settings, the report guard, the pace and
+  robots.txt of `src/polite.ts` on the full pinned address, and the block list.
+- **One address.** `pinUrl()` makes every pinned address, always with both
+  parameters, and refuses a test in preview. A page request that names a version
+  without `ig-preview` is stopped before it leaves the browser.
+- **Before a visit.** The tool's script the captured page loaded must still read
+  `ig-preview` and `igTg` and still put a preview mark in its reports, or the
+  test is not visited ("script changed").
+- **During a visit.** Every report of the visit the guard stops must carry the
+  preview mark, at least one must be seen, `igTg` must be gone from the address,
+  and the preview widget must be found and hidden (the widget's selectors are in
+  `src/ab-tools.ts`). If any of these fails, pinning stops for the rest of the
+  run, for every store, and the log and ledger say why. A version that ends on
+  another page is not pictured.
+- **Which blocks.** The blocks of the pinned page are matched to the capture's
+  (same type, nearest place), and each is read as it looks: its text with any
+  clock's digits masked, its pictures by file name, its style. Blocks that
+  differ between versions and hold what the test says it changes are pictured
+  (at most two); what another live test changes is left out. With no hint and
+  more than three blocks changing, or when the version the capture shows cannot
+  be told, the test is left alone rather than guessed. The version the capture
+  was dealt is marked `captured` only when exactly one version looks like it,
+  and its picture is a copy of the capture's own.
+
+`npm run ab-pin-check` checks all of this end to end, on a local store with a
+fake Intelligems script, with no network.
 
 ## Our ordinary captures
 
@@ -102,7 +142,14 @@ never leave the browser. Two layers do it:
 says so (`docs/bot-page.md`). Another tool's report address joins the list when
 its reader is written (AB-13).
 
-## Still open, for Intelligems to answer
+## Still open
+
+- The preview widget's markup. The selectors in `src/ab-tools.ts` are a careful
+  guess, not checked on a real preview page. If none matches, the first pinned
+  visit stops pinning for the run ("no preview widget found"), which is safe but
+  pictures nothing; the selectors then need checking on a store's preview page.
+
+For Intelligems to answer:
 
 - Whether its bot filter recognises SectionaryBot.
 - Whether a preview visitor is left out of visitor counts as well as of
