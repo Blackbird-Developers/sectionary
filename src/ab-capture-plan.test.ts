@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbExperiment, AbObservation, AbPageRule } from '../web/src/contracts/ab-tests.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, pinnedVisits, planCaptures, plainUrl, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, notReallyTried, pinnedVisits, planCaptures, plainUrl, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
 
 const experiment = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => ({
   id, name: `Test ${id}`, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [],
@@ -184,6 +184,27 @@ test('with --pin: a device rule picks the widths visited; a country or any other
   assert.deepEqual(plan([observation('shop.test', phone, geo, tablet)]).skips, []);
   // Skipped twice: given up, like any test tried twice.
   assert.equal(plan([observation('shop.test', geo)], [], [tried('geo', '2026-12-05', 'skipped'), tried('geo', '2026-12-06', 'skipped')], { pin: true }).skips.length, 0);
+});
+
+test('a pinned test a stopped run never visited gets its try back; one whose own visit stopped it does not', () => {
+  const o = [observation('shop.test', needsTool('p1'))];
+  // As the 9 Dec 2026 run wrote them: the page never visited, and a page whose own pinned visit stopped pinning.
+  const unvisited: CaptureTry = { ...tried('p1', DAY, 'skipped'), reason: 'pinning stopped for this run: preview bar not removed: none of the names the preview bar may go by is on the page' };
+  const visited: CaptureTry = { ...tried('p1', DAY, 'not-pictured'), reason: 'desktop A/B pinned versions: pinning stopped for this run: preview bar not removed', visits: 1 };
+  // A page with a class test too: captured, but its pinned test was never visited.
+  const beside: CaptureTry = { ...tried('p1', DAY, 'not-pictured'), reason: 'desktop A/B pinned versions: pinning stopped for this run: preview bar not removed' };
+  assert.equal(notReallyTried(unvisited), true);
+  assert.equal(notReallyTried(beside), true);
+  assert.equal(notReallyTried(visited), false);
+  // Skipped for any other reason (a country rule, robots.txt) is a try like any other.
+  assert.equal(notReallyTried({ ...tried('p1', DAY, 'skipped'), reason: 'audience: visitors from IE, GB only' }), false);
+  // Asked for again the same day, and the try is not spent.
+  assert.deepEqual(urls(plan(o, [], [unvisited], { pin: true }).asks), ['https://shop.test/ p1']);
+  assert.deepEqual(urls(plan(o, [], [beside], { pin: true }).asks), ['https://shop.test/ p1']);
+  assert.equal(plan(o, [], [visited], { pin: true }).counts.today, 1);
+  const earlier = { ...tried('p1', '2026-12-05', 'failed') };
+  assert.deepEqual(urls(plan(o, [], [earlier, { ...unvisited, day: '2026-12-06' }], { pin: true }).asks), ['https://shop.test/ p1']);
+  assert.equal(plan(o, [], [earlier, { ...visited, day: '2026-12-06' }], { pin: true }).counts.givenUp, 1);
 });
 
 test("with --pin: a pinned test's visits go on its own ledger line", () => {

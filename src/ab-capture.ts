@@ -48,7 +48,7 @@ import { pathToFileURL } from 'node:url';
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
-import { PinRun, previewBarFlagLines } from './ab-pin.js';
+import { PIN_STOPPED, PinRun, previewBarFlagLines } from './ab-pin.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -331,7 +331,7 @@ async function main(): Promise<void> {
     // Pinning stopped earlier in the run, and the page was asked for nothing else: not visited at all.
     if (pin && pinRun.stopped && pinned.length === ask.tests.length) {
       const when = new Date();
-      const lines = ask.tests.map((t): CaptureTry => ({ day: when.toISOString().slice(0, 10), at: when.toISOString(), host: ask.host, experimentId: t.experimentId, url: ask.url, outcome: 'skipped', pictures: 0, reason: `pinning stopped for this run: ${pinRun.stopped}` }));
+      const lines = ask.tests.map((t): CaptureTry => ({ day: when.toISOString().slice(0, 10), at: when.toISOString(), host: ask.host, experimentId: t.experimentId, url: ask.url, outcome: 'skipped', pictures: 0, reason: `${PIN_STOPPED}: ${pinRun.stopped}` }));
       await write(lines);
       return { r: null, lines, kept: false, dir: null };
     }

@@ -98,7 +98,9 @@ width is captured as usual.
   that. The bar is looked for again just before the pictures, for one that
   arrives late. Every block picture also makes fixed bars outside the block
   transparent. If any check fails, pinning stops for the rest of the run, for
-  every store, and the log and ledger say why. A version that ends on another
+  every store, and the log and ledger say why. A test it stops before any
+  visit gets its try back (Ben, 9 December 2026): it can be asked for again
+  the same day, and does not use up one of its two tries. A version that ends on another
   page is not pictured.
 - **A bar that would not go.** When a bar is left on the page, the run also
   ends with a flag (Ben, 9 December 2026: "flag it so we know that it failed
