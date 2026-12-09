@@ -14,6 +14,8 @@ import { viewsToday } from "@/server/views";
 import { openBillingPortal, signOutAction, signOutEverywhereAction } from "./actions";
 import { SignInForm, TermsNote } from "@/components/sign-in-form";
 import { PlanPicker } from "@/components/plan-picker";
+import { DeleteAccountCard } from "@/components/delete-account-card";
+import { liveSubscription } from "@/server/account-deletion";
 import { Button } from "@/components/ui/button";
 
 export const metadata: Metadata = { title: "Account" };
@@ -154,6 +156,11 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
         clientToken={process.env.PADDLE_CLIENT_TOKEN ?? null}
         paddleEnv={process.env.PADDLE_ENV ?? "sandbox"}
       />
+
+      {/* Deleting the account (migration 40). Last on the page, away from everyday settings. */}
+      <div id="delete" className="scroll-mt-20">
+        <DeleteAccountCard email={user.email} twoStep={Boolean(user.twoStepSince)} paidPlan={liveSubscription(user)} />
+      </div>
     </div>
   );
 }

@@ -85,6 +85,14 @@ export async function disable(userId: string, code: string) {
   });
 }
 
+/** A current code (app or recovery) for an account with two-step on, used up; throws when it does not match. Asked before deleting the account. */
+export async function checkCode(userId: string, code: string) {
+  const sql = database();
+  await sql.begin(async (tx) => {
+    if (!(await useCode(tx as unknown as ReturnType<typeof database>, userId, code))) throw new TwoStepCodeError("That code didn't match.", "INVALID");
+  });
+}
+
 export async function regenerateRecoveryCodes(userId: string, code: string): Promise<string[]> {
   const sql = database();
   return sql.begin(async (tx) => {

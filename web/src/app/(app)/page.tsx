@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { Wall, WallFallback } from "@/components/wall";
+import { AccountDeletedNotice } from "@/components/account-deleted-notice";
 import { FIRST_COUNTS_SRC, FIRST_WALL_SRC } from "@/lib/data-source";
 
 export default function Home() {
@@ -12,6 +13,7 @@ export default function Home() {
       <Suspense fallback={<WallFallback />}>
         <Wall />
       </Suspense>
+      <AccountDeletedNotice />
     </>
   );
 }
