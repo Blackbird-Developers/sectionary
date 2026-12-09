@@ -141,6 +141,22 @@ width is captured as usual.
   against the store's day (eight pinned visits, two pages, a page visited
   again that day not counted twice). The guard stops every report as always,
   so no survey visit counts in a store's test.
+- **A survey's pictures.** In a survey every block of the page (up to 30) is
+  pictured in each version, version 1's twice at least five seconds apart, and
+  once every version was seen the pictures are compared pixel by pixel with
+  version 1's (`src/ab-pixels.ts`; Ben, 9 December 2026, after the survey found
+  nine stores whose test changed no block by the reading). The reading of a
+  block (its text, its pictures' addresses, the colours and fonts of its
+  headings, buttons and links) misses a size, spacing, a border, a background
+  picture or a photo swapped under the same address; the pictures do not. Each
+  test gets a "pictures" row: a block looks different on screen and the reading
+  saw no change, the reading saw it too, only a block that changes on its own
+  (a slideshow, a countdown) differs, or no block looks different, so the
+  change is not on this page or not shown until someone does something (a menu,
+  the cart, a pop-up). The row names the blocks that differ (at most six), how
+  much of each picture and where, and the end of the table counts the tests by
+  verdict. These pictures are never kept, and the people in them are not
+  blurred.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that

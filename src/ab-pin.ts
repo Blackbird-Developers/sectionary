@@ -478,7 +478,24 @@ export function previewReportLines(flag: ReportsFlag): string[] {
  * One line of a survey (PinRun.surveyed): a pinned visit ("version 1 of 2"), what came of a test before any visit or
  * once every version was seen ("which blocks"), each check that failed as `<check>: <why>`, and what helps read it.
  */
-export type SurveyRow = { host: string; url: string; vp: ViewportName; what: string; problems: string[]; details: string[] };
+export type SurveyRow = {
+  host: string; url: string; vp: ViewportName; what: string; problems: string[]; details: string[];
+  /** Printed instead of PASS: the "pictures" row's verdict (src/ab-pixels.ts pixelRow). */
+  verdict?: string;
+  pixels?: PixelVerdict;
+};
+
+/** What comparing the pictures of a test's versions came to (src/ab-pixels.ts pixelRow). */
+export type PixelVerdict = 'unseen' | 'seen' | 'moving' | 'same' | 'not-compared';
+
+/** The survey's summary of the "pictures" rows, by verdict. */
+const PIXEL_SUMMARY: Record<PixelVerdict, string> = {
+  unseen: 'a block looks different on screen and the reading saw no change',
+  seen: 'blocks look different on screen and the reading saw them',
+  moving: 'only blocks that change on their own look different',
+  same: 'no block looks different on screen',
+  'not-compared': 'not compared',
+};
 
 /** A visit's reports in one line: how many marked, how many of another kind with no preview field, how many stop it. */
 export function reportsLine(reports: ReportSeen[]): string {
@@ -513,7 +530,7 @@ export function surveyLines(rows: SurveyRow[]): string[] {
   for (const group of groups.values()) {
     lines.push(`  ${logSafe(group[0].url, 200)} (${group[0].vp})`);
     for (const r of group) {
-      lines.push(`    ${logSafe(r.what, 40)}: ${r.problems.length ? `FAIL ${r.problems.map((p) => logSafe(p, 220)).join(' | ')}` : 'PASS'}`);
+      lines.push(`    ${logSafe(r.what, 40)}: ${r.problems.length ? `FAIL ${r.problems.map((p) => logSafe(p, 220)).join(' | ')}` : r.verdict ? logSafe(r.verdict, 220) : 'PASS'}`);
       for (const d of r.details) lines.push(`      ${logSafe(d, 220)}`);
     }
   }
@@ -529,6 +546,15 @@ export function surveyLines(rows: SurveyRow[]): string[] {
   }
   if (by.size) lines.push(`  Failed, by check: ${[...by].map(([check, s]) => `${logSafe(check, 40)} ${s.times} time(s) on ${s.stores.size} store(s)`).join('; ')}`);
   else if (rows.length) lines.push('  Every check passed.');
+  // The pictures of each test's versions, compared pixel by pixel: by verdict, with the pages and widths.
+  const pictured = rows.filter((r) => r.pixels);
+  if (pictured.length) {
+    lines.push(`  Pictures compared, by test (${pictured.length}):`);
+    for (const v of Object.keys(PIXEL_SUMMARY) as PixelVerdict[]) {
+      const these = pictured.filter((r) => r.pixels === v);
+      if (these.length) lines.push(`    ${PIXEL_SUMMARY[v]}: ${these.length} (${these.map((r) => `${logSafe(r.host, 60)} ${r.vp}`).join(', ')})`);
+    }
+  }
   return lines;
 }
 
