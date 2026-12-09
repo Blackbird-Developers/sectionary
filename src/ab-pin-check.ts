@@ -84,9 +84,11 @@ const reports = (detail: string) => `
 /**
  * The fake tool's script. widget: 'none' draws no preview bar (as the first real run found, 9 Dec 2026), 'stubborn'
  * one that will not hide (an inline !important), 'late' one that only arrives once the page is being made ready for
- * its pictures (when the people blur's style sheet goes in, after the first look for a bar).
+ * its pictures (when the people blur's style sheet goes in, after the first look for a bar). bubble: a store's chat
+ * button named like a preview, small and fixed, only in a preview (Magic Mind's, 9 Dec 2026). keepParam: the script
+ * leaves igTg in the address (Aurabora's, 9 Dec 2026).
  */
-function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA; namedSection?: boolean } = {}): string {
+function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA; namedSection?: boolean; bubble?: boolean; keepParam?: boolean } = {}): string {
   const json = JSON.stringify(config(exps)).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   const deal = JSON.stringify(Object.fromEntries(exps.map((e) => [e.id, e.dealt])));
   const head = `var kv=JSON.parse(\`${json}\`);\nvar deal=${deal};${APPLY}`;
@@ -102,7 +104,7 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
   if (forced) {
     sessionStorage.setItem('ig-forced', forced);
     q.delete('igTg');
-    history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : ''));
+    if (${variant.keepParam ? 'false' : 'true'}) history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : ''));
   }
   var inPreview = !!sessionStorage.getItem('ig-preview-on');
   var forcedId = sessionStorage.getItem('ig-forced');
@@ -128,6 +130,12 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
       if (Array.from(document.querySelectorAll('style')).some(function (s) { return (s.textContent || '').indexOf('data-blimp-blur') >= 0; })) { o.disconnect(); show(); }
     }).observe(document.head, { childList: true });
   } else if (inPreview && mode !== 'none') show();
+  if (inPreview && ${variant.bubble ? 'true' : 'false'}) {
+    var b = document.createElement('div');
+    b.id = 'shop-chat-preview';
+    b.style.cssText = 'position:fixed;right:24px;bottom:24px;width:90px;height:90px;border-radius:45px;background:#333;z-index:9999';
+    document.body.append(b);
+  }
   // In the page's flow, named like the tool, and only in the preview (as Gruns' buy box, 9 Dec 2026): the page's own.
   if (inPreview && ${variant.namedSection ? 'true' : 'false'}) {
     var s = document.createElement('div');
@@ -425,9 +433,53 @@ async function main(): Promise<void> {
       const lines = surveyLines(run.surveyed);
       const left = (await readdir(path.join(c.dir, 'versions')).catch((): string[] => [])).length;
       const ok = row?.pixels === 'unseen' && row.details.some((d) => /^block \d+ \(.*"Loved by 10,000 women.*\): version 2 differs in .*, the reading saw no change$/.test(d))
-        && run.surveyed.some((r) => r.what === 'which blocks' && r.problems.length) && c.versions.length === 0 && left === 0 && c.navigations.length === 2
+        && run.surveyed.some((r) => r.what === 'which blocks' && !r.problems.length && r.details.some((d) => /chosen by their pictures, the capture shows version 1$/.test(d)))
+        && c.versions.length === 0 && left === 0 && c.navigations.length === 2
         && lines.includes('    a block looks different on screen and the reading saw no change: 1 (shop.test desktop)');
       note(name, ok, `${row?.verdict ?? 'no pictures row'} · ${row?.details.join(' | ') ?? ''} · ${left} picture(s) left`);
+    }
+    {
+      // The same border in a pinned run: chosen by the pictures, each version's picture its own visit's, the border
+      // only in version 2's (Alya's badge and Aurabora's banner, 9 Dec 2026).
+      const name = 'a change the reading misses is pictured, chosen by the pictures';
+      const border: Exp = {
+        id: 'exp-border',
+        versions: [
+          { id: 'exp-border-a', name: 'Control' },
+          { id: 'exp-border-b', name: 'Border', js: "document.querySelector('.section-testimonials section').style.borderTop = '16px solid #c00000';" },
+        ],
+        dealt: { ordinary: 0 },
+      };
+      const c = await capture(browser, name, { url: `${ORIGIN}/pages/third`, exps: [border], variant: { widget: 'none' }, pin: ['exp-border'] });
+      const [a, b] = c.versions;
+      const red = async (file: string) => {
+        const { data, info } = await sharp(path.join(c.dir, file)).extract({ left: 0, top: 0, width: 40, height: 10 }).raw().toBuffer({ resolveWithObject: true });
+        let n = 0;
+        for (let i = 0; i < data.length; i += info.channels) if (data[i] > 150 && data[i + 1] < 80) n++;
+        return n / (data.length / info.channels);
+      };
+      const ra = a?.file ? await red(a.file) : 1;
+      const rb = b?.file ? await red(b.file) : 0;
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error && v.ref === a.ref) && a.captured && !b.captured
+        && ra < 0.1 && rb > 0.5 && /chosen by their pictures/.test(c.said) && c.navigations.length === 2 && !c.run.stopped;
+      note(name, ok, `${c.versions.map((v) => `${v.variationId} ${v.file ?? v.error}`).join(', ')} · red ${ra.toFixed(2)} / ${rb.toFixed(2)} · ${c.said}`);
+    }
+    {
+      // Magic Mind, 9 Dec 2026: a chat button named like a preview, small and fixed, that only the pinned visits had.
+      const name = "a store's small chat button named like a preview is not the bar: both versions pictured";
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'none', bubble: true }, pin: ['exp-promo'] });
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && !c.run.bar && c.navigations.length === 2;
+      note(name, ok, `${c.versions.map((v) => v.file).join(', ')} · stopped: ${c.run.stopped ?? 'no'}`);
+    }
+    {
+      // Aurabora, 9 Dec 2026: the script leaves igTg in the address, and marks its reports as a preview, so it read the
+      // version from the address all the same. Pictured, and the note says so. One that marks nothing still stops.
+      const name = 'a script that leaves igTg in the address but marks its reports as a preview: pictured, written down';
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'none', keepParam: true }, pin: ['exp-promo'] });
+      const bad = await capture(browser, `${name} (no preview)`, { exps: [TEXT_TEST()], variant: { widget: 'none', keepParam: true, ignorePreview: true }, pin: ['exp-promo'] });
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && /left igTg in the address \(its reports marked as a preview\)/.test(c.said)
+        && bad.versions.length === 0 && !!bad.run.stopped;
+      note(name, ok, `${c.said} · without a preview: stopped: ${bad.run.stopped ?? 'no'}`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them
@@ -452,7 +504,8 @@ async function main(): Promise<void> {
       const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'late', widgetId: 'shop-preview-late' }, pin: ['exp-promo'] });
       const flag = c.run.bar;
       const left = (await readdir(path.join(c.dir, 'versions')).catch(() => [] as string[])).length;
-      const ok = c.versions.length === 0 && left === 0 && c.navigations.length === 2 && /just before the pictures$/.test(c.run.stopped ?? '') && flag?.candidates[0]?.selector === '#shop-preview-late';
+      // Every visit pictures every block, so the first visit already looks again just before its pictures.
+      const ok = c.versions.length === 0 && left === 0 && c.navigations.length === 1 && /just before the pictures$/.test(c.run.stopped ?? '') && flag?.candidates[0]?.selector === '#shop-preview-late';
       note(name, ok, `stopped: ${c.run.stopped ?? 'no'} · listed first ${flag?.candidates[0]?.selector ?? 'nothing'} · files left ${left} · ${c.navigations.length} pinned visit(s)`);
     }
     {

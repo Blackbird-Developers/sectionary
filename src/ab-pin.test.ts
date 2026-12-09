@@ -7,7 +7,7 @@ import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/sr
 import { pinnableTests } from './ab-capture-plan.js';
 import {
   audienceRule, chooseChanged, dealtVersion, floats, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unmarkedSummary, type BlockLook,
+  pinViewports, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
 } from './ab-pin.js';
 import type { ReportSeen } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked, previewMarkOf, reportEvents } from './ab-tools.js';
@@ -167,6 +167,18 @@ test('a bar under a name we do not know floats over the page; a section in its f
   for (const position of ['fixed', 'sticky', 'absolute']) assert.equal(floats({ position }), true, position);
   // Gruns, 9 Dec 2026: the buy box a test changes, static, 2128 pixels tall.
   for (const position of ['static', 'relative']) assert.equal(floats({ position }), false, position);
+});
+
+test("a bar under a name we do not know: named after the tool, or across half the screen; never a small button or the capture's own", () => {
+  const c = (over: Partial<BarCandidate>): BarCandidate => ({ selector: '#x', position: 'fixed', box: '0,0 1280x48', z: '9', text: '', named: true, tool: false, wide: true, ...over });
+  const none = new Set<string>();
+  assert.equal(unknownBar(c({}), none), true, 'a wide bar named like a preview');
+  assert.equal(unknownBar(c({ tool: true, wide: false, box: '0,0 120x40' }), none), true, 'named after the tool, however small');
+  // Magic Mind, 9 Dec 2026: the chat bubble, fixed, 90x90.
+  assert.equal(unknownBar(c({ selector: '#kodif-chat-widget', wide: false, box: '1346,806 90x90' }), none), false);
+  assert.equal(unknownBar(c({ named: false }), none), false, 'not named like the bar');
+  assert.equal(unknownBar(c({ position: 'static' }), none), false, "in the page's flow");
+  assert.equal(unknownBar(c({}), new Set(['#x'])), false, "the capture's own page has it");
 });
 
 test('a survey never stops; its table lists every visit, PASS or FAIL with every check, and counts by check', () => {
@@ -357,8 +369,8 @@ test('a preview bar that was not removed: flagged once, as an annotation and a l
   const flag = {
     host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason: "1 element(s) named like the preview bar that the capture's own page did not have",
     candidates: [
-      { selector: '#shop-preview-strip', position: 'fixed', box: '0,0 1280x48', z: '99999', text: 'Intelligems preview\n::error::not a command', named: true },
-      { selector: 'div.sticky-header', position: 'sticky', box: '0,0 1280x90', z: '10', text: '', named: false },
+      { selector: '#shop-preview-strip', position: 'fixed', box: '0,0 1280x48', z: '99999', text: 'Intelligems preview\n::error::not a command', named: true, tool: true, wide: true },
+      { selector: 'div.sticky-header', position: 'sticky', box: '0,0 1280x90', z: '10', text: '', named: false, tool: false, wide: true },
     ],
   };
   run.flagBar(flag);

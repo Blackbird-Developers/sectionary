@@ -313,11 +313,12 @@ owner's yes of 9 December 2026). After each width of the capture, the page is
 opened once per version with Intelligems' preview link, in a fresh browser
 whose reports of the visit are blocked as in every capture, and the tool marks
 the visit as a preview, so the store's results leave it out. Only the blocks
-the test changes are pictured, at most two, and the test is left alone when
+the test changes are pictured, at most two (by how they read, or by their
+pictures when the reading sees no change), and the test is left alone when
 that cannot be told. One such test a page, at most eight pinned visits a store
 a day; a test meant only for some countries is skipped, never got round. The
 tool's script is checked before each test, and every visit is checked as it
-runs (its reports marked as a preview, `igTg` gone, no preview bar left; a page
+runs (its reports marked as a preview, `igTg` gone or the reports marked, no preview bar left; a page
 with no bar at all is clean): one failure stops pinning for the rest of the
 run, and the tests it stops before their visit keep their try. A preview bar
 it could not remove is flagged at the end of the run, with what on the page may

@@ -105,13 +105,18 @@ width is captured as usual.
   (consent, tracking events) never carry the mark and may go without it: on
   Gruns, 9 December 2026, the 3 page views of a pinned visit were marked and
   its 27 consent and tracking reports had no preview field at all, and none
-  said "not a preview". `igTg` must be gone from the address,
-  and no preview bar may be left on the page. A bar by one of the names in
+  said "not a preview". `igTg` must be gone from the address, or the
+  visit's reports must be marked as a preview, which the script does only for
+  a version it read from the address (Ben, 9 December 2026: Aurabora's script
+  leaves `igTg` where it is, and its reports were marked; the log says so).
+  No preview bar may be left on the page. A bar by one of the names in
   `src/ab-tools.ts` is hidden; one that will not hide fails. When none by those
   names is there, something named like the bar ("intelligems", "preview",
-  "ig-") that floats over the page (fixed, sticky or laid over it) and that
-  the capture's own page did not have is taken for a bar under a name we do
-  not know, and fails too. A section in the page's flow never counts: on
+  "ig-") that floats over the page (fixed, sticky or laid over it), that
+  the capture's own page did not have, and that is named after the tool itself
+  or spans at least half the screen's width is taken for a bar under a name we
+  do not know, and fails too. A small button is the store's own: on Magic Mind,
+  9 December 2026, a 90 by 90 chat button stopped every visit. A section in the page's flow never counts: on
   Gruns, 9 December 2026, it was the buy box the test changes, which only
   one version shows and which carries a name like the tool's. No bar at all is clean: the first real
   run (9 December 2026) found none on the stores it visited, and Ben chose
@@ -153,8 +158,9 @@ width is captured as usual.
   against the store's day (eight pinned visits, two pages, a page visited
   again that day not counted twice). The guard stops every report as always,
   so no survey visit counts in a store's test.
-- **A survey's pictures.** In a survey every block of the page (up to 30) is
-  pictured in each version, version 1's twice at least five seconds apart, and
+- **A survey's pictures.** Every block of the page (up to 30, those that read
+  differently from the capture first) is pictured in each version, in a survey
+  and in a pinned run alike, version 1's twice at least five seconds apart, and
   once every version was seen the pictures are compared pixel by pixel with
   version 1's (`src/ab-pixels.ts`; Ben, 9 December 2026, after the survey found
   nine stores whose test changed no block by the reading). The reading of a
@@ -167,7 +173,7 @@ width is captured as usual.
   change is not on this page or not shown until someone does something (a menu,
   the cart, a pop-up). The row names the blocks that differ (at most six), how
   much of each picture and where, and the end of the table counts the tests by
-  verdict. These pictures are never kept, and the people in them are not
+  verdict. A survey's pictures are never kept, and the people in them are not
   blurred.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
@@ -178,6 +184,19 @@ width is captured as usual.
   be told, the test is left alone rather than guessed. The version the capture
   was dealt is marked `captured` only when exactly one version looks like it,
   and its picture is a copy of the capture's own.
+- **Which blocks, by their pictures.** When the reading finds no block the
+  test changes, the blocks are chosen by their pictures (`src/ab-pixels.ts`
+  `choosePictured`; Ben, 9 December 2026: Alya's badge, Aurabora's banner
+  height and Magic Mind's stars, which the reading missed). A block is chosen
+  when a version's picture looks different from version 1's, it does not change
+  on its own (version 1's two pictures look the same, or the versions differ in
+  size and version 1's size holds), it holds nothing another live test changes
+  (and what the test says it changes, when it says), and the capture's own
+  picture looks like one version's, so a slideshow stilled on another slide in
+  each visit is never taken for the test. At most two, the same rules as the
+  reading's for more than three. Every version's picture is its own visit's.
+  When none is chosen, the note adds why, and a test whose reading saw no
+  change is still sent to another page.
 - **People blurred.** Reviewers' names and photos, faces in testimonial and
   gallery sections and embedded posts are blurred in a pinned page before its
   pictures, exactly as in the capture's own (`src/people-blur.ts`,
