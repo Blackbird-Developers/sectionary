@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import type { CaptureAsk } from './ab-capture-plan.js';
-import { archiveRoot, knownPages, nextSteps, settleCapture } from './ab-capture.js';
+import { archiveRoot, catalogPages, knownPages, nextSteps, settleCapture } from './ab-capture.js';
 import type { PageResult } from './capture-page.js';
 
 const HOST = 'shop.test';
@@ -134,4 +134,18 @@ test('what to run next names the pages kept, from the repository root and from p
     `npm run import -- ../data/${HOST}/pages-summer --run "ab-capture 2026-12-07"`,
     `npm run import -- "../my data/${HOST}/home" --run "ab-capture 2026-12-07"`,
   ]);
+});
+
+test('catalogue pages: none looked up for a store whose product and collection pages Blimp has, or with no pinned test', async () => {
+  const polite = { fetch: () => { throw new Error('looked up'); }, allowed: () => { throw new Error('looked up'); } } as never;
+  const script = { kind: 'script' as const };
+  const e = { id: 'e1', name: null, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [], audience: { countries: [], excludedCountries: [], devices: [], rules: [] },
+    variations: [{ id: 'a', name: 'A', control: true, share: 50, changes: [] }, { id: 'b', name: 'B', control: false, share: 50, changes: [script] }] };
+  const o = { host: 'shop.test', observedAt: '2026-12-09T08:00:00.000Z', status: 'ok' as const, pageUrl: 'https://shop.test/', toolsSeen: ['intelligems'],
+    reading: { tool: 'intelligems' as const, build: null, scriptUrl: 'x', configHash: 'x', config: {}, experiments: [e], traces: [] } };
+  const known = [{ host: 'shop.test', url: 'https://shop.test/products/robe', shots: [] }, { host: 'shop.test', url: 'https://shop.test/collections/tops', shots: [] }];
+  assert.deepEqual(await catalogPages(polite, [o as never], known), []);
+  // No pinned test (its versions are classes only): nothing looked up either.
+  const classes = { ...o, reading: { ...o.reading, experiments: [{ ...e, variations: e.variations.map((v) => ({ ...v, changes: v.control ? [] : [{ kind: 'class' as const, on: 'html' as const, className: 'x' }] })) }] } };
+  assert.deepEqual(await catalogPages(polite, [classes as never], []), []);
 });

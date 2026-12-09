@@ -97,7 +97,8 @@ function ruleHolds(rule: AbPageRule, url: URL): boolean | null {
   let subject: string, value: string;
   if (rule.on === 'path') {
     subject = trimSlash(url.pathname.toLowerCase());
-    value = rule.value.trim().toLowerCase();
+    // A path rule given as a whole address (Ilia's shade finder, 7 Dec 2026): its path.
+    value = rule.value.trim().toLowerCase().replace(/^https?:\/\/[^/]+/, '');
     if (rule.match === 'equals' || rule.match === 'not-equals') value = trimSlash(value.replace(/[?#].*$/, ''));
   } else if (rule.on === 'url') {
     const plain = (u: string) => u.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
@@ -130,6 +131,10 @@ export function runsHere(rules: AbPageRule[], pageUrl: string): boolean {
     return false;
   }
   let hit = false;
+  // A rule of the tool's own with nothing in it (Intelligems writes one between a test's address rules, as
+  // Negative Underwear's product page test on 7 Dec 2026) says nothing either way.
+  rules = rules.filter((r) => !(r.on === 'other' && !r.value.trim()));
+  if (!rules.length) return true;
   for (const rule of rules) {
     const holds = ruleHolds(rule, url);
     if (holds === null) return false;

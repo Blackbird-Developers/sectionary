@@ -73,6 +73,18 @@ width is captured as usual.
   offer, redirect, theme or template test, live both in the day's tests pass
   and in the configuration the captured page itself loaded. One pinned test a
   page.
+- **Which page.** The first page the test's rules certainly take in: the
+  store's home page, the pages Blimp captured before, a few product and
+  collection pages from the store's catalogue when Blimp has none
+  (`src/ab-capture.ts catalogPages`), then a page the rules name: exactly, by
+  the start of its path ("contains /products/<handle>", "starts-with
+  /pages/<handle>"), or a product by the end of its address ("ends-with
+  <handle>" is `/products/<handle>`). A path rule given as a whole address is
+  read as its path, and a rule of the tool's own with nothing in it says
+  nothing. When a pinned try finds the test changes no block of its page, the
+  next try goes to another page it runs on and that try is not one of the
+  test's two; a test is tried on four pages at most (Ben, 9 December 2026,
+  after the survey found nine stores whose change was not on the home page).
 - **Audience.** A device rule picks the widths visited. Any other rule (a
   country, a country left out, anything else) is never got round: the test is
   written to the ledger as skipped, with the rule as the reason.

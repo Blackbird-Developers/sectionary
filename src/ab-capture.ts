@@ -55,7 +55,8 @@ import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, pinnableTests, plainH
 import { PIN_STOPPED, PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
-import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
+import { capturePage, DEFAULT_CAPTURE, pageSlug, pageType, type CaptureOptions, type PageResult } from './capture-page.js';
+import { discoverShopify } from './discover.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
 
 installFetchCrashGuard();
@@ -188,6 +189,23 @@ export async function knownPages(out: string, hosts: string[]): Promise<KnownPag
 }
 
 /**
+ * With --pin: for each store with a pinned test whose pages Blimp never captured a product or collection page of, a
+ * few such pages from the store's catalogue, as the crawl finds them (src/discover.ts: two of each, robots.txt
+ * applied), so a test that runs on product or collection pages has one to be tried on (Ben, 9 Dec 2026). Never throws.
+ */
+export async function catalogPages(polite: Politeness, observations: AbObservation[], known: KnownPage[]): Promise<KnownPage[]> {
+  const found: KnownPage[] = [];
+  const kind = (u: string) => { try { return pageType(new URL(u)); } catch { return ''; } };
+  for (const host of new Set(observations.filter((x) => pinnableTests(x).length).map((x) => plainHost(x.host)))) {
+    const mine = known.filter((k) => plainHost(k.host) === host).map((k) => kind(k.url));
+    if (mine.includes('product') && mine.includes('collection')) continue;
+    const d = await discoverShopify(polite, `https://${host}`, { collections: 2, products: 2 }).catch(() => null);
+    for (const url of d?.urls ?? []) if (kind(url) === 'product' || kind(url) === 'collection') found.push({ host, url, shots: [] });
+  }
+  return found;
+}
+
+/**
  * A capture made into the staging folder, judged (src/ab-capture-plan.ts judgeCapture) and then put in its
  * place: one that pictured a version replaces the page's last capture, which moves to the archive as
  * replaced-<day>/<host>/<page> (a second the same day gets the time after its name); any other is thrown away
@@ -246,6 +264,12 @@ async function main(): Promise<void> {
   const tries = await readLines<CaptureTry>(ledger);
   const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && pinnableTests(x).length)).map((x) => plainHost(x.host)))];
   const known = await knownPages(o.out, hosts);
+  // Product and collection pages for stores Blimp has none of (catalogPages); a dry run visits nothing, so it has none.
+  if ((o.pin || o.survey) && !o.dryRun) {
+    const more = await catalogPages(polite, observations, known);
+    known.push(...more);
+    if (more.length) console.log(`Catalogue pages found for ${new Set(more.map((k) => k.host)).size} store(s): ${more.length}.`);
+  } else if (o.pin || o.survey) console.log('Dry run: no catalogue pages looked up, so tests that run only on product or collection pages Blimp never captured show as on no page.');
   const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
 
   const c = plan.counts;
