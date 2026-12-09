@@ -24,7 +24,7 @@ import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type Mo
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import { blockTestReports, type TestReports } from './ab-guard.js';
-import { readLooks, type BlockLook } from './ab-pin.js';
+import { BAR_SCAN, barCandidates, readLooks, type BlockLook } from './ab-pin.js';
 import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
 import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
@@ -230,7 +230,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; people?: BlurCount | null }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; people?: BlurCount | null }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -555,6 +555,9 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // For pinned versions (AB-09): how each block looks now, at the same point a pinned visit reads its own, so the
     // version this visit was dealt can be told and what changes for another reason left out (src/ab-pin.ts).
     const abLooks = opts.abPin && collected.blocks.length ? await page.evaluate(readLooks, collected.blocks.map((b) => b.ref)).catch(() => null) : null;
+    // And what on it is named like the testing tool's preview bar: the store's own, so a pinned visit can tell a bar
+    // under a name we do not know from it (src/ab-pin-visit.ts).
+    const abBars = opts.abPin ? await page.evaluate(barCandidates, BAR_SCAN).then((cs) => cs.filter((c) => c.named).map((c) => c.selector)).catch(() => null) : null;
     // Design metadata, while every block still carries its data-secref and nothing is hidden yet.
     // A measuring failure never fails the page: the capture carries on without the new fields.
     let styled: StyleResult | null = null;
@@ -776,7 +779,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks } : {}) };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -1015,7 +1018,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (opts.abPin && pin) {
       const pv = await pinViewport({
         vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, pageUrl: r.finalUrl, ask: pin,
-        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar,
+        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null,
         hooks: {
           newContext: () => captureContext(browser, vp, opts),
           open: (page, pinned, css) => openAndSettle(page, pinned, vp, opts, polite, { css }),

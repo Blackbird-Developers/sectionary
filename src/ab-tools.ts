@@ -115,9 +115,10 @@ export const PIN_VERSION_PARAM = 'igTg';
 
 /**
  * Where Intelligems' preview widget may sit on a page opened in preview mode. Hidden (display: none) before any
- * picture of a pinned version, and looked for: a pinned visit is used only when the widget was found and hidden.
- * Our best reading of the names the widget goes by, not yet checked against the script's own (docs/AB-PINNING.md,
- * "Still open"): while they do not match, every pinned visit fails its check and pinning stops, which is the safe way.
+ * picture of a pinned version; one that will not hide stops pinning. Our best reading of the names the widget goes
+ * by, not yet checked against the script's own (docs/AB-PINNING.md, "Still open"). The first real run (9 Dec 2026)
+ * found no widget at all on the stores it visited, so a page with none is clean; a bar under a name not listed here
+ * is caught as something named like it that the capture's own page did not have (src/ab-pin-visit.ts).
  */
 export const PREVIEW_WIDGET_SELECTORS: readonly string[] = [
   '[id^="ig-preview"]', '[class^="ig-preview"]', '[class*=" ig-preview"]', '[id^="igPreview"]', '[class^="igPreview"]',

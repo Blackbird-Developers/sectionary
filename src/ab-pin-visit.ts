@@ -12,8 +12,10 @@
 //
 // Before any visit, the script the capture's visit kept must still read both parameters and mark its reports as a
 // preview (pinSupport); nothing is fetched for it. In every visit, before any picture: every report the tool tried
-// to send, as the guard stopped it, says preview, igTg has gone from the address (the script read it) and the widget
-// was found and hidden. One failure throws the visit away and stops pinning for the rest of the run (PinRun).
+// to send, as the guard stopped it, says preview, igTg has gone from the address (the script read it) and no preview
+// bar is left on the page: none at all is clean; one that will not hide, or something named like the bar that the
+// capture's own page did not have (a bar under a name we do not know), is not, and is flagged. The bar is looked for
+// again just before the pictures. One failure throws the visit away and stops pinning for the rest of the run (PinRun).
 // The people on the page are blurred before its pictures, as in the capture's own (src/people-blur.ts).
 // A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
 // says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
@@ -24,7 +26,7 @@ import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import type { TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
-  AB_PIN_LIMITS, BAR_CANDIDATES, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
+  AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
   type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
@@ -80,6 +82,11 @@ export type PinInput = {
   visitMs?: number;
   /** Names for the preview bar given for this run (ab-capture --preview-bar), tried beside PREVIEW_WIDGET_SELECTORS. */
   barSelectors?: readonly string[];
+  /**
+   * What the capture's own page has that is named like the preview bar (barCandidates' selectors): the store's own,
+   * never the bar. Null when it could not be read, and then anything named like the bar counts as new.
+   */
+  ownBars?: readonly string[] | null;
 };
 
 export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits: number };
@@ -124,21 +131,31 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     if (!opened.ok) return { ok: false, visited: true, error: opened.error };
     if (!samePage(page.url(), input.pageUrl)) return { ok: false, visited: true, error: 'the version opened another page' };
     // Before any picture: the visit was a preview, as the tool's own reports say, the tool read the version from the
-    // address, and its widget is out of the way.
+    // address, and no preview bar is left on the page.
     const marks = [...made.reports.marks];
     if (!marks.length) return stop("no report of the visit to read the preview mark from (the tool's script may have changed)");
     if (!marks.every(Boolean)) return stop(`${marks.filter((m) => !m).length} of ${marks.length} report(s) of the visit not marked as a preview`);
     if (new URL(page.url()).searchParams.has(PIN_VERSION_PARAM)) return stop(`the tool's script left ${PIN_VERSION_PARAM} in the address`);
-    // A bar that is still there would be in the pictures. It stops pinning like any failed check, and is flagged with
-    // what on the page may be the bar, so a person can name it (PinRun.flagBar, ab-capture --preview-bar).
-    const widget = await page.evaluate(previewWidget, barNames);
-    if (!widget.found || widget.hidden < widget.found) {
-      const reason = !widget.found
-        ? 'none of the names the preview bar may go by is on the page'
-        : `${widget.found - widget.hidden} of ${widget.found} element(s) named like the preview bar would not hide`;
-      const candidates = await page.evaluate(barCandidates, BAR_CANDIDATES).catch((): BarCandidate[] => []);
+    // A bar that is still there would be in the pictures: one by a name we know that will not hide, or, when none by
+    // those names is on the page, something named like the bar (intelligems, preview, ig-) that the capture's own page
+    // did not have, a bar under a name we do not know. Either stops pinning like any failed check, and is flagged with
+    // what on the page may be the bar, so a person can name it (PinRun.flagBar, ab-capture --preview-bar). No bar at all
+    // is clean (Ben, 9 Dec 2026: the first run's stores showed none). Fixed bars outside a block are also made
+    // transparent in every block picture (page-script.ts hidePinned).
+    const own = new Set(input.ownBars ?? []);
+    const barLeft = async (when: string): Promise<Extract<Visit, { ok: false }> | null> => {
+      const widget = await page.evaluate(previewWidget, barNames);
+      const seen = await page.evaluate(barCandidates, BAR_SCAN).catch((): BarCandidate[] => []);
+      const fresh = widget.found ? [] : seen.filter((c) => c.named && !own.has(c.selector));
+      if (widget.hidden >= widget.found && !fresh.length) return null;
+      const reason = widget.found > widget.hidden
+        ? `${widget.found - widget.hidden} of ${widget.found} element(s) named like the preview bar would not hide${when}`
+        : `${fresh.length} element(s) named like the preview bar that the capture's own page did not have${when}`;
+      const candidates = [...fresh, ...seen.filter((c) => !fresh.includes(c))].slice(0, BAR_CANDIDATES);
       return { ...stop(`preview bar not removed: ${reason}`), bar: { reason, candidates } };
-    }
+    };
+    const left = await barLeft('');
+    if (left) return left;
 
     const collected = await input.hooks.collect(page);
     const read = await page.evaluate(readLooks, collected.blocks.map((b) => b.ref));
@@ -163,6 +180,9 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
       // After the looks were read, as in the capture: the blur changes how a block looks, never which version it is.
       counted(await input.hooks.people(page, null));
       await input.hooks.stills(page);
+      // Again, for a bar that arrived late.
+      const late = await barLeft(', just before the pictures');
+      if (late) return late;
       await mkdir(path.join(input.pageDir, 'versions'), { recursive: true });
       const key = testKey(test.id);
       let rescan = true;

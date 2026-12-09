@@ -229,7 +229,7 @@ test("a run's pinned visits: eight a store a day less those the ledger counts, a
 test('a preview bar that was not removed: flagged once, as an annotation and a list of what may be the bar, page text kept to one safe line', () => {
   const run = new PinRun(8);
   const flag = {
-    host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason: 'none of the names the preview bar may go by is on the page',
+    host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason: "1 element(s) named like the preview bar that the capture's own page did not have",
     candidates: [
       { selector: '#shop-preview-strip', position: 'fixed', box: '0,0 1280x48', z: '99999', text: 'Intelligems preview\n::error::not a command', named: true },
       { selector: 'div.sticky-header', position: 'sticky', box: '0,0 1280x90', z: '10', text: '', named: false },
