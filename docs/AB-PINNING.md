@@ -89,18 +89,26 @@ width is captured as usual.
   test is not visited ("script changed").
 - **During a visit.** Every report of the visit the guard stops must carry the
   preview mark, at least one must be seen, `igTg` must be gone from the address,
-  and the preview widget must be found and hidden (the widget's selectors are in
-  `src/ab-tools.ts`). If any of these fails, pinning stops for the rest of the
-  run, for every store, and the log and ledger say why. A version that ends on
-  another page is not pictured.
-- **A bar that would not go.** When the preview widget cannot be found or
-  hidden, the run also ends with a flag (Ben, 9 December 2026: "flag it so we
-  know that it failed to remove the bar"): a warning on the Crawler workflow
-  run's page, and at the end of the log what on the page may be the bar, the
-  likeliest first, with a selector for each. Read only: nothing more is
-  visited. The bar's selector then goes to the next run as
-  `ab-capture --pin --preview-bar "<selector>"`, and into
-  `PREVIEW_WIDGET_SELECTORS` in `src/ab-tools.ts` so later runs know it.
+  and no preview bar may be left on the page. A bar by one of the names in
+  `src/ab-tools.ts` is hidden; one that will not hide fails. When none by those
+  names is there, something named like the bar ("intelligems", "preview",
+  "ig-") that the capture's own page did not have is taken for a bar under a
+  name we do not know, and fails too. No bar at all is clean: the first real
+  run (9 December 2026) found none on the stores it visited, and Ben chose
+  that. The bar is looked for again just before the pictures, for one that
+  arrives late. Every block picture also makes fixed bars outside the block
+  transparent. If any check fails, pinning stops for the rest of the run, for
+  every store, and the log and ledger say why. A version that ends on another
+  page is not pictured.
+- **A bar that would not go.** When a bar is left on the page, the run also
+  ends with a flag (Ben, 9 December 2026: "flag it so we know that it failed
+  to remove the bar"): a warning on the Crawler workflow run's page, and at the
+  end of the log what on the page may be the bar, the likeliest first, with a
+  selector for each. Read only: nothing more is visited. The bar's selector
+  then goes to the next run as `ab-capture --pin --preview-bar "<selector>"`,
+  and into `PREVIEW_WIDGET_SELECTORS` in `src/ab-tools.ts` so later runs know
+  it. Never name a store's own bar or header there: it would be hidden from
+  the pictures.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that
@@ -158,10 +166,11 @@ its reader is written (AB-13).
 ## Still open
 
 - The preview widget's markup. The selectors in `src/ab-tools.ts` are a careful
-  guess, not checked on a real preview page. If none matches, the first pinned
-  visit stops pinning for the run and flags it ("preview bar not removed"), with
-  what on the page may be the bar: its selector goes to the next run with
-  `--preview-bar`, then into `src/ab-tools.ts`.
+  guess, not checked on a real preview page. On 9 December 2026 the first real
+  run (Everlane, The Body Shop) found no preview bar at all with these links:
+  the flag listed only the stores' own announcement bar and header. Whether
+  Intelligems ever draws one on a storefront for an outside visitor is not
+  known; if it does under another name, the check above flags it.
 
 For Intelligems to answer:
 

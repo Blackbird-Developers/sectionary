@@ -10,7 +10,9 @@
 //
 //   - never igTg alone, and only a live test, never one in preview: pinUrl, the one way a pinned address is made;
 //   - the tracking block of src/ab-guard.ts stays on, in every visit;
-//   - the preview widget is hidden before any picture (PREVIEW_WIDGET_SELECTORS in src/ab-tools.ts);
+//   - no preview bar is left on the page before any picture: one by a name in PREVIEW_WIDGET_SELECTORS
+//     (src/ab-tools.ts) is hidden, and one that will not hide, or something named like it that the capture's own
+//     page did not have, stops pinning; no bar at all is clean (9 Dec 2026, the first run's stores showed none);
 //   - the script must still read ig-preview and igTg and still mark what it reports as a preview: pinSupport before
 //     any visit, and in each visit, before any picture, every report it tried to send says preview (previewMarked);
 //   - a test's audience is never got round: a device rule decides the widths visited, any other rule is written
@@ -361,6 +363,8 @@ export type PreviewBarFlag = { host: string; url: string; vp: ViewportName; reas
 
 /** How many elements a flag lists, the likeliest first. */
 export const BAR_CANDIDATES = 8;
+/** How many elements barCandidates reads when they are compared with the capture's own page (named ones come first). */
+export const BAR_SCAN = 60;
 
 /** Page text and names as one short line of the log: no line breaks or control characters, at most `max` long. */
 const logSafe = (s: string, max: number) => {
@@ -397,7 +401,7 @@ export function previewBarFlagLines(flag: PreviewBarFlag): string[] {
 // ---- In the page (shipped to the browser with page.evaluate: self-contained) ----
 
 /**
- * What on a pinned page may be the testing tool's preview bar, when none of the names it may go by hid it: visible
+ * What on a page may be the testing tool's preview bar: visible
  * elements fixed or stuck to the screen, and any whose tag, id or class is named like the tool or a preview, the
  * outermost of each, likeliest first (named, then higher on the screen's stack). Read only; nothing on the page changes.
  */

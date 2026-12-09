@@ -16,7 +16,7 @@ process.env.CRAWLER_ALLOW_PRIVATE = '1';
 import { chromium, type Browser } from 'playwright';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { readFile, rm } from 'node:fs/promises';
+import { readdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { Manifest } from '../web/src/contracts/manifest.js';
@@ -81,7 +81,12 @@ const reports = (detail: string) => `
   }, 200);`;
 
 /** The fake script. ignorePreview: it reads igTg alone and never enters preview mode. noStrings: a build with no word of either parameter, and no preview mark. */
-function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string } = {}): string {
+/**
+ * The fake tool's script. widget: 'none' draws no preview bar (as the first real run found, 9 Dec 2026), 'stubborn'
+ * one that will not hide (an inline !important), 'late' one that only arrives once the page is being made ready for
+ * its pictures (when the people blur's style sheet goes in, after the first look for a bar).
+ */
+function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late' } = {}): string {
   const json = JSON.stringify(config(exps)).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   const deal = JSON.stringify(Object.fromEntries(exps.map((e) => [e.id, e.dealt])));
   const head = `var kv=JSON.parse(\`${json}\`);\nvar deal=${deal};${APPLY}`;
@@ -108,15 +113,21 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
     if (at < 0) at = inPreview && deal[e.id].preview === 'opposite' ? 1 - pinnedAt : deal[e.id].ordinary;
     apply(e, at);
   });
-  if (inPreview) {
+  var mode = '${variant.widget ?? 'now'}';
+  var show = function () {
     // Over the promotion, so a picture of it would show the widget if it were not hidden.
     var w = document.createElement('div');
     w.id = '${variant.widgetId ?? 'ig-preview-widget'}';
     w.textContent = 'Intelligems preview';
     var box = document.getElementById('promo-section').getBoundingClientRect();
-    w.style.cssText = 'position:absolute;left:0;right:0;top:' + (box.top + scrollY) + 'px;height:' + box.height + 'px;background:#ff0000;color:#fff;z-index:99999;font:30px sans-serif';
+    w.style.cssText = 'position:absolute;left:0;right:0;top:' + (box.top + scrollY) + 'px;height:' + box.height + 'px;background:#ff0000;color:#fff;z-index:99999;font:30px sans-serif' + (mode === 'stubborn' ? ';display:block !important' : '');
     document.body.append(w);
-  }
+  };
+  if (inPreview && mode === 'late') {
+    new MutationObserver(function (ms, o) {
+      if (Array.from(document.querySelectorAll('style')).some(function (s) { return (s.textContent || '').indexOf('data-blimp-blur') >= 0; })) { o.disconnect(); show(); }
+    }).observe(document.head, { childList: true });
+  } else if (inPreview && mode !== 'none') show();
   ${reports("{ eventType: 'page_view', preview: inPreview ? 'true' : 'false' }")}`;
 }
 
@@ -320,6 +331,32 @@ async function main(): Promise<void> {
         && lines[0]?.startsWith('::warning title=Preview bar not removed::') && lines.some((l) => l.includes('--preview-bar "<selector>"'))
         && named.versions.length === 2 && g > 150 && !named.run.bar && !named.run.stopped;
       note(name, ok, `flag: ${flag ? `${flag.reason}; listed first ${flag.candidates[0]?.selector ?? 'nothing'} of ${flag.candidates.length}` : 'none'} · ${unknown.navigations.length} pinned visit(s), then stopped · named: ${named.versions.length} picture(s), green ${Math.round(g)}`);
+    }
+    {
+      // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them
+      // named like the bar (an Instagram feed, "ig-feed"). Clean: both versions pictured, nothing flagged.
+      const name = "no preview bar at all, the store's own ig-feed beside it: both versions pictured, nothing flagged";
+      const html = STORE.replace('<p>Multivitamin, Omega, Iron.</p>', '<p>Multivitamin, Omega, Iron.</p><div class="ig-feed" style="padding:20px;background:#eee">Follow us</div>');
+      const c = await capture(browser, name, { html, exps: [TEXT_TEST()], variant: { widget: 'none' }, pin: ['exp-promo'] });
+      const b = c.versions.find((v) => v.variationId === 'exp-promo-b');
+      const g = b?.file ? await green(path.join(c.dir, b.file)) : 0;
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && g > 150 && !c.run.stopped && !c.run.bar && c.navigations.length === 2;
+      note(name, ok, `${c.versions.map((v) => v.file).join(', ')} · green ${Math.round(g)} · stopped: ${c.run.stopped ?? 'no'} · ${c.navigations.length} pinned visit(s)`);
+    }
+    {
+      const name = 'a preview bar by a name we know that will not hide: flagged, no picture';
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'stubborn' }, pin: ['exp-promo'] });
+      const flag = c.run.bar;
+      const ok = c.versions.length === 0 && c.navigations.length === 1 && /would not hide$/.test(c.run.stopped ?? '') && flag?.candidates[0]?.selector === '#ig-preview-widget';
+      note(name, ok, `stopped: ${c.run.stopped ?? 'no'} · listed first ${flag?.candidates[0]?.selector ?? 'nothing'} · ${c.navigations.length} pinned visit(s)`);
+    }
+    {
+      const name = 'a preview bar that arrives late, under a name we do not know: caught just before the pictures';
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'late', widgetId: 'shop-preview-late' }, pin: ['exp-promo'] });
+      const flag = c.run.bar;
+      const left = (await readdir(path.join(c.dir, 'versions')).catch(() => [] as string[])).length;
+      const ok = c.versions.length === 0 && left === 0 && c.navigations.length === 2 && /just before the pictures$/.test(c.run.stopped ?? '') && flag?.candidates[0]?.selector === '#shop-preview-late';
+      note(name, ok, `stopped: ${c.run.stopped ?? 'no'} · listed first ${flag?.candidates[0]?.selector ?? 'nothing'} · files left ${left} · ${c.navigations.length} pinned visit(s)`);
     }
     {
       // Shoppers' personal data (docs/SHOPPER-DATA.md, merged 9 Dec 2026): a pinned picture blurs the reviewer's name

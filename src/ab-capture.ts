@@ -364,7 +364,7 @@ async function main(): Promise<void> {
         finished++;
         if (one.dir) keptDirs.push(one.dir);
         const what = one.lines.map((l) => `${testName(ask.tests.find((t) => t.experimentId === l.experimentId)!)}: ${l.outcome}${l.pictures ? ` (${l.pictures} picture(s))` : ''}${l.visits ? ` · ${l.visits} pinned visit(s)` : ''}${l.reason && l.outcome !== 'pictured' ? ` · ${l.reason.slice(0, 160)}` : ''}`);
-        console.log(`[${finished}/${total}] ${ask.url} · ${one.r ? `${one.r.status} · ${one.r.blocks} blocks` : 'failed'} · ${what.join(' · ')} · ${one.kept ? 'kept' : 'not kept'} · ${((Date.now() - t0) / 1000).toFixed(0)}s`);
+        console.log(`[${finished}/${total}] ${ask.url} · ${one.r ? `${one.r.status} · ${one.r.blocks} blocks` : one.lines.length && one.lines.every((l) => l.outcome === 'skipped') ? 'skipped, not visited' : 'failed'} · ${what.join(' · ')} · ${one.kept ? 'kept' : 'not kept'} · ${((Date.now() - t0) / 1000).toFixed(0)}s`);
       }
     }
   };
