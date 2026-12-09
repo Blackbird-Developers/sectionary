@@ -86,7 +86,7 @@ const reports = (detail: string) => `
  * one that will not hide (an inline !important), 'late' one that only arrives once the page is being made ready for
  * its pictures (when the people blur's style sheet goes in, after the first look for a bar).
  */
-function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; heartbeat?: boolean } = {}): string {
+function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA } = {}): string {
   const json = JSON.stringify(config(exps)).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   const deal = JSON.stringify(Object.fromEntries(exps.map((e) => [e.id, e.dealt])));
   const head = `var kv=JSON.parse(\`${json}\`);\nvar deal=${deal};${APPLY}`;
@@ -128,7 +128,7 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
       if (Array.from(document.querySelectorAll('style')).some(function (s) { return (s.textContent || '').indexOf('data-blimp-blur') >= 0; })) { o.disconnect(); show(); }
     }).observe(document.head, { childList: true });
   } else if (inPreview && mode !== 'none') show();
-  ${reports("{ eventType: 'page_view', preview: inPreview ? 'true' : 'false' }")}${variant.heartbeat ? HEARTBEAT : ''}`;
+  ${reports("{ eventType: 'page_view', preview: inPreview ? 'true' : 'false' }")}${variant.extra ? EXTRA[variant.extra] : ''}`;
 }
 
 const section = (key: string, body: string, style: string) => `<div id="shopify-section-template--1__${key}" class="shopify-section section-${key}">${body.replace('<section', `<section style="${style}"`)}</div>`;
@@ -144,11 +144,20 @@ ${section('featured-collection', '<section><h2>Best sellers</h2><p>Multivitamin,
 <div id="shopify-section-footer" class="shopify-section"><footer style="padding:40px;background:#333;color:#fff;min-height:220px;box-sizing:border-box">Footer links</footer></div>
 </body></html>`;
 
-/** One more report beside the page view, of another kind that carries no preview field (as Ilia's may, 9 Dec 2026). */
-const HEARTBEAT = `
+/** A report the fake script sends beside its page views, after them, with this body. */
+const extraReport = (detail: string) => `
   setTimeout(function () {
-    fetch('${REPORT}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ Detail: { eventType: 'heartbeat' } }) }).catch(function () {});
+    fetch('${REPORT}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ Detail: ${detail} }) }).catch(function () {});
   }, 300);`;
+
+/**
+ * More reports beside the marked page views, with no preview field. tracking: a consent report and a tracking event,
+ * as Gruns' script sent on 9 Dec 2026 (these never carry the field). unmarkedView: one more page view, unmarked.
+ */
+const EXTRA = {
+  tracking: extraReport("{ eventType: 'consent' }") + extraReport("{ eventType: 'custom_event', type: 'track', name: 'scrollDepth' }"),
+  unmarkedView: extraReport("{ eventType: 'page_view' }"),
+};
 
 /** A page that reports a visit three ways, with this preview mark, for the guard's own case. */
 const marksPage = (preview: string) => `<!doctype html><html><body><p>Shop</p><script>${reports(`{ eventType: 'page_view', preview: '${preview}' }`)}</script></body></html>`;
@@ -342,17 +351,25 @@ async function main(): Promise<void> {
       note(name, ok, `flag: ${flag ? `${flag.reason}; listed first ${flag.candidates[0]?.selector ?? 'nothing'} of ${flag.candidates.length}` : 'none'} · ${unknown.navigations.length} pinned visit(s), then stopped · named: ${named.versions.length} picture(s), green ${Math.round(g)}`);
     }
     {
-      // Ilia (9 Dec 2026): some reports of the visit marked as a preview, others not. Pinning stops, and every report of
-      // the visit is listed at the end of the run with what it says about preview and its kind of event.
-      const name = 'a report with no preview mark beside marked ones: pinning stops, every report listed with why';
-      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { heartbeat: true }, pin: ['exp-promo'] });
+      // Gruns (9 Dec 2026): the page views marked as a preview, consent and tracking reports with no preview field.
+      // Those never carry it: both versions pictured, nothing flagged.
+      const name = 'consent and tracking reports with no preview field beside marked page views: both versions pictured';
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { extra: 'tracking' }, pin: ['exp-promo'] });
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && !c.run.reports && c.navigations.length === 2;
+      note(name, ok, `${c.versions.map((v) => v.file ?? v.error).join(', ')} · stopped: ${c.run.stopped ?? 'no'} · ${c.navigations.length} pinned visit(s)`);
+    }
+    {
+      // A page view with no preview mark beside marked ones: pinning stops, and every report of the visit is listed at
+      // the end of the run with what it says about preview and whether it stopped the visit.
+      const name = 'a page view with no preview mark beside marked ones: pinning stops, every report listed with why';
+      const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { extra: 'unmarkedView' }, pin: ['exp-promo'] });
       const flag = c.run.reports;
       const lines = flag ? previewReportLines(flag) : [];
       const off = flag?.reports.filter((r) => r.mark !== 'preview') ?? [];
-      const ok = c.versions.length === 0 && c.navigations.length === 1 && /^1 of 4 report\(s\) of the visit not marked as a preview \(1 with no preview mark\)$/.test(c.run.stopped ?? '')
-        && off.length === 1 && off[0].events.join() === 'heartbeat' && off[0].type === 'application/json'
+      const ok = c.versions.length === 0 && c.navigations.length === 1 && /^1 of 4 report\(s\) of the visit not marked as a preview \(1 a page view with no preview mark\)$/.test(c.run.stopped ?? '')
+        && off.length === 1 && off[0].events.join() === 'page_view' && off[0].type === 'application/json'
         && lines[0]?.startsWith('::warning title=Reports not marked as a preview::shop.test (desktop)')
-        && lines.some((l) => /NOT MARKED: with no preview mark · POST api\.intelligems\.io\/v3\/track .* events: heartbeat$/.test(l));
+        && lines.some((l) => /STOPS: a page view with no preview mark · POST api\.intelligems\.io\/v3\/track .* events: page_view$/.test(l));
       note(name, ok, `stopped: ${c.run.stopped ?? 'no'} · ${c.navigations.length} pinned visit(s) · ${lines.filter((l) => /^\s+\d+\./.test(l)).map((l) => l.trim().split(' · ')[0]).join(' | ')}`);
     }
     {

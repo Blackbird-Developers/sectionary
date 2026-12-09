@@ -7,7 +7,7 @@ import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/sr
 import { pinnableTests } from './ab-capture-plan.js';
 import {
   audienceRule, chooseChanged, dealtVersion, holdsHint, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, previewBarFlagLines, previewReportLines, samePage, testHints, unmarkedSummary, type BlockLook,
+  pinViewports, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unmarkedSummary, type BlockLook,
 } from './ab-pin.js';
 import type { ReportSeen } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked, previewMarkOf, reportEvents } from './ab-tools.js';
@@ -137,22 +137,43 @@ test('a report that lacks the mark says why: says not a preview, no mark, not re
   assert.deepEqual(reportEvents(null), []);
 });
 
+const seen = (mark: ReportSeen['mark'], events: string[], how: ReportSeen['how'] = 'route'): ReportSeen =>
+  ({ mark, where: 'api.intelligems.io/v3/track', method: 'POST', how, type: 'application/json', bytes: 120, events });
+
+test('a pinned visit is used when every page view says preview; consent and tracking reports may go without the mark', () => {
+  // Gruns, 9 Dec 2026: 3 page views marked, 27 consent and tracking reports with no preview field at all.
+  const gruns = [seen('preview', ['page_view']), seen('no-mark', ['consent']), seen('no-mark', ['custom_event', 'track', 'scrollDepth']), seen('preview', ['page_view'])];
+  assert.equal(reportsCheck(gruns), null);
+  assert.equal(reportStops(gruns[1]), null);
+  // A page view with no mark, one that says it is not a preview, one the guard could not read: each stops it.
+  assert.equal(reportsCheck([...gruns, seen('no-mark', ['page_view'])]), '1 of 5 report(s) of the visit not marked as a preview (1 a page view with no preview mark)');
+  assert.equal(reportsCheck([...gruns, seen('not-preview', ['consent'])]), '1 of 5 report(s) of the visit not marked as a preview (1 says it is not a preview)');
+  assert.equal(reportsCheck([...gruns, seen('unreadable', [])]), '1 of 5 report(s) of the visit not marked as a preview (1 not readable as JSON or a form)');
+  assert.equal(reportsCheck([...gruns, seen('no-body', [])]), '1 of 5 report(s) of the visit not marked as a preview (1 with no body the browser could hand over)');
+  assert.equal(reportsCheck([...gruns, seen('no-mark', [])]), '1 of 5 report(s) of the visit not marked as a preview (1 with no preview mark and no kind of event named)');
+  assert.equal(reportStops(seen('no-mark', ['PageView'])), 'a page view with no preview mark', 'however the page view is spelled');
+  // Nothing marked at all, or nothing to read: stops.
+  assert.equal(reportsCheck([seen('no-mark', ['consent']), seen('no-mark', ['track'])]), 'none of the 2 report(s) of the visit marked as a preview');
+  assert.equal(reportsCheck([]), "no report of the visit to read the preview mark from (the tool's script may have changed)");
+});
+
 test('reports not all marked: flagged once, every report listed with why, never its body', () => {
-  const seen = (mark: ReportSeen['mark'], events: string[], how: ReportSeen['how'] = 'route'): ReportSeen =>
-    ({ mark, where: 'api.intelligems.io/v3/track', method: 'POST', how, type: 'application/json', bytes: 120, events });
-  const reports = [seen('preview', ['page_view']), seen('no-mark', ['heartbeat']), seen('preview', ['page_view'], 'list'), seen('no-body', [], 'list'), seen('no-mark', ['heartbeat\n::error::x'])];
-  assert.equal(unmarkedSummary(reports), '2 with no preview mark, 1 with no body the browser could hand over');
+  const reports = [seen('preview', ['page_view']), seen('no-mark', ['heartbeat']), seen('preview', ['page_view'], 'list'), seen('no-body', [], 'list'), seen('no-mark', ['page_view', 'x\n::error::y'])];
+  assert.equal(unmarkedSummary(reports), '1 with no body the browser could hand over, 1 a page view with no preview mark');
+  const reason = reportsCheck(reports)!;
+  assert.equal(reason, '2 of 5 report(s) of the visit not marked as a preview (1 with no body the browser could hand over, 1 a page view with no preview mark)');
   const run = new PinRun(8);
-  const flag = { host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reports };
+  const flag = { host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason, reports };
   run.flagReports(flag);
   run.flagReports({ ...flag, host: 'other.test' });
   assert.equal(run.reports?.host, 'shop.test', 'the first flag is kept');
   const lines = previewReportLines(run.reports!);
-  assert.ok(lines[0].startsWith('::warning title=Reports not marked as a preview::shop.test (desktop): pinning stopped because 3 of 5 report(s)'));
-  assert.ok(lines.some((l) => l.includes('Why:   3 of 5 report(s) 2 with no preview mark, 1 with no body')));
+  assert.ok(lines[0].startsWith('::warning title=Reports not marked as a preview::shop.test (desktop): pinning stopped because'));
+  assert.ok(lines.some((l) => l === `  Why:   ${reason}`));
   assert.ok(lines.some((l) => l.includes('1. marked as a preview · POST api.intelligems.io/v3/track · stopped by the route · application/json · 120 bytes · events: page_view')));
-  assert.ok(lines.some((l) => l.includes("2. NOT MARKED: with no preview mark · POST api.intelligems.io/v3/track · stopped by the route") && l.includes('events: heartbeat')));
-  assert.ok(lines.some((l) => l.includes("4. NOT MARKED: with no body the browser could hand over · POST api.intelligems.io/v3/track · stopped by the browser's list")));
+  assert.ok(lines.some((l) => l.includes('2. no preview field, allowed: not a page view · POST api.intelligems.io/v3/track · stopped by the route') && l.includes('events: heartbeat')));
+  assert.ok(lines.some((l) => l.includes("4. STOPS: with no body the browser could hand over · POST api.intelligems.io/v3/track · stopped by the browser's list")));
+  assert.ok(lines.some((l) => l.includes('5. STOPS: a page view with no preview mark')));
   // Whatever a report holds never starts a line or breaks one.
   for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
 });
