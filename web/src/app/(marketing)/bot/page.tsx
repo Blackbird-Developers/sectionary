@@ -25,6 +25,7 @@ const DOES = [
   "Once a day at most, reads the home page and the A/B testing tool it loads (two requests, plus robots.txt) to record which tests are running",
   "Captures a page where a new A/B test runs once, to picture each version, and does not come back for that test",
   "For a test only the testing tool can show, opens that page once per version with the tool's preview link, at most eight times per store a day; the tool marks these visits as a preview, so the store's results leave them out",
+  "For a test that sends visitors to another page, template or theme, may open each version's page by its own address with the testing tool turned off, within the same eight visits",
   "Blocks a testing tool's reports of every visit (today Intelligems' only), so it is not counted in a store's A/B tests",
 ];
 
@@ -76,7 +77,9 @@ export default function BotPage() {
             open that same page once per version with the tool&rsquo;s own preview link, at most eight such visits per
             store a day. The tool marks these visits as a preview, so the store&rsquo;s test results leave them out. It
             never does this for a test of prices, shipping or offers, or for a test meant only for visitors from some
-            countries. On every page it opens, it blocks that tool&rsquo;s tracking, so it is not counted as a visitor.
+            countries. For a test that sends visitors to another page, or shows them another template or theme, it may
+            open each version&rsquo;s page by its own address, with the testing tool turned off, within the same eight
+            visits. On every page it opens, it blocks that tool&rsquo;s tracking, so it is not counted as a visitor.
           </p>
         </>
       ),
