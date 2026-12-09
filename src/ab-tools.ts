@@ -49,6 +49,81 @@ export function isTestReport(u: URL): boolean {
   return TEST_REPORT_ADDRESSES.some((a) => target.startsWith(a));
 }
 
+const isTrue = (v: unknown) => v === true || v === 1 || (typeof v === 'string' && /^(?:true|1)$/i.test(v.trim()));
+
+/**
+ * Whether a report of a visit says the visit was a preview (AB-09, docs/AB-PINNING.md): in preview mode Intelligems
+ * marks what it reports with `preview: "true"`. Read from the report's body (JSON, or a form) and its address, as the
+ * guard stopped it; never sent. True only when it carries the mark and every copy of it says true: a report with no
+ * mark, an unreadable one, or one that says false is not a preview's.
+ */
+export function previewMarked(body: string | null | undefined, url?: string): boolean {
+  const found: unknown[] = [];
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 6 || v === null || v === undefined) return;
+    if (typeof v === 'string') {
+      // A payload sent as a JSON string inside JSON.
+      const t = v.trim();
+      if (/^[[{]/.test(t)) {
+        try {
+          walk(JSON.parse(t), depth + 1);
+        } catch {
+          // plain text
+        }
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        if (k.toLowerCase() === 'preview') found.push(x);
+        else walk(x, depth + 1);
+      }
+    }
+  };
+  const text = (body ?? '').trim();
+  if (text) {
+    let parsed = false;
+    try {
+      walk(JSON.parse(text), 0);
+      parsed = true;
+    } catch {
+      // not JSON
+    }
+    if (!parsed && /(?:^|&)preview=/i.test(text)) found.push(...new URLSearchParams(text).getAll('preview'));
+  }
+  if (url) {
+    try {
+      found.push(...new URL(url).searchParams.getAll('preview'));
+    } catch {
+      // not an address
+    }
+  }
+  return found.length > 0 && found.every(isTrue);
+}
+
+/**
+ * The two address parameters that hold a browser in one version of an Intelligems test, both always together
+ * (src/ab-pin.ts pinUrl): `ig-preview` puts the browser in preview mode, `igTg` picks the version. `igTg` alone
+ * forces the version without the preview mark, so it would count as a real visitor: never used (docs/AB-PINNING.md).
+ */
+export const PIN_PREVIEW_PARAM = 'ig-preview';
+export const PIN_VERSION_PARAM = 'igTg';
+
+/**
+ * Where Intelligems' preview widget may sit on a page opened in preview mode. Hidden (display: none) before any
+ * picture of a pinned version, and looked for: a pinned visit is used only when the widget was found and hidden.
+ * Our best reading of the names the widget goes by, not yet checked against the script's own (docs/AB-PINNING.md,
+ * "Still open"): while they do not match, every pinned visit fails its check and pinning stops, which is the safe way.
+ */
+export const PREVIEW_WIDGET_SELECTORS: readonly string[] = [
+  '[id^="ig-preview"]', '[class^="ig-preview"]', '[class*=" ig-preview"]', '[id^="igPreview"]', '[class^="igPreview"]',
+  '[id*="intelligems-preview" i]', '[class*="intelligems-preview" i]', 'iframe[src*="intelligems.io"][src*="preview" i]',
+];
+
 /** Property names whose values are secrets wherever they appear. */
 const SECRET_KEY = /token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|credential|signature/i;
 /** Values that look like a credential whatever they are called: Shopify, Stripe, AWS and Google keys, JWTs, bearer headers. */
