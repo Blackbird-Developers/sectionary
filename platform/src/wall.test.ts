@@ -148,6 +148,26 @@ test("min_age holds a rebuild back until the last one is that old", async () => 
   assert.equal(done.r, true);
 });
 
+// Migration 0041: every web server drops its cached answers when this count moves (web/src/server/content-version.ts).
+test("a rebuild counts a change to what visitors see; nothing changed, no count", async () => {
+  const count = async () => Number((await sql`SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS n FROM content_changes`)[0].n);
+  const before = await count();
+  assert.equal(await refreshWall(sql, quiet), false);
+  assert.equal(await count(), before, "no rebuild, no change");
+  await sql`UPDATE sites SET country = coalesce(country, 'US') WHERE id = (SELECT id FROM sites LIMIT 1)`;
+  assert.equal(await refreshWall(sql, quiet), true);
+  assert.equal(await count(), before + 1);
+});
+
+test("the web app's role reads and counts content changes; the Data API roles may do neither", async () => {
+  const [can] = await sql`SELECT
+    has_sequence_privilege('sectionary_app', 'content_changes', 'SELECT') AS app_reads,
+    has_sequence_privilege('sectionary_app', 'content_changes', 'USAGE') AS app_counts,
+    has_sequence_privilege('anon', 'content_changes', 'SELECT') AS anon_reads,
+    has_sequence_privilege('authenticated', 'content_changes', 'USAGE') AS authed_counts`;
+  assert.deepEqual({ ...can }, { app_reads: true, app_counts: true, anon_reads: false, authed_counts: false });
+});
+
 test("a deleted capture brings back the page's previous one", async () => {
   // A page with two captures: drop the latest, and the older one's blocks are the page's again.
   // With no recapture in the fixtures, make one: a copy of a page's capture, an hour older, with its blocks.
