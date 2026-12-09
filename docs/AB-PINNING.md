@@ -111,6 +111,16 @@ width is captured as usual.
   and into `PREVIEW_WIDGET_SELECTORS` in `src/ab-tools.ts` so later runs know
   it. Never name a store's own bar or header there: it would be hidden from
   the pictures.
+- **Reports not marked.** When some of a visit's reports do not say preview,
+  the run ends with a flag too (Ben, 9 December 2026, after Ilia: 3 of 6
+  reports not marked): a warning on the run's page, and at the end of the log
+  every report of that visit, in the order the guard stopped it, with what it
+  says about preview (marked, says it is not a preview, no preview mark, not
+  readable, no body), its address without the query, which layer stopped it,
+  its content type, its size and the kinds of event it names. Never its body.
+  "No preview mark" may be another kind of report that never carries the
+  field; "says it is not a preview" means the tool counted the visit as a
+  shopper's. The rule itself is unchanged: such a visit is never used.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that

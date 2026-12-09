@@ -48,7 +48,7 @@ import { pathToFileURL } from 'node:url';
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
-import { PIN_STOPPED, PinRun, previewBarFlagLines } from './ab-pin.js';
+import { PIN_STOPPED, PinRun, previewBarFlagLines, previewReportLines } from './ab-pin.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -384,6 +384,7 @@ async function main(): Promise<void> {
   if (pinRun.stopped) console.log(`\nPinning stopped for the rest of this run: ${pinRun.stopped}. Nothing more was pinned; the ledger says so on the tests it touched.`);
   // A preview bar that was not removed is flagged loudly, with what on the page may be it, so a person can name it.
   if (pinRun.bar) for (const line of previewBarFlagLines(pinRun.bar)) console.log(line);
+  if (pinRun.reports) for (const line of previewReportLines(pinRun.reports)) console.log(line);
   if (kept.length) await buildIndex(o.out).catch(() => 0);
   console.log(`\n${finished} page(s) captured${stopping ? ' (stopped early)' : ''}: ${kept.length} kept with version pictures, ${finished - kept.length} thrown away (each page keeps its last capture). The tries are in ${ledger}.`);
   if (!kept.length) return;

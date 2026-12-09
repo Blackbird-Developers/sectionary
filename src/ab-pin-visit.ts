@@ -23,11 +23,11 @@ import type { BrowserContext, Page } from 'playwright';
 import { copyFile, mkdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
-import type { TestReports } from './ab-guard.js';
+import type { ReportSeen, TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
   AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
-  type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
+  unmarkedSummary, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import type { CollectResult } from './page-script.js';
@@ -94,7 +94,7 @@ export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits:
 type Shot = { file: string; width: number; height: number; text: string; error?: string };
 type Visit =
   | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null }
-  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] } };
+  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] }; reports?: ReportSeen[] };
 
 const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
 
@@ -132,9 +132,11 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     if (!samePage(page.url(), input.pageUrl)) return { ok: false, visited: true, error: 'the version opened another page' };
     // Before any picture: the visit was a preview, as the tool's own reports say, the tool read the version from the
     // address, and no preview bar is left on the page.
-    const marks = [...made.reports.marks];
-    if (!marks.length) return stop("no report of the visit to read the preview mark from (the tool's script may have changed)");
-    if (!marks.every(Boolean)) return stop(`${marks.filter((m) => !m).length} of ${marks.length} report(s) of the visit not marked as a preview`);
+    const reports = [...made.reports.reports];
+    if (!reports.length) return stop("no report of the visit to read the preview mark from (the tool's script may have changed)");
+    const off = reports.filter((r) => r.mark !== 'preview').length;
+    // Each report is listed at the end of the run, with why it lacked the mark (PinRun.flagReports).
+    if (off) return { ...stop(`${off} of ${reports.length} report(s) of the visit not marked as a preview (${unmarkedSummary(reports)})`), reports };
     if (new URL(page.url()).searchParams.has(PIN_VERSION_PARAM)) return stop(`the tool's script left ${PIN_VERSION_PARAM} in the address`);
     // A bar that is still there would be in the pictures: one by a name we know that will not hide, or, when none by
     // those names is on the page, something named like the bar (intelligems, preview, ig-) that the capture's own page
@@ -249,6 +251,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
       if (visit.stop) {
         ask.run.stop(visit.error);
         if (visit.bar) ask.run.flagBar({ host, url: input.pageUrl, vp, ...visit.bar });
+        if (visit.reports) ask.run.flagReports({ host, url: input.pageUrl, vp, reports: visit.reports });
         notes.push(`${PIN_STOPPED}: ${visit.error}`);
       } else {
         notes.push(`version ${k + 1} of ${test.variations.length}: ${visit.error}; not pictured`);
