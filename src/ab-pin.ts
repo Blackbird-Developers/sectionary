@@ -337,9 +337,100 @@ export class PinRun {
   stop(why: string): void {
     this.stopped ??= why;
   }
+
+  /**
+   * Set when a pinned page's preview bar could not be taken out of the pictures (9 Dec 2026, Ben: "flag it so we know
+   * that it failed to remove the bar. That way we can assist it"). That visit also stops pinning, as every failed check
+   * does; ab-capture then flags it at the end of the run with what on the page may be the bar (previewBarFlagLines),
+   * so a person can name it with --preview-bar. The first one is kept.
+   */
+  bar: PreviewBarFlag | null = null;
+
+  flagBar(flag: PreviewBarFlag): void {
+    this.bar ??= flag;
+  }
+}
+
+// ---- A preview bar that was not removed ----
+
+/** An element of a pinned page that may be the testing tool's preview bar (barCandidates, in the page). */
+export type BarCandidate = { selector: string; position: string; box: string; z: string; text: string; named: boolean };
+
+/** Where and why a preview bar was not removed, and what on the page may be it. */
+export type PreviewBarFlag = { host: string; url: string; vp: ViewportName; reason: string; candidates: BarCandidate[] };
+
+/** How many elements a flag lists, the likeliest first. */
+export const BAR_CANDIDATES = 8;
+
+/** Page text and names as one short line of the log: no line breaks or control characters, at most `max` long. */
+const logSafe = (s: string, max: number) => {
+  const t = s.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+};
+
+/**
+ * The flag ab-capture prints at the end of a run whose preview bar was not removed. The first line is a GitHub
+ * annotation: the Crawler workflow prints the task's log as it comes (.github/workflows/crawler.yml), so the flag also
+ * shows on the run's summary page. It holds only our own words and the store's host, never page text.
+ */
+export function previewBarFlagLines(flag: PreviewBarFlag): string[] {
+  const lines = [
+    `::warning title=Preview bar not removed::${flag.host} (${flag.vp}): pinning stopped because the testing tool's preview bar could not be taken out of the pictures. The end of the log lists what may be the bar.`,
+    '',
+    'FLAG: the preview bar was not removed, so pinning stopped for this run and no pinned pictures were kept.',
+    `  Page:  ${logSafe(flag.url, 200)} (${flag.vp})`,
+    `  Why:   ${logSafe(flag.reason, 200)}`,
+    '  What on the page may be the bar, likeliest first:',
+  ];
+  if (!flag.candidates.length) lines.push('    nothing fixed to the screen and nothing named after the tool or a preview');
+  flag.candidates.forEach((c, i) => {
+    const text = logSafe(c.text, 60);
+    lines.push(`    ${i + 1}. ${logSafe(c.selector, 120)} · ${c.position} · ${c.box} · z ${c.z}${c.named ? ' · named like the tool' : ''}${text ? ` · "${text}"` : ''}`);
+  });
+  lines.push(
+    `  To help it: pick the bar's selector above, run ab-capture again with --pin --preview-bar "<selector>", and add`,
+    '  the selector to PREVIEW_WIDGET_SELECTORS in src/ab-tools.ts so later runs know it (docs/AB-PINNING.md).',
+  );
+  return lines;
 }
 
 // ---- In the page (shipped to the browser with page.evaluate: self-contained) ----
+
+/**
+ * What on a pinned page may be the testing tool's preview bar, when none of the names it may go by hid it: visible
+ * elements fixed or stuck to the screen, and any whose tag, id or class is named like the tool or a preview, the
+ * outermost of each, likeliest first (named, then higher on the screen's stack). Read only; nothing on the page changes.
+ */
+export function barCandidates(max: number): BarCandidate[] {
+  const skip = /^(?:script|style|link|meta|template|noscript|br|html|body|head)$/i;
+  const found: { el: Element; c: BarCandidate; z: number }[] = [];
+  for (const el of Array.from(document.querySelectorAll('body *'))) {
+    if (skip.test(el.tagName) || found.some((f) => f.el.contains(el))) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) continue;
+    const tag = el.tagName.toLowerCase();
+    const cls = (el.getAttribute('class') ?? '').trim();
+    const label = `${tag} ${el.id} ${cls}`;
+    const named = /intelligems|preview/i.test(label) || /(?:^|[\s_-])ig(?:[\s_-]|[A-Z]|$)/.test(label)
+      || (tag === 'iframe' && /intelligems|preview/i.test(el.getAttribute('src') ?? ''));
+    const stuck = cs.position === 'fixed' || cs.position === 'sticky';
+    if (!named && !stuck) continue;
+    const esc = (v: string) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : v);
+    const selector = el.id ? `#${esc(el.id)}` : `${tag}${cls ? cls.split(/\s+/).slice(0, 2).map((k) => `.${esc(k)}`).join('') : ''}`;
+    const z = Number(cs.zIndex);
+    found.push({
+      el, z: Number.isFinite(z) ? z : 0,
+      c: {
+        selector, position: cs.position, z: cs.zIndex, named,
+        box: `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`,
+        text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      },
+    });
+  }
+  return found.sort((a, b) => Number(b.c.named) - Number(a.c.named) || b.z - a.z).slice(0, max).map((f) => f.c);
+}
 
 /** What each block shows (BlockLook): visible text, visible pictures by their address, and the look of its headings, buttons and links. */
 export function readLooks(refs: string[]): Record<string, { text: string; pictures: string[]; style: string }> {

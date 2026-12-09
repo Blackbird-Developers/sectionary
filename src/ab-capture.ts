@@ -20,6 +20,10 @@
 //                         One such test a page, at most eight pinned visits a store a day (the ledger's `visits`); a
 //                         test with a country or another audience rule but a device is skipped, the rule written as
 //                         the reason. One failed safety check stops pinning for the rest of the run. The crawl never pins.
+//   --preview-bar "<css>" with --pin: one more name for the testing tool's preview bar, hidden before each pinned
+//                         picture (repeat it for more). When a pinned page's bar could not be removed, the run ends
+//                         with a FLAG listing what on the page may be the bar: its selector goes here, then into
+//                         src/ab-tools.ts PREVIEW_WIDGET_SELECTORS so later runs know it.
 //
 // Which pages, and how often: src/ab-capture-plan.ts. At most two pages a store a day and forty a run; a test is tried
 // at most twice, never twice in one day, and once its versions are pictured it is never asked for again. Every
@@ -44,7 +48,7 @@ import { pathToFileURL } from 'node:url';
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { AB_CAPTURE_LIMITS, judgeCapture, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
-import { PinRun } from './ab-pin.js';
+import { PinRun, previewBarFlagLines } from './ab-pin.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -67,10 +71,11 @@ type Options = {
   play: boolean;
   interact: boolean;
   pin: boolean;
+  bar: string[];
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false };
+  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false, bar: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--pass') o.pass = argv[++i];
@@ -87,10 +92,22 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--play') o.play = true;
     else if (a === '--interact') o.interact = true;
     else if (a === '--pin') o.pin = true;
+    else if (a === '--preview-bar') {
+      const name = (argv[++i] ?? '').trim();
+      if (!name) {
+        console.error('--preview-bar needs the CSS selector of the testing tool\'s preview bar, such as --preview-bar "#ig-preview".');
+        process.exit(1);
+      }
+      o.bar.push(name);
+    }
     else {
       console.error(`Unknown option ${a}. See the top of src/ab-capture.ts.`);
       process.exit(1);
     }
+  }
+  if (o.bar.length && !o.pin) {
+    console.error('--preview-bar goes with --pin.');
+    process.exit(1);
   }
   return o;
 }
@@ -233,6 +250,7 @@ async function main(): Promise<void> {
   if (rest.length) console.log(`  other tests: ${rest.join(', ')}`);
   for (const n of plan.notes) console.log(`  ${n}`);
   for (const sk of plan.skips) console.log(`  ${sk.host}: a test skipped, never pinned · ${sk.reason}`);
+  if (o.pin && o.bar.length) console.log(`  preview bar, also hidden by these names this run: ${o.bar.join(' | ')}`);
   for (const a of plan.asks) console.log(`  ${a.url} · ${a.tests.map((t) => `${testName(t)} (${t.variations.length} versions)`).join(', ')}`);
   if (o.dryRun) {
     console.log('Dry run: nothing was visited.');
@@ -260,7 +278,7 @@ async function main(): Promise<void> {
   await mkdir(tmp, { recursive: true });
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = tmp;
 
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out: staging, styles: o.styles, clips: o.clips, sliders: o.sliders, product: o.product, play: o.play, interact: o.interact, abVersions: true, abPin: o.pin };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out: staging, styles: o.styles, clips: o.clips, sliders: o.sliders, product: o.product, play: o.play, interact: o.interact, abVersions: true, abPin: o.pin, abPinBar: o.bar.length ? o.bar : undefined };
   // The run's pinned visits: what each store has left today, and whether a failed safety check stopped them all.
   const pinRun = new PinRun(AB_CAPTURE_LIMITS.pinnedVisitsPerStore, visitsToday(tries, day));
 
@@ -364,6 +382,8 @@ async function main(): Promise<void> {
 
   const kept = [...new Set(keptDirs)];
   if (pinRun.stopped) console.log(`\nPinning stopped for the rest of this run: ${pinRun.stopped}. Nothing more was pinned; the ledger says so on the tests it touched.`);
+  // A preview bar that was not removed is flagged loudly, with what on the page may be it, so a person can name it.
+  if (pinRun.bar) for (const line of previewBarFlagLines(pinRun.bar)) console.log(line);
   if (kept.length) await buildIndex(o.out).catch(() => 0);
   console.log(`\n${finished} page(s) captured${stopping ? ' (stopped early)' : ''}: ${kept.length} kept with version pictures, ${finished - kept.length} thrown away (each page keeps its last capture). The tries are in ${ledger}.`);
   if (!kept.length) return;

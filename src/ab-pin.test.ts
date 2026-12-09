@@ -7,7 +7,7 @@ import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/sr
 import { pinnableTests } from './ab-capture-plan.js';
 import {
   audienceRule, chooseChanged, dealtVersion, holdsHint, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, samePage, testHints, type BlockLook,
+  pinViewports, previewBarFlagLines, samePage, testHints, type BlockLook,
 } from './ab-pin.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked } from './ab-tools.js';
 
@@ -224,4 +224,27 @@ test("a run's pinned visits: eight a store a day less those the ledger counts, a
   assert.equal(run.stopped, 'no preview widget found');
   assert.equal(run.visitsLeft('other.test'), 0, 'every store, for the rest of the run');
   assert.equal(run.take('other.test'), false);
+});
+
+test('a preview bar that was not removed: flagged once, as an annotation and a list of what may be the bar, page text kept to one safe line', () => {
+  const run = new PinRun(8);
+  const flag = {
+    host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason: 'none of the names the preview bar may go by is on the page',
+    candidates: [
+      { selector: '#shop-preview-strip', position: 'fixed', box: '0,0 1280x48', z: '99999', text: 'Intelligems preview\n::error::not a command', named: true },
+      { selector: 'div.sticky-header', position: 'sticky', box: '0,0 1280x90', z: '10', text: '', named: false },
+    ],
+  };
+  run.flagBar(flag);
+  run.flagBar({ ...flag, host: 'other.test' });
+  assert.equal(run.bar?.host, 'shop.test', 'the first flag is kept');
+  const lines = previewBarFlagLines(run.bar!);
+  assert.ok(lines[0].startsWith('::warning title=Preview bar not removed::shop.test (desktop):'));
+  assert.ok(!lines[0].includes('Intelligems preview'), 'the annotation holds no page text');
+  assert.ok(lines.some((l) => l.includes('1. #shop-preview-strip · fixed · 0,0 1280x48 · z 99999 · named like the tool')));
+  assert.ok(lines.some((l) => l.includes('2. div.sticky-header · sticky')));
+  // Page text never starts a line, and never carries a line break into the log.
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
+  assert.ok(lines.some((l) => l.includes('--preview-bar "<selector>"')));
+  assert.ok(previewBarFlagLines({ ...flag, candidates: [] }).some((l) => l.includes('nothing fixed to the screen')));
 });

@@ -21,7 +21,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { blockTestReports } from './ab-guard.js';
-import { PinRun } from './ab-pin.js';
+import { PinRun, previewBarFlagLines } from './ab-pin.js';
 import { capturePage, DEFAULT_CAPTURE, type CaptureOptions, type PageResult } from './capture-page.js';
 import { Politeness } from './polite.js';
 
@@ -81,7 +81,7 @@ const reports = (detail: string) => `
   }, 200);`;
 
 /** The fake script. ignorePreview: it reads igTg alone and never enters preview mode. noStrings: a build with no word of either parameter, and no preview mark. */
-function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean } = {}): string {
+function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string } = {}): string {
   const json = JSON.stringify(config(exps)).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   const deal = JSON.stringify(Object.fromEntries(exps.map((e) => [e.id, e.dealt])));
   const head = `var kv=JSON.parse(\`${json}\`);\nvar deal=${deal};${APPLY}`;
@@ -111,7 +111,7 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
   if (inPreview) {
     // Over the promotion, so a picture of it would show the widget if it were not hidden.
     var w = document.createElement('div');
-    w.id = 'ig-preview-widget';
+    w.id = '${variant.widgetId ?? 'ig-preview-widget'}';
     w.textContent = 'Intelligems preview';
     var box = document.getElementById('promo-section').getBoundingClientRect();
     w.style.cssText = 'position:absolute;left:0;right:0;top:' + (box.top + scrollY) + 'px;height:' + box.height + 'px;background:#ff0000;color:#fff;z-index:99999;font:30px sans-serif';
@@ -191,11 +191,11 @@ const polite = new Politeness({ ownSites: ['shop.test'] });
 /** A pinned page the crawler asked for: one that names a version. A page the store's script opens afterwards does not (the tool takes igTg out first). */
 const pinned = (a: Asked) => a.page && a.url.includes('igTg=');
 
-async function capture(browser: Browser, name: string, opts: { url?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean }) {
+async function capture(browser: Browser, name: string, opts: { url?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[] }) {
   site = { html: STORE, script: toolScript(opts.exps, opts.variant) };
   const out = path.join(DIR, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60));
   const run = opts.run ?? new PinRun(8);
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar };
   const from = asked.length;
   const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin });
   const dir = path.join(out, 'shop.test', r.slug);
@@ -300,6 +300,23 @@ async function main(): Promise<void> {
       const desktop = c.navigations.filter((a) => !a.mobile).length;
       const phone = c.navigations.filter((a) => a.mobile).length;
       note(name, desktop === 0 && phone === 2 && c.versions.length === 2 && c.versions.every((v) => v.viewport === 'mobile' && v.file), `pinned visits: desktop ${desktop}, phone ${phone} · ${c.versions.map((v) => v.file).join(', ')} · ${c.said}`);
+    }
+    {
+      // A preview bar by a name we do not know (9 Dec 2026): flagged, with the bar first among what may be it, and no
+      // picture; given its name with --preview-bar, it is hidden and both versions are pictured.
+      const name = 'a preview bar by a name we do not know: flagged with the bar listed, no picture; named, it is hidden';
+      const strip = { widgetId: 'shop-preview-strip' };
+      const unknown = await capture(browser, `${name} (unnamed)`, { exps: [TEXT_TEST()], variant: strip, pin: ['exp-promo'] });
+      const flag = unknown.run.bar;
+      const lines = flag ? previewBarFlagLines(flag) : [];
+      const named = await capture(browser, `${name} (named)`, { exps: [TEXT_TEST()], variant: strip, pin: ['exp-promo'], bar: ['#shop-preview-strip'] });
+      const b = named.versions.find((v) => v.variationId === 'exp-promo-b');
+      const g = b?.file ? await green(path.join(named.dir, b.file)) : 0;
+      const ok = unknown.versions.length === 0 && unknown.navigations.length === 1
+        && /^preview bar not removed/.test(unknown.run.stopped ?? '') && flag?.candidates[0]?.selector === '#shop-preview-strip'
+        && lines[0]?.startsWith('::warning title=Preview bar not removed::') && lines.some((l) => l.includes('--preview-bar "<selector>"'))
+        && named.versions.length === 2 && g > 150 && !named.run.bar && !named.run.stopped;
+      note(name, ok, `flag: ${flag ? `${flag.reason}; listed first ${flag.candidates[0]?.selector ?? 'nothing'} of ${flag.candidates.length}` : 'none'} · ${unknown.navigations.length} pinned visit(s), then stopped · named: ${named.versions.length} picture(s), green ${Math.round(g)}`);
     }
   } finally {
     await browser.close();

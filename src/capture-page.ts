@@ -108,6 +108,8 @@ export type CaptureOptions = {
    * (capturePage's `pin`). The crawl never pins.
    */
   abPin?: boolean;
+  /** With abPin: names for the testing tool's preview bar given for this run (ab-capture --preview-bar), tried beside src/ab-tools.ts PREVIEW_WIDGET_SELECTORS. */
+  abPinBar?: string[];
 };
 
 export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, abPin: false };
@@ -145,6 +147,8 @@ export function captureSettings(opts: CaptureOptions): CaptureSettings {
       moments: [...opts.moments], momentsCartScope: opts.momentsCartScope,
       styles: opts.styles ?? false, clips: opts.clips ?? false, sliders: opts.sliders ?? false, product: opts.product ?? false, play: opts.play ?? false, interact: opts.interact ?? false,
       abPin: opts.abPin ?? false,
+      // Only when given: which elements a pinned page hid as the preview bar changes its pictures.
+      ...(opts.abPin && opts.abPinBar?.length ? { abPinBar: [...opts.abPinBar] } : {}),
     },
     // Only when there was one: a capture made as always says nothing new.
     ...(isEmpty(opts.recipe) ? {} : { recipe: structuredClone(opts.recipe) }),
@@ -991,7 +995,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (opts.abPin && pin) {
       const pv = await pinViewport({
         vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, pageUrl: r.finalUrl, ask: pin,
-        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [],
+        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar,
         hooks: {
           newContext: () => captureContext(browser, vp, opts),
           open: (page, pinned, css) => openAndSettle(page, pinned, vp, opts, polite, { css }),

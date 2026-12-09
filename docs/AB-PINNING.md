@@ -93,6 +93,14 @@ width is captured as usual.
   `src/ab-tools.ts`). If any of these fails, pinning stops for the rest of the
   run, for every store, and the log and ledger say why. A version that ends on
   another page is not pictured.
+- **A bar that would not go.** When the preview widget cannot be found or
+  hidden, the run also ends with a flag (Ben, 9 December 2026: "flag it so we
+  know that it failed to remove the bar"): a warning on the Crawler workflow
+  run's page, and at the end of the log what on the page may be the bar, the
+  likeliest first, with a selector for each. Read only: nothing more is
+  visited. The bar's selector then goes to the next run as
+  `ab-capture --pin --preview-bar "<selector>"`, and into
+  `PREVIEW_WIDGET_SELECTORS` in `src/ab-tools.ts` so later runs know it.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that
@@ -146,8 +154,9 @@ its reader is written (AB-13).
 
 - The preview widget's markup. The selectors in `src/ab-tools.ts` are a careful
   guess, not checked on a real preview page. If none matches, the first pinned
-  visit stops pinning for the run ("no preview widget found"), which is safe but
-  pictures nothing; the selectors then need checking on a store's preview page.
+  visit stops pinning for the run and flags it ("preview bar not removed"), with
+  what on the page may be the bar: its selector goes to the next run with
+  `--preview-bar`, then into `src/ab-tools.ts`.
 
 For Intelligems to answer:
 

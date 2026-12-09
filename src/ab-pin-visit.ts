@@ -23,8 +23,8 @@ import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import type { TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
-  AB_PIN_LIMITS, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
-  type BlockLook, type BlockPlace, type Hints, type PinRun,
+  AB_PIN_LIMITS, BAR_CANDIDATES, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
+  type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import type { CollectResult } from './page-script.js';
@@ -71,6 +71,8 @@ export type PinInput = {
   ask: PinAsk;
   hooks: PinHooks;
   visitMs?: number;
+  /** Names for the preview bar given for this run (ab-capture --preview-bar), tried beside PREVIEW_WIDGET_SELECTORS. */
+  barSelectors?: readonly string[];
 };
 
 export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits: number };
@@ -78,7 +80,7 @@ export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits:
 type Shot = { file: string; width: number; height: number; text: string; error?: string };
 type Visit =
   | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot> }
-  | { ok: false; visited: boolean; error: string; stop?: boolean };
+  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] } };
 
 const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
 
@@ -92,7 +94,7 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
   let context: BrowserContext | null = null;
   let over = false;
   let timer: NodeJS.Timeout | undefined;
-  const stop = (error: string): Visit => ({ ok: false, visited: true, stop: true, error });
+  const stop = (error: string): Extract<Visit, { ok: false }> => ({ ok: false, visited: true, stop: true, error });
   const inner = async (): Promise<Visit> => {
     const made = await input.hooks.newContext();
     context = made.context;
@@ -109,7 +111,8 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     );
     const page = await made.context.newPage();
     page.setDefaultTimeout(45_000);
-    const opened = await input.hooks.open(page, url, widgetCss(PREVIEW_WIDGET_SELECTORS));
+    const barNames = [...PREVIEW_WIDGET_SELECTORS, ...(input.barSelectors ?? [])];
+    const opened = await input.hooks.open(page, url, widgetCss(barNames));
     if (lone) return stop(`a page was asked for with ${PIN_VERSION_PARAM} and no ${PIN_PREVIEW_PARAM}`);
     if (!opened.ok) return { ok: false, visited: true, error: opened.error };
     if (!samePage(page.url(), input.pageUrl)) return { ok: false, visited: true, error: 'the version opened another page' };
@@ -119,9 +122,16 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     if (!marks.length) return stop("no report of the visit to read the preview mark from (the tool's script may have changed)");
     if (!marks.every(Boolean)) return stop(`${marks.filter((m) => !m).length} of ${marks.length} report(s) of the visit not marked as a preview`);
     if (new URL(page.url()).searchParams.has(PIN_VERSION_PARAM)) return stop(`the tool's script left ${PIN_VERSION_PARAM} in the address`);
-    const widget = await page.evaluate(previewWidget, [...PREVIEW_WIDGET_SELECTORS]);
-    if (!widget.found) return stop('no preview widget found');
-    if (widget.hidden < widget.found) return stop('the preview widget would not hide');
+    // A bar that is still there would be in the pictures. It stops pinning like any failed check, and is flagged with
+    // what on the page may be the bar, so a person can name it (PinRun.flagBar, ab-capture --preview-bar).
+    const widget = await page.evaluate(previewWidget, barNames);
+    if (!widget.found || widget.hidden < widget.found) {
+      const reason = !widget.found
+        ? 'none of the names the preview bar may go by is on the page'
+        : `${widget.found - widget.hidden} of ${widget.found} element(s) named like the preview bar would not hide`;
+      const candidates = await page.evaluate(barCandidates, BAR_CANDIDATES).catch((): BarCandidate[] => []);
+      return { ...stop(`preview bar not removed: ${reason}`), bar: { reason, candidates } };
+    }
 
     const collected = await input.hooks.collect(page);
     const read = await page.evaluate(readLooks, collected.blocks.map((b) => b.ref));
@@ -203,6 +213,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
       if (visit.ok) continue;
       if (visit.stop) {
         ask.run.stop(visit.error);
+        if (visit.bar) ask.run.flagBar({ host, url: input.pageUrl, vp, ...visit.bar });
         notes.push(`pinning stopped for this run: ${visit.error}`);
       } else {
         notes.push(`version ${k + 1} of ${test.variations.length}: ${visit.error}; not pictured`);
