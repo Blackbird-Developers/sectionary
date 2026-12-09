@@ -560,9 +560,12 @@ allows them.
   page's title in that version (up to 200 characters). At most one such test
   per page.
 - The image pipeline encodes them like block pictures and lists them in
-  `images.json`. The importer and the web app read them as they read
-  `abVersions` (Lane B and Lane C, after this contract): one picture per
-  version and viewport, for a test whose versions are other pages.
+  `images.json`. The importer files each as a version picture of the
+  capture's first block at its viewport (`ab_version_shots`, the top of the
+  page it pictures), with `captured` false and the title as its text, so the
+  web app shows it wherever it shows version pictures, through
+  `ab_version_shots_shown` and its rules. No migration, and `AbVersionPicture`
+  in the web API is then the version's first screen for such a test.
 - A template change in the tests pass (`ab-tests.ts`) carries `view`
   (additive): the template the version shows, as Shopify's `?view=` takes it,
   null for the page's usual template. `template` stays the kind of page.
