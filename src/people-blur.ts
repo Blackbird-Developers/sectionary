@@ -3,7 +3,8 @@
 // Store pages show people who are not the store and not our users: reviewers' names and photos, customers in
 // "as worn by" galleries, embedded social posts. Designers study how such a section is built, so before any
 // screenshot, clip, moment or A/B version picture is taken, the crawler blurs in its own browser:
-//   names    reviewer and customer names, avatars' initials, social handles (a light blur: the line stays a line)
+//   names    reviewer and customer names, avatars' initials, social handles, and the reviewer's profile beside a
+//            review: verified badge, age range, gender, location, skin type, wellness concern (a light blur)
 //   photos   faces and photos inside review, testimonial and customer gallery sections, and avatars (a heavy blur)
 //   frames   embedded social posts (Instagram, TikTok, X, Facebook) and review widgets drawn in a frame
 // The review text itself stays readable: with its name blurred it no longer points at a person, and it is what
@@ -38,6 +39,11 @@ const NAME_SELECTORS = [
   '.spr-review-header-byline', '.junip-review-author', '.junip-reviewer-name', '.R-ReviewsList__item .cssVar-authorName', '.R-ReviewsList__item .R-TextHeading--xxs',
   '[data-consumer-name-typography]', '.bv-author', '.bv-content-author-name', '.pr-rd-author-nickname', '.pr-rd-author-location',
   '.fera-reviewer-name', '.alireviews-author', '.kudobuzz_review_user', '.opinew-reviewer-name',
+  // A reviewer's whole profile, not only the name: the column or panel beside each review with the name, the
+  // verified badge and the answers a review app asks for (age range, gender, location, skin type, wellness concern...).
+  '.oke-w-review-side', '.oke-w-review-reviewer', '.oke-w-review-selectAttributes', '.oke-w-reviewer',
+  '.jdgm-rev__cf-ans', '.jdgm-rev__location', '.yotpo-user-field', '.yotpo-user-fields', '.stamped-review-options', '.stamped-review-header-byline',
+  '.pr-rd-reviewer-details', '.pr-rd-author-location', '.bv-content-author', '.bv-content-author-userinfo', '.bv-content-data-reference', '.bv-author-userinfo',
   // Generic markup review apps and themes share
   '[itemprop="author"]', '[itemprop="reviewer"]', '.review-author', '.review__author', '.reviewer-name', '.review-name', '.testimonial-author', '.testimonial__author',
   '.testimonial-name', '.testimonial__name', '.customer-name',
@@ -112,12 +118,18 @@ export function markPeople(arg: { ref: string | null; all: boolean }): { names: 
       if (s && s !== document.body && !sections.some((x) => x.contains(s!))) sections.push(s);
     }
   }
+  // A line of a reviewer's profile, by its label: "Age Range: 25 - 34", "Gender: Female", "Wellness Concern: Sleep".
+  const PROFILE = /^(age( range| group)?|gender|sex|location|lives in|from|skin (type|tone|concerns?)|hair (type|texture|colou?r)|eye colou?r|height|weight|body (type|shape)|bra size|size (usually )?(worn|bought|purchased|ordered)|usually wears|(wellness|health|skin|hair) (concerns?|goals?)|concerns?|goals?|pregnan\w*|nursing|diet(ary)?( needs)?|ethnicity|occupation|activity level|reviewer type|i am an?)\s*:?(\s|$)/i;
+  // Filter, sort and search controls carry the same labels ("Age Range" as a filter), and are not anyone's profile.
+  const CONTROLS = 'a[href],button,label,select,option,input,textarea,[role="button"],[role="tab"],[role="listbox"],[role="combobox"],nav,[class*="filter" i],[class*="sort" i],[class*="facet" i],[class*="search" i]';
   for (const s of sections) {
     for (const el of Array.from(s.querySelectorAll('*')).slice(0, 8000)) {
       const w = words(el);
       const tag = el.tagName.toLowerCase();
       const r = el.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) continue;
+      // A form control can draw its arrow as a background picture: it is never a face.
+      if (tag === 'select' || tag === 'option' || tag === 'input' || tag === 'textarea') continue;
       const media = tag === 'img' || tag === 'picture' || tag === 'video' || tag === 'canvas' || tag === 'svg' && r.width >= 48 && r.height >= 48
         || (tag !== 'body' && getComputedStyle(el).backgroundImage.startsWith('url('));
       if (tag === 'iframe') { mark(el, 'frame'); continue; }
@@ -130,6 +142,18 @@ export function markPeople(arg: { ref: string | null; all: boolean }): { names: 
       if (AVATARISH.test(w) && r.width <= 160 && r.height <= 160) { mark(el, 'photo'); continue; }
       const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
       if (!text || text.length > 60) continue;
+      if (text.length <= 48 && PROFILE.test(text) && !el.closest(CONTROLS)) {
+        // The label and its answer: the label's own line, or the smallest box around it that holds the answer too.
+        let row: Element = el;
+        for (let i = 0; i < 3 && row.parentElement && row.parentElement !== s; i++) {
+          const t = (row.parentElement.textContent || '').replace(/\s+/g, ' ').trim();
+          if (t.length > 160) break;
+          row = row.parentElement;
+          if (t.length > text.length + 1) break;
+        }
+        mark(row, 'name');
+        continue;
+      }
       if (NAMEISH.test(w)) { mark(el, 'name'); continue; }
       // Controls carry labels, not people ("Sign Up", "Load More", a tab): only a class name above makes one a name.
       if (el.closest('a[href],button,label,select,option,input,textarea,[role="button"],[role="tab"],nav')) continue;
