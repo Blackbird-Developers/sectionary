@@ -563,6 +563,9 @@ allows them.
   `images.json`. The importer and the web app read them as they read
   `abVersions` (Lane B and Lane C, after this contract): one picture per
   version and viewport, for a test whose versions are other pages.
+- A template change in the tests pass (`ab-tests.ts`) carries `view`
+  (additive): the template the version shows, as Shopify's `?view=` takes it,
+  null for the page's usual template. `template` stays the kind of page.
 
 ### What each version does (additive)
 
