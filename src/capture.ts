@@ -25,7 +25,7 @@ type Options = CaptureOptions & { urls: string[]; discover: boolean; seeds: stri
 
 function usage(): never {
   console.log(`Usage: npm run capture -- <url|host> [...] [--discover] [--seeds file] [--only desktop|mobile]
-                          [--out data] [--max-blocks 40] [--min-height 80] [--quality 88] [--headed] [--styles] [--clips] [--sliders] [--product] [--play] [--interact] [--no-ab-versions]
+                          [--out data] [--max-blocks 40] [--min-height 80] [--quality 88] [--headed] [--styles] [--clips] [--sliders] [--product] [--play] [--interact] [--no-ab-versions] [--no-blur-people]
                           [--moments first-visit-popup,menu-open,sticky-atc | safe | all] [--moments-cart-scope own|optin|all]
 
   --clips        record short clips (slow motion, sped back up) of blocks that move by themselves
@@ -34,6 +34,7 @@ function usage(): never {
   --play         with --clips: press play on videos that wait for it, record them playing, pause them again
   --interact     with --clips: open an FAQ question, hover product cards, open a quick view and the filters, close them again
   --no-ab-versions  leave out the pictures of each version of a store's A/B test (src/ab-versions.ts), on by default
+  --no-blur-people  leave reviewers' names, faces and social posts unblurred (src/people-blur.ts); only for checking the blur
 
   --discover     for a bare host, enumerate Shopify pages via /products.json and /collections.json
   --moments      also capture what the store does when used (src/moments.ts); own sites only for now
@@ -58,6 +59,7 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--play') o.play = true;
     else if (a === '--interact') o.interact = true;
     else if (a === '--no-ab-versions') o.abVersions = false;
+    else if (a === '--no-blur-people') o.blurPeople = false;
     else if (a === '--seeds') o.seeds = argv[++i];
     else if (a === '--out') o.out = argv[++i];
     else if (a === '--only') o.only = argv[++i] as ViewportName;

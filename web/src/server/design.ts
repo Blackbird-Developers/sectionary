@@ -4,6 +4,7 @@ import type { Viewport } from "@/contracts/block";
 import type { Benchmark, StoreDesignProfile } from "@/contracts/design";
 import type { PageStyles } from "@/contracts/manifest";
 import { database, pgArray } from "@/server/db";
+import { shownHeadline } from "@/lib/people-data";
 
 // Design data readers (SEC-31): store design profiles (L3), page profiles
 // (L2), page flows and benchmarks (L4). Shared by the MCP server and, later,
@@ -139,7 +140,8 @@ export async function storeFlow(host: string, viewport: Viewport): Promise<{ hos
       page_type: type, page_url: String(page.url), captured_at: (page.captured_at as Date).toISOString(), viewport,
       blocks: blocks.slice(0, FLOW_MAX_BLOCKS).map((b) => ({
         id: String(b.id), position: Number(b.block_index), block_type: (b.block_type as string | null) ?? null, type_hint: String(b.type_hint),
-        headline: b.headline ? String(b.headline).replace(/\s+/g, " ").trim().slice(0, 120) : null, height: Number(b.height),
+        // A reviews or customer block's headline only when it is the store's own heading (lib/people-data.ts).
+        headline: (() => { const h = shownHeadline(b.block_type as string | null, String(b.type_hint), b.headline as string | null, String(site.host)); return h ? h.replace(/\s+/g, " ").trim().slice(0, 120) : null; })(), height: Number(b.height),
       })),
       more_blocks: Math.max(0, blocks.length - FLOW_MAX_BLOCKS),
     });
