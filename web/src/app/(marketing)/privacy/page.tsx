@@ -103,11 +103,22 @@ const sections: LegalSection[] = [
     id: "stores",
     title: "The stores in the library",
     body: (
-      <p>
-        Our crawler captures public store pages only. It never signs in and never captures account, checkout or search
-        pages, so it doesn&apos;t collect shoppers&apos; personal data. Store owners can opt out or ask for removal on
-        the <Link href="/bot">SectionaryBot page</Link>.
-      </p>
+      <>
+        <p>
+          Our crawler captures public store pages only. It never signs in and never captures account, checkout or
+          search pages. Store owners can opt out or ask for removal on the <Link href="/bot">SectionaryBot page</Link>.
+        </p>
+        <p>
+          A public store page can still show people who aren&apos;t the store: reviewers, customers in photo galleries,
+          embedded social posts. We keep the layout, not the people. In reviews, testimonials and customer galleries we
+          blur names, faces and social handles in the screenshots we take, and we don&apos;t store what reviewers wrote,
+          only a short note on how the section is built. Older pictures are blurred when their page is captured again.
+        </p>
+        <p>
+          If you can see yourself in Blimp and want to be removed, write to <Contact subject="I appear in a block" /> with
+          the page or block and we&apos;ll hide it, then blur or remove it.
+        </p>
+      </>
     ),
   },
   {

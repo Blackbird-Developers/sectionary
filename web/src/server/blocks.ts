@@ -5,6 +5,7 @@ import { BLOCKS_SRC } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { database, limited, pgArray } from "@/server/db";
 import { versioned } from "@/lib/image-version";
+import { LAYOUT_NOTE_PREFIX, PEOPLE_BLOCK_TYPES, PEOPLE_HINT_PATTERN, peopleKind, shownDescription, shownHeadline, shownText } from "@/lib/people-data";
 
 type Sql = ReturnType<typeof database>;
 
@@ -15,6 +16,18 @@ type Sql = ReturnType<typeof database>;
 export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type, p.url AS page_url, p.title AS page_title,
   b.viewport, b.type_hint, b.block_type, b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.image_slices,
   s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip, b.staff_pick, s.design_tier, c.id AS image_version`;
+
+/**
+ * Block `b` is a reviews, testimonials or customer gallery section (lib/people-data.ts peopleKind, in SQL): for
+ * queries that send text or headlines without going through toBlock (the A/B tests readers).
+ */
+const peopleSql = (sql: Sql) => sql`(b.block_type = ANY(${pgArray([...PEOPLE_BLOCK_TYPES])}::text[])
+  OR (b.block_type IS NULL AND replace(lower(b.type_hint), 'preview', ' ') ~ ${PEOPLE_HINT_PATTERN}))`;
+/** b.text cut to `chars`, or '' for a people section that does not hold a layout note. */
+export const shownTextSql = (sql: Sql, chars: number) =>
+  sql`(CASE WHEN ${peopleSql(sql)} AND NOT starts_with(coalesce(b.text, ''), ${LAYOUT_NOTE_PREFIX}) THEN '' ELSE left(b.text, ${chars}) END)`;
+/** b.headline, or null for a people section: SQL cannot tell a store's heading from a reviewer's title, so none goes. */
+export const shownHeadlineSql = (sql: Sql) => sql`(CASE WHEN ${peopleSql(sql)} THEN NULL ELSE b.headline END)`;
 
 /** blocks.clip (migration 0015) as the importer stores it; Block.clip is its contract shape. */
 type StoredClip = { kind: string; action?: string; url: string; width: number; height: number; durationMs: number; rect?: { x: number; y: number; width: number; height: number } };
@@ -52,9 +65,10 @@ export function toBlock(r: Record<string, unknown>): Block & { thumb?: string; s
   return {
     id: r.id as string, host: r.host as string, pageType: r.page_type as string, pageUrl: r.page_url as string,
     pageTitle: (r.page_title as string | null) ?? null, viewport: r.viewport as Block["viewport"], typeHint: r.type_hint as string,
-    headline: (r.headline as string | null) ?? null, bg: r.background as string, w: r.width as number, h: r.height as number,
+    // Reviews, testimonials and customer galleries: a layout note and the store's own heading only, never a person's words (lib/people-data.ts).
+    headline: shownHeadline(r.block_type as string | null, r.type_hint as string, r.headline as string | null, r.host as string), bg: r.background as string, w: r.width as number, h: r.height as number,
     src: versioned((r.image_key as string | null) ?? "", v), platform: (r.platform as string | null) ?? null, theme: (r.theme_name as string | null) ?? null,
-    apps: (r.apps as string[]) ?? [], buttons: r.buttons as number, images: r.images as number, videos: r.videos as number, text: r.text as string,
+    apps: (r.apps as string[]) ?? [], buttons: r.buttons as number, images: r.images as number, videos: r.videos as number, text: shownText(r.block_type as string | null, r.type_hint as string, r.text as string | null),
     ...(r.block_type ? { blockType: r.block_type as string } : {}),
     ...(r.thumbnail_key ? { thumb: versioned(r.thumbnail_key as string, v) } : {}),
     // Praise only (migration 0028): a staff pick, and a store rated Exceptional. A lower tier is never sent.
@@ -338,11 +352,21 @@ export async function findBlockDetail(id: string, origin: string, o: { any?: boo
     pageRole: tagged ? ((row.page_role as string | null) ?? null) : null,
     styleTags: (row.style_tags as string[] | null) ?? [],
     patterns: Array.isArray(row.patterns) ? (row.patterns as string[]) : [],
-    description: (row.ai_description as string | null) ?? null,
+    description: shownDescription(row.block_type as string | null, row.type_hint as string, row.ai_description as string | null),
     taggerVersion: tagged ? ((row.tagger_version as string | null) ?? null) : null,
     style: (row.style as BlockStyle | null) ?? null,
-    outline: (row.outline as OutlineNode[] | null) ?? null,
+    outline: peopleKind(row.block_type as string | null, row.type_hint as string) ? wordlessOutline(row.outline as OutlineNode[] | null) : ((row.outline as OutlineNode[] | null) ?? null),
   };
+}
+
+/** An outline without its words, for a people section: its headings and buttons are reviewers' titles and names. */
+export function wordlessOutline(nodes: OutlineNode[] | null | undefined): OutlineNode[] | null {
+  if (!nodes) return null;
+  return nodes.map((n) => {
+    const rest = { ...n } as OutlineNode & { text?: string };
+    delete rest.text;
+    return { ...rest, ...(n.children ? { children: wordlessOutline(n.children) ?? undefined } : {}) } as OutlineNode;
+  });
 }
 
 export async function findBlock(id: string, origin: string): Promise<Block | null> {
