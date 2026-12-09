@@ -47,7 +47,7 @@ test("every migration applies on a fresh Postgres 17, in order", () => {
     "0024_learner_runs.sql", "0025_site_reviews_and_regions.sql", "0026_incoming_approval.sql", "0027_design_rebuild.sql",
     "0028_design_ratings.sql", "0029_retake_outcome_capture_settings.sql", "0030_capture_recipes.sql",
     "0031_ai_foundation.sql", "0032_design_weak_points.sql", "0033_ab_tests.sql", "0034_store_follows.sql", "0035_retake_jobs.sql",
-    "0036_app_transaction_timeout.sql", "0037_ab_described.sql", "0038_functions_closed.sql",
+    "0036_app_transaction_timeout.sql", "0037_ab_described.sql", "0038_functions_closed.sql", "0039_people_text.sql",
   ]);
 });
 

@@ -191,11 +191,11 @@ const polite = new Politeness({ ownSites: ['shop.test'] });
 /** A pinned page the crawler asked for: one that names a version. A page the store's script opens afterwards does not (the tool takes igTg out first). */
 const pinned = (a: Asked) => a.page && a.url.includes('igTg=');
 
-async function capture(browser: Browser, name: string, opts: { url?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[] }) {
-  site = { html: STORE, script: toolScript(opts.exps, opts.variant) };
+async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean }) {
+  site = { html: opts.html ?? STORE, script: toolScript(opts.exps, opts.variant) };
   const out = path.join(DIR, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60));
   const run = opts.run ?? new PinRun(8);
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
   const from = asked.length;
   const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin });
   const dir = path.join(out, 'shop.test', r.slug);
@@ -203,6 +203,9 @@ async function capture(browser: Browser, name: string, opts: { url?: string; exp
   const mine = asked.slice(from);
   return { r, run, dir, manifest, versions: manifest?.abVersions ?? [], navigations: mine.filter(pinned), asked: mine, said: r.lines.filter((l) => /A\/B/.test(l)).map((l) => l.trim()).join(' | ') };
 }
+
+/** A reviewer's photo that is easy to tell blurred: a fine black and white checkerboard, all sharp edges. */
+const CHECKER = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160"><defs><pattern id="c" width="20" height="20" patternUnits="userSpaceOnUse"><rect width="10" height="10"/><rect x="10" y="10" width="10" height="10"/></pattern></defs><rect width="160" height="160" fill="#fff"/><rect width="160" height="160" fill="url(#c)"/></svg>')}`;
 
 /** How red a picture is: the promotion is pale blue (green 240); under the red widget its green would be near 0. */
 const green = async (file: string) => (await sharp(file).stats()).channels[1].mean;
@@ -317,6 +320,28 @@ async function main(): Promise<void> {
         && lines[0]?.startsWith('::warning title=Preview bar not removed::') && lines.some((l) => l.includes('--preview-bar "<selector>"'))
         && named.versions.length === 2 && g > 150 && !named.run.bar && !named.run.stopped;
       note(name, ok, `flag: ${flag ? `${flag.reason}; listed first ${flag.candidates[0]?.selector ?? 'nothing'} of ${flag.candidates.length}` : 'none'} · ${unknown.navigations.length} pinned visit(s), then stopped · named: ${named.versions.length} picture(s), green ${Math.round(g)}`);
+    }
+    {
+      // Shoppers' personal data (docs/SHOPPER-DATA.md, merged 9 Dec 2026): a pinned picture blurs the reviewer's name
+      // and photo as the capture's own pictures do. Measured against the same page with the blur off: the photo's
+      // sharp edges make the picture far less sharp once blurred.
+      const name = "a pinned picture blurs the people in it, as the capture's own pictures do";
+      const html = STORE.replace('<p>Five stars from real customers.</p>', `<p id="quote">Five stars from real customers.</p><img src="${CHECKER}" width="160" height="160" alt=""><p class="review-author">Jane Doe</p>`);
+      const quote: Exp = {
+        id: 'exp-quote',
+        versions: [{ id: 'exp-quote-a', name: 'Control' }, { id: 'exp-quote-b', name: 'Short quote', edit: { selector: '#quote', find: 'Five stars from real customers.', replace: 'Five stars, every time.' } }],
+        dealt: { ordinary: 0 },
+      };
+      const on = await capture(browser, name, { html, exps: [quote], pin: ['exp-quote'] });
+      const off = await capture(browser, `blur off: ${name}`, { html, exps: [quote], pin: ['exp-quote'], blur: false });
+      const sharpness = async (c: typeof on) => {
+        const b = c.versions.find((v) => v.variationId === 'exp-quote-b');
+        return b?.file && !b.captured ? (await sharp(path.join(c.dir, b.file)).stats()).sharpness : 0;
+      };
+      const [blurred, plain] = [await sharpness(on), await sharpness(off)];
+      const ok = on.versions.length === 2 && off.versions.length === 2 && /people: 1 name\(s\), 1 photo\(s\)/.test(on.said) && !/people:/.test(off.said)
+        && blurred > 0 && blurred < plain * 0.6;
+      note(name, ok, `sharpness of the pinned picture: blurred ${blurred.toFixed(1)}, blur off ${plain.toFixed(1)} · ${on.said}`);
     }
   } finally {
     await browser.close();

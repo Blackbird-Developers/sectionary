@@ -13,6 +13,7 @@ import { blocks, captures, pages, sites, captureDiffs } from "./schema.js";
 import { refreshWall } from "./wall.js";
 import { addOutcome, flagCapture, NOTHING_DONE, outcomeLine } from "./rule-flags.js";
 import { captureRoot } from "../../src/capture-root.js";
+import { scrubManifest } from "./people-scrub.js";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -251,6 +252,7 @@ const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_
 // Pictures of each version of an A/B test exist from migration 0033 on.
 const [{ shots: hasVersionShots }] = await client`SELECT to_regclass('public.ab_version_shots') IS NOT NULL AS shots`;
 let versionShots = 0;
+let peopleScrubbed = 0;
 // Marked parts exist from migration 0025 on.
 const [{ regions: hasRegions }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
   WHERE table_schema = 'public' AND table_name = 'block_reviews' AND column_name = 'regions') AS regions`;
@@ -259,6 +261,13 @@ const ruleFlags = NOTHING_DONE();
 try {
   for (const manifestPath of manifestPaths) try {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"), withoutNul) as Manifest;
+    // Shoppers' personal data (docs/SHOPPER-DATA.md, PD-02): reviews, testimonials and customer galleries are
+    // stored as a structural note, never as what the people in them wrote. Before anything reads the blocks, so
+    // the stored rows, the recapture diff and the A/B version pictures all see the same scrubbed text.
+    const scrub = scrubManifest(manifest.blocks, manifest.abVersions, manifest.page.type, manifest.site.host.toLowerCase());
+    manifest.blocks = scrub.blocks;
+    manifest.abVersions = scrub.abVersions;
+    peopleScrubbed += scrub.scrubbed;
     const { images, clips } = await uploadedFiles(manifestPath);
     await db.transaction(async (tx) => {
       const tf = themeFields(manifest.site.theme);
@@ -469,7 +478,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${peopleScrubbed ? `, ${peopleScrubbed} review or customer block(s) stored as a layout note` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.

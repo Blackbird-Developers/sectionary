@@ -110,6 +110,11 @@ width is captured as usual.
   be told, the test is left alone rather than guessed. The version the capture
   was dealt is marked `captured` only when exactly one version looks like it,
   and its picture is a copy of the capture's own.
+- **People blurred.** Reviewers' names and photos, faces in testimonial and
+  gallery sections and embedded posts are blurred in a pinned page before its
+  pictures, exactly as in the capture's own (`src/people-blur.ts`,
+  `docs/SHOPPER-DATA.md`). The blur comes after the blocks are read, so it never
+  changes which version a block shows.
 
 `npm run ab-pin-check` checks all of this end to end, on a local store with a
 fake Intelligems script, with no network.

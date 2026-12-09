@@ -14,6 +14,7 @@
 // preview (pinSupport); nothing is fetched for it. In every visit, before any picture: every report the tool tried
 // to send, as the guard stopped it, says preview, igTg has gone from the address (the script read it) and the widget
 // was found and hidden. One failure throws the visit away and stops pinning for the rest of the run (PinRun).
+// The people on the page are blurred before its pictures, as in the capture's own (src/people-blur.ts).
 // A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
 // says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
 import type { BrowserContext, Page } from 'playwright';
@@ -28,6 +29,7 @@ import {
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import type { CollectResult } from './page-script.js';
+import { blurLine, type BlurCount } from './people-blur.js';
 import type { Lane, Politeness } from './polite.js';
 
 type ViewportName = 'desktop' | 'mobile';
@@ -48,6 +50,11 @@ export type PinHooks = {
   collect: (page: Page) => Promise<CollectResult>;
   /** Motion off for the pictures, as the capture's own. */
   stills: (page: Page) => Promise<void>;
+  /**
+   * Blurs the people on the page as the capture does (src/people-blur.ts): the whole page with no ref, one block just
+   * before its picture. Null when the run does not blur or a step could not run.
+   */
+  people: (page: Page, ref: string | null) => Promise<BlurCount | null>;
 };
 
 /** A block of the capture: where it sits, and its picture. */
@@ -79,7 +86,7 @@ export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits:
 
 type Shot = { file: string; width: number; height: number; text: string; error?: string };
 type Visit =
-  | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot> }
+  | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null }
   | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] } };
 
 const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
@@ -150,7 +157,11 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
       .sort((a, b) => rank(a) - rank(b) || a.index - b.index)
       .slice(0, AB_PIN_LIMITS.shotsPerVisit);
     const shots = new Map<string, Shot>();
+    let people: BlurCount | null = null;
+    const counted = (c: BlurCount | null) => { if (c) people = people ? { names: people.names + c.names, photos: people.photos + c.photos, frames: people.frames + c.frames } : c; };
     if (differ.length) {
+      // After the looks were read, as in the capture: the blur changes how a block looks, never which version it is.
+      counted(await input.hooks.people(page, null));
       await input.hooks.stills(page);
       await mkdir(path.join(input.pageDir, 'versions'), { recursive: true });
       const key = testKey(test.id);
@@ -159,12 +170,16 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
         if (over) break;
         const file = fileOf(input.vp, p.index, key, k);
         written.add(file);
-        const shot = await shoot(page, match.get(p.ref)!, path.join(input.pageDir, file), input.quality, rescan);
+        const ref = match.get(p.ref)!;
+        // A review widget that only loads once on screen: its people are blurred before the picture, as in the capture.
+        await page.locator(`[data-secref="${ref}"]`).first().scrollIntoViewIfNeeded({ timeout: 5_000 }).catch(() => {});
+        counted(await input.hooks.people(page, ref));
+        const shot = await shoot(page, ref, path.join(input.pageDir, file), input.quality, rescan);
         rescan = false;
         shots.set(p.ref, { file, ...shot });
       }
     }
-    return { ok: true, visited: true, looks, shots };
+    return { ok: true, visited: true, looks, shots, people };
   };
   const ceiling = new Promise<Visit>((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, visited: true, error: 'visit-timeout' }), input.visitMs ?? AB_PIN_LIMITS.visitMs);
@@ -249,7 +264,10 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
       }
     }
     const pictured = versions.filter((x) => x.file).length;
-    notes.push(`${pictured} picture(s) of ${test.variations.length} versions, ${choice.refs.length} block(s), ${made} visits${choice.dealt === null ? '' : `, the capture shows "${test.variations[choice.dealt].name}"`}`);
+    // The most any one visit blurred (each visit sees the same people), only when there were some.
+    const total = (c: BlurCount | null) => (c ? c.names + c.photos + c.frames : 0);
+    const most = seen.map((v) => v.people).reduce<BlurCount | null>((a, b) => (total(b) > total(a) ? b : a), null);
+    notes.push(`${pictured} picture(s) of ${test.variations.length} versions, ${choice.refs.length} block(s), ${made} visits${choice.dealt === null ? '' : `, the capture shows "${test.variations[choice.dealt].name}"`}${most && total(most) ? `, people: ${blurLine(most)}` : ''}`);
     return { versions, notes, visits: made };
   } catch (e) {
     used.clear();

@@ -27,6 +27,7 @@ import { blockTestReports, type TestReports } from './ab-guard.js';
 import { readLooks, type BlockLook } from './ab-pin.js';
 import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
+import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
 
 export type ViewportName = 'desktop' | 'mobile';
 
@@ -110,9 +111,15 @@ export type CaptureOptions = {
   abPin?: boolean;
   /** With abPin: names for the testing tool's preview bar given for this run (ab-capture --preview-bar), tried beside src/ab-tools.ts PREVIEW_WIDGET_SELECTORS. */
   abPinBar?: string[];
+  /**
+   * Blur the people on the page before anything is pictured (docs/SHOPPER-DATA.md, src/people-blur.ts): reviewers'
+   * names and photos, faces in testimonial and customer gallery sections, embedded social posts. Only our copy of the
+   * page changes, so it is on by default; --no-blur-people. Pinned versions' pictures (abPin) are blurred the same way.
+   */
+  blurPeople?: boolean;
 };
 
-export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, abPin: false };
+export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, abPin: false, blurPeople: true };
 
 /** How a page was captured, as the manifest records it (contract: ManifestCapture in web/src/contracts/manifest.ts). */
 export type CaptureSettings = { crawler: string; commit: string | null; options: Record<string, string | number | boolean | string[] | null>; recipe?: CaptureRecipe };
@@ -149,6 +156,8 @@ export function captureSettings(opts: CaptureOptions): CaptureSettings {
       abPin: opts.abPin ?? false,
       // Only when given: which elements a pinned page hid as the preview bar changes its pictures.
       ...(opts.abPin && opts.abPinBar?.length ? { abPinBar: [...opts.abPinBar] } : {}),
+      // Whether the people on the page were blurred: an older capture says nothing (it was not).
+      blurPeople: opts.blurPeople ?? false,
     },
     // Only when there was one: a capture made as always says nothing new.
     ...(isEmpty(opts.recipe) ? {} : { recipe: structuredClone(opts.recipe) }),
@@ -221,7 +230,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; people?: BlurCount | null }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -563,6 +572,12 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       ? null
       : await page.evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 160)).catch(() => '');
 
+    // The people on the page are blurred before the first recording or picture (src/people-blur.ts): after the text,
+    // the blocks and the design were read, so they are as the page has them. Never fails the page.
+    let people: BlurCount | null = null;
+    if (opts.blurPeople && collected.blocks.length) people = await blurPeople(page).catch(() => null);
+    const counted = (c: BlurCount | null) => { if (c && people) people = { names: people.names + c.names, photos: people.photos + c.photos, frames: people.frames + c.frames }; };
+
     // Clips: blocks that move by themselves (hero videos, slideshows) are recorded now, while motion is on; the
     // frames wait on disk and are encoded after the page (captureViewport). Then motion goes off and the recorded
     // videos are rewound, so every still below is taken exactly as without clips. A failure never fails the page.
@@ -603,6 +618,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // tabs, dialogs and their backdrops). A header pinned to the top stays.
     if (recipe?.recheckOverlays) await dismissOverlays(page, false);
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
+    // Again, for what loaded since (the clips' scrolling, a widget that arrived late).
+    if (people) counted(await blurPeople(page).catch(() => null));
     try {
       // Always clipped to the viewport's width: a full-page shot is as wide as the
       // document scrolls, so one marquee or slider sticking out to the right
@@ -655,6 +672,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         // vollebak.com, 7 Dec 2026: the product list before its products came).
         const settled = await waitUntilLoaded(page, b.ref, Math.max(SETTLE.minMs, Math.min(blockMax, settleBudget)), net);
         settleBudget = Math.max(0, settleBudget - settled.ms);
+        // A review widget that only loaded now that the block is on screen: its people are blurred before the picture.
+        if (people) counted(await blurPeopleIn(page, b.ref).catch(() => null));
         await page.waitForTimeout(120);
         await loc.screenshot({ path: path.join(pageDir, file), type: 'jpeg', quality: opts.quality, animations: 'disabled', timeout: 30_000 });
         // Too tall for a JPEG comes out as an empty file rather than an error.
@@ -757,7 +776,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, ...(opts.abPin ? { abScripts, abLooks } : {}) };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -990,6 +1009,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     // Present only when a test's versions were pictured: a page without one has no abVersions key, as before.
     if (r.abVersions?.length) (manifest.abVersions ||= []).push(...r.abVersions);
     if (r.abNotes?.length) result.lines.push(`  ${vp} A/B versions: ${r.abNotes.join('; ')}`);
+    if (r.people && r.people.names + r.people.photos + r.people.frames > 0) result.lines.push(`  ${vp} people: ${blurLine(r.people)}`);
     // Pinned versions (AB-09, src/ab-pin-visit.ts), only when ab-capture asks for them: now that this width's capture is
     // done and its browser closed, the page is opened once per version of the test, each in a fresh browser.
     if (opts.abPin && pin) {
@@ -1001,6 +1021,8 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
           open: (page, pinned, css) => openAndSettle(page, pinned, vp, opts, polite, { css }),
           collect: (page) => page.evaluate(collectBlocks, { minHeight: opts.recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: opts.recipe?.cut ?? null }),
           stills: (page) => stillsOnly(page, opts),
+          // The people on the page blurred as in the capture's own pictures (src/people-blur.ts), unless the run said not to.
+          people: (page, ref) => (opts.blurPeople ? (ref ? blurPeopleIn(page, ref) : blurPeople(page)).catch(() => null) : Promise.resolve(null)),
         },
       });
       if (pv.versions.length) (manifest.abVersions ||= []).push(...pv.versions);

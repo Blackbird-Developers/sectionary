@@ -17,7 +17,7 @@ test("a capture records the crawler, its commit and the options that change it",
   assert.deepEqual(settings.options, {
     only: "mobile", maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000,
     moments: ["first-visit-popup", "menu-open"], momentsCartScope: "own",
-    styles: false, clips: true, sliders: true, product: false, play: false, interact: false, abPin: false,
+    styles: false, clips: true, sliders: true, product: false, play: false, interact: false, abPin: false, blurPeople: true,
   });
   // Where files went, the robots lane, links and a cart's cookies change nothing about how the page looks.
   for (const key of ["out", "host", "lane", "wantLinks", "cartStates"]) assert.ok(!(key in settings.options), key);
