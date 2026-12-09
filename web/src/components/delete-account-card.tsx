@@ -72,7 +72,7 @@ function Steps({ email, twoStep, onCancel }: { email: string; twoStep: boolean; 
   return (
     <form action={remove} className="flex flex-col gap-3" noValidate>
       <p className="text-[13px] text-muted-foreground">
-        We&apos;ve emailed a sign-in code to <span className="text-foreground">{email}</span>. Type it here to delete the account.
+        We&apos;ve emailed a code to <span className="text-foreground">{email}</span>. Type it here to delete the account.
       </p>
       <label className="flex flex-col gap-1 text-[13px]">
         <span>Code from the email</span>
