@@ -236,6 +236,11 @@ export type Manifest = {
   capture?: ManifestCapture;
   /** Pictures of each version of the store's A/B tests (additive, docs/CONTRACTS.md). Absent when none was made. */
   abVersions?: ManifestAbVersion[];
+  /**
+   * The first screen of each version's page, for an A/B test that sends visitors to another address or shows another
+   * template of the page (additive, docs/CONTRACTS.md). Absent when none was made.
+   */
+  abPages?: ManifestAbPage[];
 };
 
 /**
@@ -264,6 +269,35 @@ export type ManifestAbVersion = {
   height: number;
   /** The block's visible text in this version, at most 400 characters. */
   text: string;
+  error?: string;
+};
+
+/**
+ * The first screen of the page one version of a store's A/B test shows, when the test sends visitors to another
+ * address (a redirect) or shows another template or theme of the page, so no block of the capture stands for it
+ * (AB-09). Each version's page is opened by its own address in a browser of the crawler's own, with the testing tool's
+ * script kept off the page, so the tool deals no version and is told of no visit. One entry per version and viewport,
+ * on the manifest of the page the test runs on.
+ */
+export type ManifestAbPage = {
+  tool: "intelligems";
+  /** The tool's own ids of the test and of this version, as the tests pass records them. Never shown. */
+  experimentId: string;
+  variationId: string;
+  viewport: Viewport;
+  /** What the test changes: another address, another template of the page, or another theme. */
+  kind: "redirect" | "template" | "theme";
+  /** The address pictured: the captured page itself for a version that changes nothing, else the version's own. */
+  url: string;
+  /** True for a version that leaves the visitor on the captured page as it is (no redirect, its usual template). */
+  original: boolean;
+  /** Path relative to the manifest's folder (versions/<d|m>-page-<test>-<n>.jpg), or null when the picture failed. */
+  file: string | null;
+  /** CSS pixels: the screen's width and height at this viewport. */
+  width: number;
+  height: number;
+  /** The page's title in this version, at most 200 characters. */
+  title: string;
   error?: string;
 };
 
