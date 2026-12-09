@@ -6,7 +6,14 @@
 // while no capture Blimp has of the store pictures every one of its versions yet and the ledger does not say
 // it was given up. The page for it: the first, in this order, where the capture would picture it (versionPlans,
 // the same rules the capture itself follows, at either width): the store's home page, the pages Blimp captured
-// before, then a page the test's own rules name exactly. One page can do for several tests.
+// before (and, with --pin, a few product and collection pages found in the store's catalogue: src/ab-capture.ts),
+// then a page the test's own rules name (pagesNamed: exactly, or as the start of a page's address such as
+// "contains /products/<handle>"). One page can do for several tests.
+//
+// A pinned try that found the test changes nothing on its page (nothingHere: the change is on another page, or not
+// on the home page that a test running everywhere was first tried on) sends the next try to another page the test
+// runs on, and is not one of the test's tries; a test is tried on AB_CAPTURE_LIMITS.pagesPerTest pages at most
+// (Ben, 9 Dec 2026).
 //
 // With --pin (AB-09), a live content test whose versions need the tool is wanted too (src/ab-pin.ts pinCheck): one such
 // test a page, on the first of those pages its rules certainly take in, while the store's pinned visits for the day
@@ -28,7 +35,7 @@ const VIEWPORTS = ['desktop', 'mobile'] as const;
  * (never two on one day), and with --pin, visits to one store in a day to picture pinned versions (one per version
  * and width, so two tests of two versions at both widths), counted in the ledger's `visits`.
  */
-export const AB_CAPTURE_LIMITS = { pagesPerStore: 2, pages: 40, tries: 2, pinnedVisitsPerStore: 8 };
+export const AB_CAPTURE_LIMITS = { pagesPerStore: 2, pages: 40, tries: 2, pinnedVisitsPerStore: 8, pagesPerTest: 4 };
 
 /** One picture a capture made of one version (a manifest's abVersions entry that has a file). */
 export type Shot = { experimentId: string; variationId: string };
@@ -118,6 +125,12 @@ export function pinnableTests(o: AbObservation): AbExperiment[] {
 export const notReallyTried = (t: CaptureTry) =>
   !t.visits && (t.outcome === 'skipped' || t.outcome === 'not-pictured') && (t.reason ?? '').includes(`${PIN_STOPPED}:`);
 
+/**
+ * A pinned try whose versions changed no block of the page it was tried on (src/ab-pin.ts chooseChanged): the
+ * change is elsewhere. The test's next try goes to another page, and this one is not counted as a try.
+ */
+export const nothingHere = (t: CaptureTry) => /pinned versions: a test that changes no block of this page/.test(t.reason ?? '');
+
 /** Pinned visits each store had on this day, as the ledger counts them. */
 export function visitsToday(tries: CaptureTry[], day: string): Map<string, number> {
   const out = new Map<string, number>();
@@ -135,20 +148,40 @@ export const picturesAll = (shots: Shot[], e: Pick<AbExperiment, 'id' | 'variati
 /** Never asked for, whatever a test's rules say: a store's checkout, its search and its customers' own pages (docs/bot-page.md). */
 const PRIVATE = /^\/(checkouts?|account|login|signin|register|password|orders|search)(\/|$)/i;
 
-/** Pages a test's own rules name exactly (a path, or an address, that equals), on the store's own site. */
-function namedPages(e: AbExperiment, host: string): string[] {
+/** The start of a loosely named page's path: a product, a collection, a page, or a blog post. */
+const PAGE_PATH = /^\/?((?:products|collections|pages)\/[^/?#\s]+|blogs\/[^/?#\s]+\/[^/?#\s]+)(?:\/|$)/i;
+/** A product's handle alone, as a rule ending a product's address gives it. */
+const HANDLE = /^[a-z0-9][a-z0-9-]*$/i;
+
+/**
+ * Pages a test's own rules name, on the store's own site: a path or an address that equals; one a rule names by
+ * the start of its path (contains or starts-with "/products/<handle>", "/pages/<handle>", ...); and a product a
+ * rule names by the end of its address (ends-with "<handle>": /products/<handle>, the address every Shopify store
+ * gives a product). Whether the test runs there is still runsHere's to say, as for any page.
+ */
+export function pagesNamed(e: AbExperiment, host: string): string[] {
   const out: string[] = [];
   for (const r of e.pages) {
-    if (r.match !== 'equals' || (r.on !== 'path' && r.on !== 'url')) continue;
-    const value = r.value.trim().replace(/[?#].*$/, '');
+    if (r.on !== 'path' && r.on !== 'url') continue;
+    let value = r.value.trim().replace(/[?#].*$/, '');
+    if (r.on === 'url' && r.match !== 'equals') value = value.replace(/^(?:https?:\/\/)?[^/]+/i, '');
+    // A path rule given as a whole address: its path (runsHere reads it so too).
+    if (r.on === 'path') value = value.replace(/^https?:\/\/[^/]+/i, '');
+    if (r.match !== 'equals') {
+      const m = PAGE_PATH.exec(value);
+      if ((r.match === 'contains' || r.match === 'starts-with' || r.match === 'ends-with') && m) value = `/${m[1]}`;
+      else if (r.match === 'ends-with' && HANDLE.test(value)) value = `/products/${value}`;
+      else continue;
+    }
     let url: URL;
     try {
-      url = r.on === 'path' ? new URL(value.startsWith('/') ? value : `/${value}`, `https://${host}`) : new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+      url = r.on === 'path' || r.match !== 'equals' ? new URL(value.startsWith('/') ? value : `/${value}`, `https://${host}`) : new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
     } catch {
       continue;
     }
     if (plainHost(url.hostname) !== host || PRIVATE.test(url.pathname)) continue;
-    out.push(`https://${host}${url.pathname}`);
+    const page = `https://${host}${url.pathname.replace(/\/+$/, '') || '/'}`;
+    if (!out.includes(page)) out.push(page);
   }
   return out;
 }
@@ -208,10 +241,13 @@ export function planCaptures(input: {
       if (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e))) counts.pictured++;
       else if (input.survey) return true;
       else if (tried.some((t) => t.day === input.day)) counts.today++;
-      else if (tried.length >= limits.tries) counts.givenUp++;
+      // A try that found nothing on its page is not one of the test's tries (nothingHere), up to pagesPerTest pages.
+      else if (tried.filter((t) => !nothingHere(t)).length >= limits.tries || new Set(tried.map((t) => plainUrl(t.url))).size >= limits.pagesPerTest) counts.givenUp++;
       else return true;
       return false;
     });
+    // The pages where a pinned try found the test changes nothing: not asked for that test again.
+    const emptyAt = (e: AbExperiment) => new Set((triesBy.get(`${host} ${e.id}`) ?? []).filter(nothingHere).map((t) => plainUrl(t.url)));
     // A pinned test's audience is never got round (docs/AB-PINNING.md): a rule other than a device, or devices the
     // crawler does not take, is written down as the reason, and the test is not asked for.
     const askable = wanted.filter((e) => {
@@ -227,7 +263,7 @@ export function planCaptures(input: {
     const reading = o.reading;
     const urls: string[] = [];
     const spelled = new Set<string>();
-    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...askable.flatMap((e) => namedPages(e, host))]) {
+    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...askable.flatMap((e) => pagesNamed(e, host))]) {
       if (spelled.has(plainUrl(url))) continue;
       spelled.add(plainUrl(url));
       urls.push(url);
@@ -236,7 +272,7 @@ export function planCaptures(input: {
       url,
       ids: new Set(VIEWPORTS.flatMap((vp) => versionPlans(reading, vp, url).plans.map((p) => p.experimentId))),
       // Pinned where its page rules certainly take the page in, as the capture checks again (src/ab-pin.ts pinnableHere).
-      pinned: new Set(askable.filter((e) => pins.has(e.id) && runsHere(e.pages, url)).map((e) => e.id)),
+      pinned: new Set(askable.filter((e) => pins.has(e.id) && runsHere(e.pages, url) && !emptyAt(e).has(plainUrl(url))).map((e) => e.id)),
     }));
     const left = new Set(askable.map((e) => e.id));
     const today = todayBy.get(host) ?? new Set<string>();

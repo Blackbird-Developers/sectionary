@@ -1,4 +1,5 @@
-// Pictures of a block compared pixel by pixel (AB-09, a survey only: ab-capture --survey). Whether two versions of a
+// Pictures of a block compared pixel by pixel (AB-09: a survey's table, and since 9 Dec 2026 the blocks a pinned run
+// pictures when the reading sees no change: choosePictured). Whether two versions of a
 // block look different on screen, whatever the difference is: size, spacing, borders, a background picture, a photo
 // swapped under the same address. The reading of a block (src/ab-pin.ts readLooks: its visible text, the addresses
 // of its pictures, the colours and fonts of its headings, buttons and links) misses those, so a test can change a
@@ -6,8 +7,8 @@
 // the reading; this tells whether the change is on the page and the reading misses it, or it is not on the page.
 //
 // Version 1's blocks are pictured twice in its visit, a few seconds apart, so a block that changes on its own (a
-// slideshow, a video, a countdown) is told apart from one the test changes. Nothing here is kept: the pictures go
-// with the survey's (src/ab-pin-visit.ts).
+// slideshow, a video, a countdown) is told apart from one the test changes. A survey keeps nothing; a pinned run keeps
+// the pictures of the blocks chosen (src/ab-pin-visit.ts).
 import sharp from 'sharp';
 import type { PixelVerdict } from './ab-pin.js';
 
@@ -135,4 +136,59 @@ export function pixelRow(blocks: PixelBlock[]): { pixels: PixelVerdict; verdict:
   const still = compared.filter(moving).length;
   details.push(`${compared.length} block(s) compared${still ? `, ${still} of them change on their own` : ''}${changed.length > PIXEL_LIMITS.listed ? `; ${changed.length - PIXEL_LIMITS.listed} more look different` : ''}`);
   return { pixels, verdict, details };
+}
+
+/** A block's pictures, for choosing by them (choosePictured). */
+export type PictureBlock = PixelBlock & {
+  ref: string;
+  /** The capture's own picture of the block against each version's; null where either has none. */
+  capture: (PixelDiff | null)[];
+  /** The block holds what the test says it changes (hinted), or what another live test changes (other): src/ab-pin.ts holdsHint. */
+  hinted: boolean;
+  other: boolean;
+};
+
+/**
+ * The blocks a pinned test changes, chosen by their pictures when the reading sees no change in any (Ben, 9 Dec 2026:
+ * Alya's badge, Aurabora's banner height, Magic Mind's stars), at most `blocks`, and the version the capture shows. A
+ * block is chosen only when all of these hold:
+ *   - a version's picture looks different from version 1's (differs);
+ *   - it is no block that changes on its own: version 1's two pictures look the same, or the versions differ in size
+ *     and version 1's size holds (a banner that grows with a slideshow inside it);
+ *   - it holds no text or picture another live test changes, and when the test says what it changes, it holds that;
+ *   - the capture's own picture of it looks like one version's (by size alone for a block that changes on its own), so a
+ *     slideshow stilled on another slide in each visit is never taken for the test. Blocks that disagree on which
+ *     version the capture shows are not taken together.
+ * More than `unhinted` such blocks and a test that does not say what it changes: none, no telling which are its own.
+ * `note` is null when no block looks different at all; otherwise it says why none was chosen.
+ */
+export function choosePictured(blocks: PictureBlock[], opts: { hints: boolean; blocks: number; unhinted: number }): { refs: string[]; dealt: number | null; note: string | null } {
+  const none = (note: string | null) => ({ refs: [], dealt: null, note });
+  const changed = blocks.filter((b) => b.diffs.some(differs));
+  if (!changed.length) return none(null);
+  const still = (b: PictureBlock) => !!b.again && !differs(b.again);
+  const sized = (b: PictureBlock) => !!b.again && b.again.size === null && b.diffs.some((d) => differs(d) && !!d!.size);
+  const like = (b: PictureBlock) => b.capture.flatMap((d, k) => (d && (still(b) ? !differs(d) : d.size === null) ? [k] : []));
+  const steady = changed.filter((b) => still(b) || sized(b));
+  const fair = steady.filter((b) => !b.other && (!opts.hints || b.hinted));
+  const known = fair.filter((b) => like(b).length > 0).sort((a, b) => a.index - b.index);
+  if (!known.length) {
+    const why = [
+      changed.length > steady.length && `${changed.length - steady.length} change on their own`,
+      steady.length > fair.length && `${steady.length - fair.length} ${opts.hints ? "hold nothing the test says it changes, or hold what another test changes" : 'hold what another test changes'}`,
+      fair.length > known.length && `${fair.length - known.length} look like no version in the capture`,
+    ].filter(Boolean);
+    return none(`on screen ${changed.length} block(s) look different between the versions: ${why.join(', ')}`);
+  }
+  if (!opts.hints && known.length > opts.unhinted) return none(`on screen ${known.length} blocks look different between the versions and the test does not say which are its own: left alone`);
+  const refs: string[] = [];
+  let dealt = new Set(like(known[0]));
+  for (const b of known) {
+    if (refs.length >= opts.blocks) break;
+    const both = new Set(like(b).filter((k) => dealt.has(k)));
+    if (!both.size) continue;
+    dealt = both;
+    refs.push(b.ref);
+  }
+  return { refs, dealt: dealt.size === 1 ? [...dealt][0] : null, note: null };
 }

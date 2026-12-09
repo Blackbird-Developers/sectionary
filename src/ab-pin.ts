@@ -561,7 +561,13 @@ export function surveyLines(rows: SurveyRow[]): string[] {
 // ---- A preview bar that was not removed ----
 
 /** An element of a pinned page that may be the testing tool's preview bar (barCandidates, in the page). */
-export type BarCandidate = { selector: string; position: string; box: string; z: string; text: string; named: boolean };
+export type BarCandidate = {
+  selector: string; position: string; box: string; z: string; text: string;
+  /** Named like the tool or a preview (intelligems, preview, ig-), and among those, after the tool itself (intelligems). */
+  named: boolean; tool: boolean;
+  /** At least half as wide as the screen, as a bar across it is. */
+  wide: boolean;
+};
 
 /** Where and why a preview bar was not removed, and what on the page may be it. */
 export type PreviewBarFlag = { host: string; url: string; vp: ViewportName; reason: string; candidates: BarCandidate[] };
@@ -572,6 +578,14 @@ export type PreviewBarFlag = { host: string; url: string; vp: ViewportName; reas
  * the page's flow is the page's own (Gruns, 9 Dec 2026: the buy box a test changes, 2128 pixels tall, static).
  */
 export const floats = (c: Pick<BarCandidate, 'position'>): boolean => c.position === 'fixed' || c.position === 'sticky' || c.position === 'absolute';
+
+/**
+ * Something on a pinned page taken for the preview bar under a name we do not know: named like the bar, floating, not
+ * on the capture's own page, and either named after the tool itself or at least half as wide as the screen. A small
+ * button named like a preview is the store's own (Magic Mind's chat bubble, #kodif-chat-widget, 90x90, 9 Dec 2026),
+ * and a fixed one outside a block is made transparent in every block picture anyway (page-script.ts hidePinned).
+ */
+export const unknownBar = (c: BarCandidate, own: ReadonlySet<string>): boolean => c.named && floats(c) && (c.tool || c.wide) && !own.has(c.selector);
 
 /** How many elements a flag lists, the likeliest first. */
 export const BAR_CANDIDATES = 8;
@@ -629,8 +643,9 @@ export function barCandidates(max: number): BarCandidate[] {
     const tag = el.tagName.toLowerCase();
     const cls = (el.getAttribute('class') ?? '').trim();
     const label = `${tag} ${el.id} ${cls}`;
-    const named = /intelligems|preview/i.test(label) || /(?:^|[\s_-])ig(?:[\s_-]|[A-Z]|$)/.test(label)
-      || (tag === 'iframe' && /intelligems|preview/i.test(el.getAttribute('src') ?? ''));
+    const src = tag === 'iframe' ? el.getAttribute('src') ?? '' : '';
+    const tool = /intelligems/i.test(label) || /intelligems/i.test(src);
+    const named = tool || /preview/i.test(label) || /(?:^|[\s_-])ig(?:[\s_-]|[A-Z]|$)/.test(label) || /preview/i.test(src);
     const stuck = cs.position === 'fixed' || cs.position === 'sticky';
     if (!named && !stuck) continue;
     const esc = (v: string) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : v);
@@ -639,7 +654,7 @@ export function barCandidates(max: number): BarCandidate[] {
     found.push({
       el, z: Number.isFinite(z) ? z : 0,
       c: {
-        selector, position: cs.position, z: cs.zIndex, named,
+        selector, position: cs.position, z: cs.zIndex, named, tool, wide: r.width >= window.innerWidth / 2,
         box: `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`,
         text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
       },

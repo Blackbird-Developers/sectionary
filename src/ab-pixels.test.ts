@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { differs, gridDiff, pictureDiff, pixelRow, PIXEL_LIMITS, type PixelBlock, type PixelDiff } from './ab-pixels.js';
+import { choosePictured, differs, gridDiff, pictureDiff, pixelRow, PIXEL_LIMITS, type PictureBlock, type PixelBlock, type PixelDiff } from './ab-pixels.js';
 
 test('cells that differ on any colour by more than the level, their share, and the box around them', () => {
   const a = Buffer.alloc(4 * 3 * 3, 200);
@@ -112,4 +112,39 @@ test("the survey's verdict on a test's pictures, and which blocks it names", () 
   const many = pixelRow(Array.from({ length: PIXEL_LIMITS.listed + 2 }, (_, i) => block(i, { diffs: [null, off(0.05)] })));
   assert.equal(many.details.length, PIXEL_LIMITS.listed + 1);
   assert.equal(many.details.at(-1), `${PIXEL_LIMITS.listed + 2} block(s) compared; 2 more look different`);
+});
+
+test('blocks chosen by their pictures: steady, the capture like one version, never what another test changes, at most two', () => {
+  const same: PixelDiff = { size: null, share: 0, box: null };
+  const badge: PixelDiff = { size: null, share: 0.009, box: { x: 720, y: 18, w: 216, h: 45 } };
+  const taller: PixelDiff = { size: ['390x745', '390x915'], share: 0.51, box: null };
+  const moves: PixelDiff = { size: null, share: 0.04, box: null };
+  const block = (index: number, over: Partial<PictureBlock> = {}): PictureBlock => ({
+    ref: `r${index}`, index, typeHint: 'section', text: '', diffs: [null, badge], again: same, seen: [false, false], capture: [badge, same], hinted: false, other: false, ...over,
+  });
+  const opts = { hints: false, blocks: 2, unhinted: 3 };
+  // Alya, 9 Dec 2026: one badge, the capture shows version 2.
+  assert.deepEqual(choosePictured([block(5)], opts), { refs: ['r5'], dealt: 1, note: null });
+  // Aurabora: the banner is taller in version 2 and has motion inside; its size holds within version 1, and the
+  // capture's banner is version 1's size, though its picture differs.
+  const banner = block(2, { diffs: [null, taller], again: moves, capture: [moves, { ...taller, size: ['390x745', '390x915'] }] });
+  assert.deepEqual(choosePictured([banner], opts), { refs: ['r2'], dealt: 0, note: null });
+  // A block that changes on its own and keeps its size: never, and the note says why.
+  const slides = block(4, { diffs: [null, moves], again: moves });
+  assert.deepEqual(choosePictured([slides], opts), { refs: [], dealt: null, note: 'on screen 1 block(s) look different between the versions: 1 change on their own' });
+  // A slideshow stilled on another slide in each visit: still, but the capture looks like neither version.
+  const stilled = block(2, { diffs: [null, { size: null, share: 0.93, box: null }], capture: [moves, moves] });
+  assert.match(choosePictured([stilled], opts).note!, /1 look like no version in the capture/);
+  // Nothing looks different: no note, the reading's stands.
+  assert.deepEqual(choosePictured([block(1, { diffs: [null, same] })], opts), { refs: [], dealt: null, note: null });
+  // What another test changes: left out. When the test says what it changes: only blocks that hold it.
+  assert.deepEqual(choosePictured([block(1, { other: true }), block(3)], opts).refs, ['r3']);
+  assert.deepEqual(choosePictured([block(1), block(3, { hinted: true })], { ...opts, hints: true }).refs, ['r3']);
+  // At most two, in page order; more than three and no hint: left alone.
+  assert.deepEqual(choosePictured([block(9), block(3), block(6)], opts).refs, ['r3', 'r6']);
+  assert.match(choosePictured([block(1), block(2), block(3), block(4)], opts).note!, /4 blocks look different .* left alone/);
+  // Blocks that disagree on the version the capture shows are not taken together.
+  assert.deepEqual(choosePictured([block(1), block(2, { capture: [same, badge] })], opts), { refs: ['r1'], dealt: 1, note: null });
+  // The capture like both versions: chosen, the version it shows unknown.
+  assert.deepEqual(choosePictured([block(1, { capture: [same, same] })], opts), { refs: ['r1'], dealt: null, note: null });
 });
