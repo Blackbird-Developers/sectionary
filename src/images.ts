@@ -37,7 +37,7 @@
 // is what a consumer needs to stack the slices back into the page.
 
 import { dirname, relative, resolve, sep } from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { encode as blurhashEncode } from "blurhash";
 import type { Manifest } from "../web/src/contracts/manifest.js";
@@ -247,6 +247,19 @@ export function emptyAudit(sliceHeight: number): Audit {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** What a page's manifest names for upload: its pictures (viewport screenshots, block pictures, pictures of A/B test versions) and its blocks' clips. */
+export function filesOf(manifest: Manifest): { pictures: string[]; clips: string[] } {
+  return {
+    pictures: [
+      ...(["desktop", "mobile"] as const).map((vp) => manifest.viewports[vp]).flatMap((v) => (v && "file" in v && v.file ? [v.file] : [])),
+      ...manifest.blocks.flatMap((b) => (b.file ? [b.file] : [])),
+      // Pictures of each version of an A/B test (src/ab-versions.ts), encoded and keyed like the block pictures.
+      ...(manifest.abVersions ?? []).flatMap((v) => (v.file ? [v.file] : [])),
+    ],
+    clips: manifest.blocks.flatMap((b) => (b.clip?.file ? [b.clip.file] : [])),
+  };
+}
+
 /**
  * One manifest: every viewport screenshot and block image, encoded and uploaded,
  * then images.json written next to the manifest and uploaded beside the images.
@@ -269,16 +282,11 @@ export async function processManifest(manifestPath: string, root: string, storag
   // Each capture of the page in its own folder, so a new one never overwrites what users see (captureFolder).
   const folder = captureFolder(manifest.page?.capturedAt);
   const keySourceOf = (path: string) => (folder ? `${rel(dir)}/${folder}/${relative(dir, path).split(sep).join("/")}` : rel(path));
-  const refs = [
-    ...(["desktop", "mobile"] as const).map((vp) => manifest.viewports[vp]).flatMap((v) => (v && "file" in v && v.file ? [v.file] : [])),
-    ...manifest.blocks.flatMap((b) => (b.file ? [b.file] : [])),
-    // Pictures of each version of an A/B test (src/ab-versions.ts), encoded and keyed like the block pictures.
-    ...(manifest.abVersions ?? []).flatMap((v) => (v.file ? [v.file] : [])),
-  ];
+  const { pictures, clips } = filesOf(manifest);
   const page: PageImages = { version: 1, sliceHeight, images: {} };
   let failedHere = 0;
 
-  for (const ref of [...new Set(refs)]) {
+  for (const ref of [...new Set(pictures)]) {
     audit.images.total += 1;
     const path = resolve(dir, ref);
     const source = rel(path);
@@ -321,9 +329,7 @@ export async function processManifest(manifestPath: string, root: string, storag
 
   // Clips: each block's MP4 goes up as it is, under its own path, and is listed under `clips` so the importer can
   // point the block at its recording. A clip that will not read or upload is left out of the index.
-  for (const b of manifest.blocks) {
-    const file = b.clip?.file;
-    if (!file) continue;
+  for (const file of clips) {
     audit.clips.total += 1;
     const path = resolve(dir, file);
     const key = baseKey(keySourceOf(path));
@@ -369,4 +375,27 @@ export async function processManifest(manifestPath: string, root: string, storag
   if (failedHere) audit.manifests.failed += 1;
   else audit.manifests.ok += 1;
   return page;
+}
+
+/**
+ * Whether a page is done, so src/image-pipeline.ts can skip it: its images.json is at least as new as its manifest
+ * (a recapture or a retake writes the manifest again) and lists every picture and clip the manifest names. A run
+ * that failed on one still writes images.json, without it, so that page is done again.
+ */
+export function alreadyProcessed(manifest: Manifest, manifestMtimeMs: number, index: PageImages, indexMtimeMs: number): boolean {
+  if (indexMtimeMs < manifestMtimeMs) return false;
+  const { pictures, clips } = filesOf(manifest);
+  return pictures.every((ref) => Object.hasOwn(index.images ?? {}, ref)) && clips.every((file) => Object.hasOwn(index.clips ?? {}, file));
+}
+
+/** alreadyProcessed for the page whose manifest is at `manifestPath`, from its files: false when it has no images.json or a file will not read. */
+export async function alreadyProcessedAt(manifestPath: string): Promise<boolean> {
+  const indexPath = resolve(dirname(manifestPath), "images.json");
+  try {
+    const [manifestStat, indexStat] = await Promise.all([stat(manifestPath), stat(indexPath)]);
+    const [manifest, index] = await Promise.all([readFile(manifestPath, "utf8"), readFile(indexPath, "utf8")]);
+    return alreadyProcessed(JSON.parse(manifest) as Manifest, manifestStat.mtimeMs, JSON.parse(index) as PageImages, indexStat.mtimeMs);
+  } catch {
+    return false; // no images.json yet, or a file that will not read: processManifest does the page, and reports a bad manifest
+  }
 }

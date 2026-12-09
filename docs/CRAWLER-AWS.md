@@ -26,9 +26,9 @@ does three things:
 | Ask a running crawl to stop cleanly | `crawl --stop` |
 | Failed and partial stores again | `crawl --retry-failed` |
 | Start some stores over | `crawl --hosts a.com,b.com --recapture` |
-| The images, to S3 | `image-process data` |
+| The images, to S3 (a page already done is skipped; add `--force` to do every page again) | `image-process data` |
 | The import, into the database | `import ../data` |
-| Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
+| Retakes, from plan to import (`image-process` does only the retaken pages and any it has not finished; `import` still reads every page) | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
 | The day's A/B tests pass, then a capture of each new test | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture` |
 | What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
