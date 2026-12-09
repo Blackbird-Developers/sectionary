@@ -396,15 +396,38 @@ async function main(): Promise<void> {
       const run = new PinRun(8, new Map(), true);
       const bad = await capture(browser, name, { exps: [TEXT_TEST()], variant: { ignorePreview: true }, pin: ['exp-promo'], run });
       const good = await capture(browser, `${name} (next page)`, { url: `${ORIGIN}/pages/second`, exps: [TEXT_TEST()], pin: ['exp-promo'], run });
-      const rows = run.surveyed.map((r) => `${new URL(r.url).pathname} ${r.what}: ${r.problems.length ? r.problems.map((p) => p.split(':')[0]).join('+') : 'PASS'}`).join(' | ');
+      const rows = run.surveyed.map((r) => `${new URL(r.url).pathname} ${r.what}: ${r.problems.length ? r.problems.map((p) => p.split(':')[0]).join('+') : r.pixels ?? 'PASS'}`).join(' | ');
       const pictures = async (dir: string) => (await readdir(path.join(dir, 'versions')).catch((): string[] => [])).length;
       const lines = surveyLines(run.surveyed);
       const ok = !run.stopped && bad.navigations.length === 2 && good.navigations.length === 2 && bad.versions.length === 0 && good.versions.length === 0
         && (await pictures(bad.dir)) === 0 && (await pictures(good.dir)) === 0
-        && rows === '/ version 1 of 2: reports | / version 2 of 2: reports | / which blocks: PASS | /pages/second version 1 of 2: PASS | /pages/second version 2 of 2: PASS | /pages/second which blocks: PASS'
+        && rows === '/ version 1 of 2: reports | / version 2 of 2: reports | / which blocks: PASS | / pictures: seen | /pages/second version 1 of 2: PASS | /pages/second version 2 of 2: PASS | /pages/second which blocks: PASS | /pages/second pictures: seen'
         && lines[0].startsWith('::notice title=Pinning survey::4 pinned visit(s) on 1 store(s): 2 passed every check, 2 failed one or more.')
         && lines.some((l) => /^ {6}reports: 3, 0 marked as a preview, 0 of another kind with no preview field, 3 stopping \(page_view\)$/.test(l));
       note(name, ok, `${rows} · stopped: ${run.stopped ?? 'no'} · ${bad.navigations.length}+${good.navigations.length} pinned visit(s)`);
+    }
+    {
+      // The survey of 9 Dec 2026: nine stores' tests changed no block by the reading (text, picture addresses, colours
+      // and fonts of headings, buttons and links). A test that only adds a border to a block, which the reading
+      // misses: comparing the pictures finds it, and says the reading saw no change. Nothing kept.
+      const name = 'a survey: a change the reading misses is found by comparing the pictures';
+      const run = new PinRun(8, new Map(), true);
+      const border: Exp = {
+        id: 'exp-border',
+        versions: [
+          { id: 'exp-border-a', name: 'Control' },
+          { id: 'exp-border-b', name: 'Border', js: "document.querySelector('.section-testimonials section').style.borderTop = '16px solid #c00000';" },
+        ],
+        dealt: { ordinary: 0 },
+      };
+      const c = await capture(browser, name, { url: `${ORIGIN}/pages/third`, exps: [border], variant: { widget: 'none' }, pin: ['exp-border'], run });
+      const row = run.surveyed.find((r) => r.what === 'pictures');
+      const lines = surveyLines(run.surveyed);
+      const left = (await readdir(path.join(c.dir, 'versions')).catch((): string[] => [])).length;
+      const ok = row?.pixels === 'unseen' && row.details.some((d) => /^block \d+ \(.*"Loved by 10,000 women.*\): version 2 differs in .*, the reading saw no change$/.test(d))
+        && run.surveyed.some((r) => r.what === 'which blocks' && r.problems.length) && c.versions.length === 0 && left === 0 && c.navigations.length === 2
+        && lines.includes('    a block looks different on screen and the reading saw no change: 1 (shop.test desktop)');
+      note(name, ok, `${row?.verdict ?? 'no pictures row'} · ${row?.details.join(' | ') ?? ''} · ${left} picture(s) left`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them

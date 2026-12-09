@@ -21,6 +21,10 @@
 // A survey (ab-capture --survey, PinRun.survey): every check of every visit is run and written down, a failed one
 // included, and none stops the run; every version is visited, the blocks are chosen once every visit was made, and
 // nothing is kept: no picture, no version. The guard stops every report as always (PinRun.surveyed, surveyLines).
+// In a survey every block (up to PIXEL_LIMITS.blocks) is pictured in each version, version 1's twice a few seconds
+// apart, and the pictures are compared pixel by pixel once every version was seen (src/ab-pixels.ts): whether the test
+// changes something on screen that the reading of the blocks misses. The people on them are not blurred: those
+// pictures are never kept.
 // The people on the page are blurred before its pictures, as in the capture's own (src/people-blur.ts).
 // A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
 // says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
@@ -34,6 +38,7 @@ import {
   AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, barLine, floats, reportsLine, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
   reportsCheck, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
+import { PIXEL_LIMITS, pictureDiff, pixelRow, type PixelBlock, type PixelShot } from './ab-pixels.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import type { CollectResult } from './page-script.js';
 import { blurLine, type BlurCount } from './people-blur.js';
@@ -102,12 +107,16 @@ type Visit =
     ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null;
     /** The blocks that look different from the capture, the reports the guard stopped, and in a survey the checks that failed. */
     differ: number; reports: ReportSeen[]; problems: Fail[];
+    /** In a survey, every block's picture by the capture's ref, version 1's with a second one (src/ab-pixels.ts). */
+    pixels: Map<string, PixelShot & { again?: PixelShot }>;
   }
   | Fail;
 /** A visit thrown away, or in a survey a check that failed (`check` names it). */
 type Fail = { ok: false; visited: boolean; error: string; check?: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] }; reports?: { reason: string; reports: ReportSeen[] } };
 
 const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
+/** A survey's picture of a block (pass 'b': version 1's second one); never kept. */
+const surveyFileOf = (vp: ViewportName, index: number, key: string, k: number, pass: 'a' | 'b') => `versions/s-${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}${pass}.jpg`;
 
 /** One version's visit (see the top of this file). Never throws; the browser is always closed. */
 async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: CapturedPlace[], hints: Hints, others: Hints, written: Set<string>): Promise<Visit> {
@@ -122,6 +131,9 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
   }
   let context: BrowserContext | null = null;
   let over = false;
+  const started = Date.now();
+  // A survey's pictures stop with this much of the visit's time left, so the visit is never thrown away for them.
+  const timeLeft = () => Date.now() - started < (input.visitMs ?? AB_PIN_LIMITS.visitMs) - 15_000;
   let timer: NodeJS.Timeout | undefined;
   const stop = (check: string, error: string): Fail => ({ ok: false, visited: true, stop: true, error, check });
   // A failed check ends the visit; in a survey it is written down and the visit goes on.
@@ -201,9 +213,39 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
       .sort((a, b) => rank(a) - rank(b) || a.index - b.index)
       .slice(0, AB_PIN_LIMITS.shotsPerVisit);
     const shots = new Map<string, Shot>();
+    const pixels = new Map<string, PixelShot & { again?: PixelShot }>();
     let people: BlurCount | null = null;
     const counted = (c: BlurCount | null) => { if (c) people = people ? { names: people.names + c.names, photos: people.photos + c.photos, frames: people.frames + c.frames } : c; };
-    if (differ.length) {
+    if (input.ask.run.survey) {
+      // Every block, in page order (see the top of this file); version 1's twice, at least PIXEL_LIMITS.againMs apart.
+      await input.hooks.stills(page);
+      const late = failed(await barLeft('bar just before the pictures', ', just before the pictures'));
+      if (late) return late;
+      await mkdir(path.join(input.pageDir, 'versions'), { recursive: true });
+      const key = testKey(test.id);
+      const all = places.filter((p) => match.has(p.ref)).slice(0, PIXEL_LIMITS.blocks);
+      let rescan = true;
+      const pass = async (which: 'a' | 'b') => {
+        for (const p of all) {
+          if (over || !timeLeft()) break;
+          if (which === 'b' && !pixels.has(p.ref)) continue;
+          const file = surveyFileOf(input.vp, p.index, key, k, which);
+          written.add(file);
+          const shot = await shoot(page, match.get(p.ref)!, path.join(input.pageDir, file), input.quality, rescan);
+          rescan = false;
+          if (shot.error) continue;
+          const taken = { file: path.join(input.pageDir, file), width: shot.width, height: shot.height };
+          if (which === 'a') pixels.set(p.ref, taken);
+          else pixels.get(p.ref)!.again = taken;
+        }
+      };
+      const first = Date.now();
+      await pass('a');
+      if (k === 0 && pixels.size) {
+        await page.waitForTimeout(Math.max(0, PIXEL_LIMITS.againMs - (Date.now() - first)));
+        await pass('b');
+      }
+    } else if (differ.length) {
       // After the looks were read, as in the capture: the blur changes how a block looks, never which version it is.
       counted(await input.hooks.people(page, null));
       await input.hooks.stills(page);
@@ -226,7 +268,7 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
         shots.set(p.ref, { file, ...shot });
       }
     }
-    return { ok: true, visited: true, looks, shots, people, differ: differ.length, reports, problems };
+    return { ok: true, visited: true, looks, shots, people, differ: differ.length, reports, problems, pixels };
   };
   const ceiling = new Promise<Visit>((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, visited: true, error: 'visit-timeout' }), input.visitMs ?? AB_PIN_LIMITS.visitMs);
@@ -238,6 +280,26 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     if (timer) clearTimeout(timer);
     await (context as BrowserContext | null)?.close().catch(() => {});
   }
+}
+
+/**
+ * Each block's picture in each version against version 1's, and version 1's against its second one (src/ab-pixels.ts),
+ * with whether the reading found the block different. A picture that cannot be read counts as not taken.
+ */
+async function comparePictures(places: CapturedPlace[], visits: Visit[]): Promise<PixelBlock[]> {
+  const base = visits[0];
+  if (!base?.ok) return [];
+  const diff = (a: PixelShot, b: PixelShot | undefined) => (b ? pictureDiff(a, b).catch(() => null) : Promise.resolve(null));
+  const out: PixelBlock[] = [];
+  for (const p of places) {
+    const a = base.pixels.get(p.ref);
+    if (!a) continue;
+    const diffs = await Promise.all(visits.map((v, k) => (k > 0 && v.ok ? diff(a, v.pixels.get(p.ref)) : Promise.resolve(null))));
+    const mine = base.looks[p.ref];
+    const seen = visits.map((v, k) => k > 0 && v.ok && !!mine && !!v.looks[p.ref] && lookKey(v.looks[p.ref]!) !== lookKey(mine));
+    out.push({ index: p.index, typeHint: p.typeHint, text: p.text, diffs, again: await diff(a, a.again), seen });
+  }
+  return out;
 }
 
 /**
@@ -306,6 +368,11 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
         const choice = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: looked, hints, others });
         if (choice.refs.length) row('which blocks', [], [`${choice.refs.length} block(s) the test changes would be pictured${choice.dealt === null ? '' : `, the capture shows version ${choice.dealt + 1}`}`]);
         else row('which blocks', [`which blocks: ${choice.note ?? 'nothing to picture'}`]);
+      }
+      // The pictures of each version, compared pixel by pixel with version 1's (src/ab-pixels.ts).
+      if (visits.length > 1) {
+        const p = pixelRow(await comparePictures(places, visits));
+        ask.run.noteSurvey({ host, url: input.pageUrl, vp, what: 'pictures', problems: [], details: p.details, verdict: p.verdict, pixels: p.pixels });
       }
       return { versions: [], notes: [`survey: ${made} visit(s), every check written down, nothing kept`], visits: made };
     }

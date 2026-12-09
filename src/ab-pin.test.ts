@@ -197,6 +197,28 @@ test('a survey never stops; its table lists every visit, PASS or FAIL with every
   assert.equal(real.visitsLeft('other.test'), 0);
 });
 
+test("a survey's pictures rows: the verdict instead of PASS, and the tests counted by verdict with their pages", () => {
+  const run = new PinRun(8, new Map(), true);
+  const at = { url: 'https://shop.test/', problems: [] as string[], what: 'pictures' };
+  run.noteSurvey({ ...at, host: 'shop.test', vp: 'desktop', what: 'version 1 of 2', details: [] });
+  run.noteSurvey({ ...at, host: 'shop.test', vp: 'desktop', details: ['block 3 (banner): version 2 differs in 4.2% of the picture'], verdict: '1 block(s) look different between the versions on screen and the reading saw no change', pixels: 'unseen' });
+  run.noteSurvey({ ...at, host: 'shop.test', vp: 'mobile', details: [], verdict: 'no block looks different between the versions on screen', pixels: 'same' });
+  run.noteSurvey({ ...at, host: 'other.test\n::error::x', vp: 'desktop', details: [], verdict: 'no block looks different between the versions on screen', pixels: 'same' });
+  const lines = surveyLines(run.surveyed);
+  assert.ok(lines.includes('    pictures: 1 block(s) look different between the versions on screen and the reading saw no change'));
+  assert.ok(lines.includes('      block 3 (banner): version 2 differs in 4.2% of the picture'));
+  assert.ok(!lines.some((l) => l === '    pictures: PASS'));
+  // Not a visit: the counts at the top are the visits'.
+  assert.ok(lines[0].includes('::1 pinned visit(s) on 2 store(s): 1 passed every check'));
+  const at2 = lines.indexOf('  Pictures compared, by test (3):');
+  assert.ok(at2 > 0);
+  assert.deepEqual(lines.slice(at2 + 1), [
+    '    a block looks different on screen and the reading saw no change: 1 (shop.test desktop)',
+    '    no block looks different on screen: 2 (shop.test mobile, other.test ::error::x desktop)',
+  ]);
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
+});
+
 test('reports not all marked: flagged once, every report listed with why, never its body', () => {
   const reports = [seen('preview', ['page_view']), seen('no-mark', ['heartbeat']), seen('preview', ['page_view'], 'list'), seen('no-body', [], 'list'), seen('no-mark', ['page_view', 'x\n::error::y'])];
   assert.equal(unmarkedSummary(reports), '1 with no body the browser could hand over, 1 a page view with no preview mark');
