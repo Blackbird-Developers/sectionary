@@ -26,7 +26,7 @@ import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import type { TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
-  AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
+  AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
   type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
@@ -220,7 +220,7 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
 export async function pinViewport(input: PinInput): Promise<PinResult> {
   const { vp, host, ask } = input;
   const none = (note: string, visits = 0): PinResult => ({ versions: [], notes: [note], visits });
-  if (ask.run.stopped) return none(`pinning stopped for this run: ${ask.run.stopped}`);
+  if (ask.run.stopped) return none(`${PIN_STOPPED}: ${ask.run.stopped}`);
   const reading = readTests(input.scripts);
   if (!reading) return none("no testing tool's configuration on the page");
   const here = pinnableHere(reading, ask.tests, vp, input.pageUrl);
@@ -249,7 +249,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
       if (visit.stop) {
         ask.run.stop(visit.error);
         if (visit.bar) ask.run.flagBar({ host, url: input.pageUrl, vp, ...visit.bar });
-        notes.push(`pinning stopped for this run: ${visit.error}`);
+        notes.push(`${PIN_STOPPED}: ${visit.error}`);
       } else {
         notes.push(`version ${k + 1} of ${test.variations.length}: ${visit.error}; not pictured`);
       }

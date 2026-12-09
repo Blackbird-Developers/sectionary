@@ -11,9 +11,10 @@
 // With --pin (AB-09), a live content test whose versions need the tool is wanted too (src/ab-pin.ts pinCheck): one such
 // test a page, on the first of those pages its rules certainly take in, while the store's pinned visits for the day
 // last (one per version and width). A device rule decides the widths; any other audience rule (a country, say) is
-// written to the ledger as the reason the test is skipped, and the test is never asked for.
+// written to the ledger as the reason the test is skipped, and the test is never asked for. A pinned test that was not
+// visited because pinning had stopped earlier in the run gets its try back (notReallyTried).
 import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
-import { audienceRule, pinCheck, pinViewports } from './ab-pin.js';
+import { audienceRule, PIN_STOPPED, pinCheck, pinViewports } from './ab-pin.js';
 import { classPlan, runsHere, versionPlans } from './ab-versions.js';
 
 const VIEWPORTS = ['desktop', 'mobile'] as const;
@@ -100,6 +101,14 @@ export function pinnableTests(o: AbObservation): AbExperiment[] {
   return o.reading.experiments.filter((e) => 'ok' in pinCheck(e));
 }
 
+/**
+ * A ledger line for a pinned test that was never visited because a failed safety check had stopped pinning earlier
+ * in the run (src/ab-pin.ts PIN_STOPPED): the test gets its try back (Ben, 9 Dec 2026). It counts neither as a try
+ * nor as tried today. A test whose own visit stopped pinning made a visit, and that try counts.
+ */
+export const notReallyTried = (t: CaptureTry) =>
+  !t.visits && (t.outcome === 'skipped' || t.outcome === 'not-pictured') && (t.reason ?? '').includes(`${PIN_STOPPED}:`);
+
 /** Pinned visits each store had on this day, as the ledger counts them. */
 export function visitsToday(tries: CaptureTry[], day: string): Map<string, number> {
   const out = new Map<string, number>();
@@ -153,13 +162,15 @@ export function planCaptures(input: {
   const notes: string[] = [];
   const asks: CaptureAsk[] = [];
   const skips: CaptureTry[] = [];
-  const used = visitsToday(input.tries, input.day);
+  // Tries that never happened are left out (notReallyTried).
+  const tries = input.tries.filter((t) => !notReallyTried(t));
+  const used = visitsToday(tries, input.day);
   const knownBy = new Map<string, KnownPage[]>();
   for (const k of input.known) knownBy.set(plainHost(k.host), [...(knownBy.get(plainHost(k.host)) ?? []), k]);
   const triesBy = new Map<string, CaptureTry[]>();
   // The pages of each store tried today already count against its pages for the day, whichever run tried them.
   const todayBy = new Map<string, Set<string>>();
-  for (const t of input.tries) {
+  for (const t of tries) {
     const key = `${plainHost(t.host)} ${t.experimentId}`;
     triesBy.set(key, [...(triesBy.get(key) ?? []), t]);
     if (t.day === input.day) todayBy.set(plainHost(t.host), (todayBy.get(plainHost(t.host)) ?? new Set()).add(plainUrl(t.url)));

@@ -312,6 +312,12 @@ export function chooseChanged(input: ChangedInput): { refs: string[]; dealt: num
 const storeOf = (host: string) => host.trim().toLowerCase().replace(/^www\./, '');
 
 /**
+ * What a pinned test that was not visited because pinning had stopped says, in the ledger and the log. The capture
+ * plan reads it back: such a test gets its try back (src/ab-capture-plan.ts notReallyTried).
+ */
+export const PIN_STOPPED = 'pinning stopped for this run';
+
+/**
  * What one run of ab-capture may still pin: visits left for each store today (AB_CAPTURE_LIMITS.pinnedVisitsPerStore,
  * less those the ledger counts for today), and whether pinning stopped. One failed safety check in any visit stops it
  * for the rest of the run, every store included, and `stopped` says why.
