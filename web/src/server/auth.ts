@@ -115,12 +115,26 @@ export async function rememberSignIn(email: string, next: string) {
   jar.set(NEXT_COOKIE, next, opts);
 }
 
-/** Where to go after a sign-in that leaves this site and comes back (Google, GitHub), on this device only (10 minutes). */
-export async function rememberNext(next: string) {
+/**
+ * Where to go after a sign-in that leaves this site and comes back (Google, GitHub), on this device only (10 minutes).
+ * `startedHere` also sets PROVIDER_COOKIE, which lets /auth/callback sign in without asking: only for a press on our
+ * own page (startedOnThisSite). Anything else clears it, so another site that opens /auth/github cannot earn it.
+ */
+export async function rememberNext(next: string, startedHere: boolean) {
   const jar = await cookies();
   const opts = { httpOnly: true, secure: secure(), sameSite: "lax" as const, path: "/", maxAge: 600 };
   jar.set(NEXT_COOKIE, next, opts);
-  jar.set(PROVIDER_COOKIE, "1", opts);
+  if (startedHere) jar.set(PROVIDER_COOKIE, "1", opts);
+  else await clearCookie(PROVIDER_COOKIE);
+}
+
+/**
+ * Whether a request is a press on one of our own pages: the browser says Sec-Fetch-Site: same-origin. A visit opened
+ * by another site says cross-site; a typed address or bookmark says none, and an old browser sends nothing. Those
+ * are not proof this person started the sign-in, so the callback asks "Continue as …?" (a click, not a failure).
+ */
+export function startedOnThisSite(headers: Headers): boolean {
+  return headers.get("sec-fetch-site") === "same-origin";
 }
 
 /**
