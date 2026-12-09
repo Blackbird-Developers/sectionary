@@ -207,6 +207,30 @@ test('a pinned test a stopped run never visited gets its try back; one whose own
   assert.equal(plan(o, [], [earlier, { ...visited, day: '2026-12-06' }], { pin: true }).counts.givenUp, 1);
 });
 
+test('a survey: pinned tests only, tried today or given up too, never one pictured; its own lines are never tries', () => {
+  const o = observation('shop.test', experiment('c1'), needsTool('p1'), needsTool('p2', on(path('equals', '/pages/x'))), needsTool('p3'));
+  // p1 tried today, p2 tried twice before, p3 pictured: p1 and p2 are surveyed, p3 and the class test c1 are not. The home
+  // page was visited today already, so it is not one more page of the store's day: p2 still gets its own page.
+  const lines = [tried('p1', DAY, 'not-pictured'), tried('p2', '2026-12-05', 'failed'), tried('p2', '2026-12-06', 'failed'), tried('p3', '2026-12-06', 'pictured')];
+  const s = plan([o], [], lines, { survey: true });
+  assert.deepEqual(urls(s.asks), ['https://shop.test/ p1', 'https://shop.test/pages/x p2']);
+  assert.ok(s.asks.every((a) => a.tests.every((t) => t.pinned)));
+  assert.equal(s.counts.pictured, 1);
+  // Without a survey, as before: p1 waits for tomorrow, p2 is given up.
+  assert.deepEqual(urls(plan([o], [], lines, { pin: true }).asks), ['https://shop.test/ c1']);
+  // A survey's line is never a try: the same day a pinned run still asks for p1. Its visits come off the store's day:
+  // after six, too few are left to pin p1 (four), and the class test goes alone.
+  const surveyed: CaptureTry = { ...tried('p1', DAY, 'not-pictured'), visits: 6, survey: true };
+  const after = plan([o], [], [surveyed], { pin: true });
+  assert.deepEqual(urls(after.asks), ['https://shop.test/ c1']);
+  assert.equal(after.counts.today, 0);
+  assert.deepEqual(urls(plan([o], [], [{ ...surveyed, visits: 2 }], { pin: true }).asks), ['https://shop.test/ c1,p1']);
+  assert.equal(visitsToday([surveyed], DAY).get('shop.test'), 6);
+  // Two pages a store a day hold in a survey too: two other pages visited today leave none.
+  const full = [{ ...tried('x', DAY, 'failed'), url: 'https://shop.test/pages/a' }, { ...tried('y', DAY, 'failed'), url: 'https://shop.test/pages/b' }];
+  assert.deepEqual(plan([o], [], full, { survey: true }).asks, []);
+});
+
 test("with --pin: a pinned test's visits go on its own ledger line", () => {
   const ask: CaptureAsk = { host: 'shop.test', url: 'https://shop.test/', tests: [{ experimentId: 'c1', name: null, variations: ['a', 'b'] }, { experimentId: 'p1', name: null, variations: ['c', 'd'], pinned: true }] };
   const lines = judgeCapture(ask, { status: 'captured', reason: null, blocks: 8, notes: ['desktop A/B pinned versions: 4 picture(s) of 2 versions, 1 block(s), 2 visits'], shots: [{ experimentId: 'p1', variationId: 'c' }, { experimentId: 'p1', variationId: 'd' }], visits: 4 }, new Date('2026-12-07T10:00:00.000Z'));

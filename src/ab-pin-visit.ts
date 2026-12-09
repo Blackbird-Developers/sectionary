@@ -11,11 +11,16 @@
 // one block, `captured` only for the version the capture's own picture shows.
 //
 // Before any visit, the script the capture's visit kept must still read both parameters and mark its reports as a
-// preview (pinSupport); nothing is fetched for it. In every visit, before any picture: every report the tool tried
-// to send, as the guard stopped it, says preview, igTg has gone from the address (the script read it) and no preview
-// bar is left on the page: none at all is clean; one that will not hide, or something named like the bar that the
-// capture's own page did not have (a bar under a name we do not know), is not, and is flagged. The bar is looked for
-// again just before the pictures. One failure throws the visit away and stops pinning for the rest of the run (PinRun).
+// preview (pinSupport); nothing is fetched for it. In every visit, before any picture: the reports the tool tried to
+// send, as the guard stopped them, show a preview (reportsCheck), igTg has gone from the address (the script read it)
+// and no preview bar is left on the page: none at all is clean; one that will not hide, or something named like the
+// bar that floats over the page (fixed, sticky or absolute) and that the capture's own page did not have (a bar under
+// a name we do not know), is not, and is flagged. The bar is looked for again just before the pictures. One failure
+// throws the visit away and stops pinning for the rest of the run (PinRun).
+//
+// A survey (ab-capture --survey, PinRun.survey): every check of every visit is run and written down, a failed one
+// included, and none stops the run; every version is visited, the blocks are chosen once every visit was made, and
+// nothing is kept: no picture, no version. The guard stops every report as always (PinRun.surveyed, surveyLines).
 // The people on the page are blurred before its pictures, as in the capture's own (src/people-blur.ts).
 // A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
 // says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
@@ -26,7 +31,7 @@ import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import type { ReportSeen, TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
-  AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
+  AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, barLine, floats, reportsLine, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
   reportsCheck, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
@@ -93,8 +98,14 @@ export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits:
 
 type Shot = { file: string; width: number; height: number; text: string; error?: string };
 type Visit =
-  | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null }
-  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] }; reports?: { reason: string; reports: ReportSeen[] } };
+  | {
+    ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null;
+    /** The blocks that look different from the capture, the reports the guard stopped, and in a survey the checks that failed. */
+    differ: number; reports: ReportSeen[]; problems: Fail[];
+  }
+  | Fail;
+/** A visit thrown away, or in a survey a check that failed (`check` names it). */
+type Fail = { ok: false; visited: boolean; error: string; check?: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] }; reports?: { reason: string; reports: ReportSeen[] } };
 
 const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
 
@@ -112,7 +123,14 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
   let context: BrowserContext | null = null;
   let over = false;
   let timer: NodeJS.Timeout | undefined;
-  const stop = (error: string): Extract<Visit, { ok: false }> => ({ ok: false, visited: true, stop: true, error });
+  const stop = (check: string, error: string): Fail => ({ ok: false, visited: true, stop: true, error, check });
+  // A failed check ends the visit; in a survey it is written down and the visit goes on.
+  const problems: Fail[] = [];
+  const failed = (fail: Fail | null): Fail | null => {
+    if (!fail || !input.ask.run.survey) return fail;
+    problems.push(fail);
+    return null;
+  };
   const inner = async (): Promise<Visit> => {
     const made = await input.hooks.newContext();
     context = made.context;
@@ -131,7 +149,7 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     page.setDefaultTimeout(45_000);
     const barNames = [...PREVIEW_WIDGET_SELECTORS, ...(input.barSelectors ?? [])];
     const opened = await input.hooks.open(page, url, widgetCss(barNames));
-    if (lone) return stop(`a page was asked for with ${PIN_VERSION_PARAM} and no ${PIN_PREVIEW_PARAM}`);
+    if (lone) return stop('routing', `a page was asked for with ${PIN_VERSION_PARAM} and no ${PIN_PREVIEW_PARAM}`);
     if (!opened.ok) return { ok: false, visited: true, error: opened.error };
     if (!samePage(page.url(), input.pageUrl)) return { ok: false, visited: true, error: 'the version opened another page' };
     // Before any picture: the visit was a preview, as the tool's own reports say, the tool read the version from the
@@ -139,27 +157,31 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     const reports = [...made.reports.reports];
     const unmarked = reportsCheck(reports);
     // Each report is listed at the end of the run, with why it stopped the visit (PinRun.flagReports).
-    if (unmarked) return reports.length ? { ...stop(unmarked), reports: { reason: unmarked, reports } } : stop(unmarked);
-    if (new URL(page.url()).searchParams.has(PIN_VERSION_PARAM)) return stop(`the tool's script left ${PIN_VERSION_PARAM} in the address`);
+    const notPreview = failed(unmarked ? (reports.length ? { ...stop('reports', unmarked), reports: { reason: unmarked, reports } } : stop('reports', unmarked)) : null);
+    if (notPreview) return notPreview;
+    const kept = failed(new URL(page.url()).searchParams.has(PIN_VERSION_PARAM) ? stop('address', `the tool's script left ${PIN_VERSION_PARAM} in the address`) : null);
+    if (kept) return kept;
     // A bar that is still there would be in the pictures: one by a name we know that will not hide, or, when none by
-    // those names is on the page, something named like the bar (intelligems, preview, ig-) that the capture's own page
-    // did not have, a bar under a name we do not know. Either stops pinning like any failed check, and is flagged with
+    // those names is on the page, something named like the bar (intelligems, preview, ig-) that floats over the page
+    // (floats: a section in the page's flow is the page's own, as Gruns' buy box on 9 Dec 2026, which only one version
+    // shows) and that the capture's own page did not have, a bar under a name we do not know. Either stops pinning like
+    // any failed check, and is flagged with
     // what on the page may be the bar, so a person can name it (PinRun.flagBar, ab-capture --preview-bar). No bar at all
     // is clean (Ben, 9 Dec 2026: the first run's stores showed none). Fixed bars outside a block are also made
     // transparent in every block picture (page-script.ts hidePinned).
     const own = new Set(input.ownBars ?? []);
-    const barLeft = async (when: string): Promise<Extract<Visit, { ok: false }> | null> => {
+    const barLeft = async (check: string, when: string): Promise<Fail | null> => {
       const widget = await page.evaluate(previewWidget, barNames);
       const seen = await page.evaluate(barCandidates, BAR_SCAN).catch((): BarCandidate[] => []);
-      const fresh = widget.found ? [] : seen.filter((c) => c.named && !own.has(c.selector));
+      const fresh = widget.found ? [] : seen.filter((c) => c.named && floats(c) && !own.has(c.selector));
       if (widget.hidden >= widget.found && !fresh.length) return null;
       const reason = widget.found > widget.hidden
         ? `${widget.found - widget.hidden} of ${widget.found} element(s) named like the preview bar would not hide${when}`
         : `${fresh.length} element(s) named like the preview bar that the capture's own page did not have${when}`;
       const candidates = [...fresh, ...seen.filter((c) => !fresh.includes(c))].slice(0, BAR_CANDIDATES);
-      return { ...stop(`preview bar not removed: ${reason}`), bar: { reason, candidates } };
+      return { ...stop(check, `preview bar not removed: ${reason}`), bar: { reason, candidates } };
     };
-    const left = await barLeft('');
+    const left = failed(await barLeft('bar', ''));
     if (left) return left;
 
     const collected = await input.hooks.collect(page);
@@ -186,7 +208,7 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
       counted(await input.hooks.people(page, null));
       await input.hooks.stills(page);
       // Again, for a bar that arrived late.
-      const late = await barLeft(', just before the pictures');
+      const late = failed(await barLeft('bar just before the pictures', ', just before the pictures'));
       if (late) return late;
       await mkdir(path.join(input.pageDir, 'versions'), { recursive: true });
       const key = testKey(test.id);
@@ -204,7 +226,7 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
         shots.set(p.ref, { file, ...shot });
       }
     }
-    return { ok: true, visited: true, looks, shots, people };
+    return { ok: true, visited: true, looks, shots, people, differ: differ.length, reports, problems };
   };
   const ceiling = new Promise<Visit>((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, visited: true, error: 'visit-timeout' }), input.visitMs ?? AB_PIN_LIMITS.visitMs);
@@ -224,7 +246,12 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
  */
 export async function pinViewport(input: PinInput): Promise<PinResult> {
   const { vp, host, ask } = input;
-  const none = (note: string, visits = 0): PinResult => ({ versions: [], notes: [note], visits });
+  const survey = ask.run.survey;
+  const row = (what: string, problems: string[], details: string[] = []) => ask.run.noteSurvey({ host, url: input.pageUrl, vp, what, problems, details });
+  const none = (note: string, visits = 0): PinResult => {
+    if (survey) row('before any visit', [`before any visit: ${note}`]);
+    return { versions: [], notes: [note], visits };
+  };
   if (ask.run.stopped) return none(`${PIN_STOPPED}: ${ask.run.stopped}`);
   const reading = readTests(input.scripts);
   if (!reading) return none("no testing tool's configuration on the page");
@@ -250,6 +277,16 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
     for (const k of test.variations.keys()) {
       const visit = await pinVisit(input, test, k, places, hints, others, written);
       visits.push(visit);
+      if (survey) {
+        // Every version, whatever the one before came to, unless a visit could not be made at all.
+        const said = (x: Fail) => `${x.check ?? 'visit'}: ${x.error}`;
+        const bars = (x: Fail) => (x.bar ? x.bar.candidates.slice(0, 3).map((c) => `may be the bar: ${barLine(c)}`) : []);
+        const what = `version ${k + 1} of ${test.variations.length}`;
+        if (visit.ok) row(what, visit.problems.map(said), [reportsLine(visit.reports), ...visit.problems.flatMap(bars), `${visit.differ} block(s) look different from the capture`]);
+        else row(what, [said(visit)], [...(visit.reports ? [reportsLine(visit.reports.reports)] : []), ...bars(visit)]);
+        if (!visit.visited) break;
+        continue;
+      }
       if (visit.ok) continue;
       if (visit.stop) {
         ask.run.stop(visit.error);
@@ -262,6 +299,16 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
       break;
     }
     const made = visits.filter((v) => v.visited).length;
+    if (survey) {
+      // Which blocks would be pictured, once every version was seen. Nothing is kept: the pictures go (finally).
+      if (visits.length === test.variations.length && visits.every((v) => v.ok)) {
+        const looked = (visits as Extract<Visit, { ok: true }>[]).map((v) => v.looks);
+        const choice = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: looked, hints, others });
+        if (choice.refs.length) row('which blocks', [], [`${choice.refs.length} block(s) the test changes would be pictured${choice.dealt === null ? '' : `, the capture shows version ${choice.dealt + 1}`}`]);
+        else row('which blocks', [`which blocks: ${choice.note ?? 'nothing to picture'}`]);
+      }
+      return { versions: [], notes: [`survey: ${made} visit(s), every check written down, nothing kept`], visits: made };
+    }
     if (visits.length < test.variations.length || visits.some((v) => !v.ok)) return { versions, notes, visits: made };
     const seen = visits as Extract<Visit, { ok: true }>[];
     const pinned = seen.map((v) => v.looks);

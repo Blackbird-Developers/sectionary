@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/src/contracts/ab-tests.js';
 import { pinnableTests } from './ab-capture-plan.js';
 import {
-  audienceRule, chooseChanged, dealtVersion, holdsHint, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
+  audienceRule, chooseChanged, dealtVersion, floats, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
   pinViewports, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unmarkedSummary, type BlockLook,
 } from './ab-pin.js';
 import type { ReportSeen } from './ab-guard.js';
@@ -155,6 +155,46 @@ test('a pinned visit is used when every page view says preview; consent and trac
   // Nothing marked at all, or nothing to read: stops.
   assert.equal(reportsCheck([seen('no-mark', ['consent']), seen('no-mark', ['track'])]), 'none of the 2 report(s) of the visit marked as a preview');
   assert.equal(reportsCheck([]), "no report of the visit to read the preview mark from (the tool's script may have changed)");
+});
+
+test('a visit\'s reports in one line for the survey: marked, another kind with no field, stopping and why', () => {
+  const gruns = [seen('preview', ['page_view']), seen('no-mark', ['consent']), seen('no-mark', ['custom_event', 'track']), seen('preview', ['page_view'])];
+  assert.equal(reportsLine(gruns), 'reports: 4, 2 marked as a preview, 2 of another kind with no preview field, 0 stopping');
+  assert.equal(reportsLine([...gruns, seen('no-mark', ['page_view']), seen('no-body', [])]), 'reports: 6, 2 marked as a preview, 2 of another kind with no preview field, 2 stopping (page_view, no event named)');
+});
+
+test('a bar under a name we do not know floats over the page; a section in its flow is the page\'s own', () => {
+  for (const position of ['fixed', 'sticky', 'absolute']) assert.equal(floats({ position }), true, position);
+  // Gruns, 9 Dec 2026: the buy box a test changes, static, 2128 pixels tall.
+  for (const position of ['static', 'relative']) assert.equal(floats({ position }), false, position);
+});
+
+test('a survey never stops; its table lists every visit, PASS or FAIL with every check, and counts by check', () => {
+  const run = new PinRun(8, new Map(), true);
+  run.stop('reports: 1 of 4 report(s) of the visit not marked as a preview');
+  assert.equal(run.stopped, null);
+  assert.equal(run.visitsLeft('shop.test'), 8);
+  const at = { host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const };
+  run.noteSurvey({ ...at, what: 'version 1 of 2', problems: [], details: ['reports: 4, 4 marked as a preview, 0 of another kind with no preview field, 0 stopping'] });
+  run.noteSurvey({ ...at, what: 'version 2 of 2', problems: ['bar: preview bar not removed: 1 element(s) named like the preview bar', 'reports: 1 of 4 report(s)'], details: ['may be the bar: #x · fixed · 0,0 1440x40'] });
+  run.noteSurvey({ ...at, what: 'which blocks', problems: [], details: ['1 block(s) the test changes would be pictured'] });
+  run.noteSurvey({ host: 'other.test', url: 'https://other.test/\n::error::x', vp: 'mobile', what: 'version 1 of 2', problems: ['reports: none of the 2 report(s) of the visit marked as a preview'], details: [] });
+  const lines = surveyLines(run.surveyed);
+  assert.equal(lines[0], '::notice title=Pinning survey::3 pinned visit(s) on 2 store(s): 1 passed every check, 2 failed one or more. The end of the log lists every check.');
+  assert.ok(lines.includes('  https://shop.test/ (desktop)'));
+  assert.ok(lines.includes('    version 1 of 2: PASS'));
+  assert.ok(lines.some((l) => l.startsWith('    version 2 of 2: FAIL bar: preview bar not removed') && l.includes(' | reports: 1 of 4')));
+  assert.ok(lines.includes('      may be the bar: #x · fixed · 0,0 1440x40'));
+  assert.ok(lines.includes('    which blocks: PASS'));
+  assert.equal(lines.at(-1), '  Failed, by check: bar 1 time(s) on 1 store(s); reports 2 time(s) on 2 store(s)');
+  // Whatever a store's page holds never starts a line or breaks one.
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
+  assert.equal(surveyLines([]).at(-1), '  No pinned test was surveyed.');
+  // Not a survey: one failed check stops the run, every store included.
+  const real = new PinRun(8);
+  real.stop('why');
+  assert.equal(real.stopped, 'why');
+  assert.equal(real.visitsLeft('other.test'), 0);
 });
 
 test('reports not all marked: flagged once, every report listed with why, never its body', () => {

@@ -13,6 +13,10 @@
 // last (one per version and width). A device rule decides the widths; any other audience rule (a country, say) is
 // written to the ledger as the reason the test is skipped, and the test is never asked for. A pinned test that was not
 // visited because pinning had stopped earlier in the run gets its try back (notReallyTried).
+//
+// A survey (ab-capture --survey) asks only for pinned tests: every one not pictured yet, also one tried today or given
+// up, on the same pages and within the same limits a day (two pages a store, a page visited today again not counted
+// twice, eight pinned visits a store). Its ledger lines are never tries: only their visits and pages count for the day.
 import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
 import { audienceRule, PIN_STOPPED, pinCheck, pinViewports } from './ab-pin.js';
 import { classPlan, runsHere, versionPlans } from './ab-versions.js';
@@ -52,6 +56,11 @@ export type CaptureTry = {
   kept?: boolean;
   /** Visits made to picture this test's pinned versions (AB-09). Absent when none was made. */
   visits?: number;
+  /**
+   * A survey's line (ab-capture --survey): never a try, and nothing it made was kept. Its visits count against the
+   * store's pinned visits for the day, and its page against the store's pages for the day.
+   */
+  survey?: true;
 };
 
 /** A page to capture, for these tests. */
@@ -154,6 +163,8 @@ export function planCaptures(input: {
   limits?: typeof AB_CAPTURE_LIMITS;
   /** Tests whose versions need the tool are wanted too (ab-capture --pin). */
   pin?: boolean;
+  /** A survey (ab-capture --survey): pinned tests only, tried today or given up too (see the top of this file). */
+  survey?: boolean;
   /** When, for the ledger lines of tests skipped (skips). Default: the start of `day`. */
   at?: string;
 }): CapturePlan {
@@ -162,17 +173,19 @@ export function planCaptures(input: {
   const notes: string[] = [];
   const asks: CaptureAsk[] = [];
   const skips: CaptureTry[] = [];
-  // Tries that never happened are left out (notReallyTried).
-  const tries = input.tries.filter((t) => !notReallyTried(t));
-  const used = visitsToday(tries, input.day);
+  // Tries that never happened are left out (notReallyTried). A survey's lines are never tries, but their visits and
+  // pages count for the day.
+  const lines = input.tries.filter((t) => !notReallyTried(t));
+  const tries = lines.filter((t) => !t.survey);
+  const used = visitsToday(lines, input.day);
   const knownBy = new Map<string, KnownPage[]>();
   for (const k of input.known) knownBy.set(plainHost(k.host), [...(knownBy.get(plainHost(k.host)) ?? []), k]);
   const triesBy = new Map<string, CaptureTry[]>();
   // The pages of each store tried today already count against its pages for the day, whichever run tried them.
   const todayBy = new Map<string, Set<string>>();
-  for (const t of tries) {
+  for (const t of lines) {
     const key = `${plainHost(t.host)} ${t.experimentId}`;
-    triesBy.set(key, [...(triesBy.get(key) ?? []), t]);
+    if (!t.survey) triesBy.set(key, [...(triesBy.get(key) ?? []), t]);
     if (t.day === input.day) todayBy.set(plainHost(t.host), (todayBy.get(plainHost(t.host)) ?? new Set()).add(plainUrl(t.url)));
   }
 
@@ -181,9 +194,9 @@ export function planCaptures(input: {
     const host = plainHost(o.host);
     if (!host || seen.has(host)) continue;
     seen.add(host);
-    const pinnable = input.pin ? pinnableTests(o) : [];
+    const pinnable = input.pin || input.survey ? pinnableTests(o) : [];
     const pins = new Set(pinnable.map((e) => e.id));
-    const tests = [...picturableTests(o), ...pinnable];
+    const tests = input.survey ? pinnable : [...picturableTests(o), ...pinnable];
     if (!tests.length || !o.reading) continue;
     if (input.blocked?.(host)) {
       notes.push(`${host}: on the block list, left alone`);
@@ -193,6 +206,7 @@ export function planCaptures(input: {
     const wanted = tests.filter((e) => {
       const tried = triesBy.get(`${host} ${e.id}`) ?? [];
       if (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e))) counts.pictured++;
+      else if (input.survey) return true;
       else if (tried.some((t) => t.day === input.day)) counts.today++;
       else if (tried.length >= limits.tries) counts.givenUp++;
       else return true;
@@ -225,17 +239,24 @@ export function planCaptures(input: {
       pinned: new Set(askable.filter((e) => pins.has(e.id) && runsHere(e.pages, url)).map((e) => e.id)),
     }));
     const left = new Set(askable.map((e) => e.id));
-    let taken = todayBy.get(host)?.size ?? 0;
+    const today = todayBy.get(host) ?? new Set<string>();
+    let taken = today.size;
     let budget = Math.max(0, limits.pinnedVisitsPerStore - (used.get(host) ?? 0));
     for (const { url, ids, pinned } of reach) {
-      if (!left.size || taken >= limits.pagesPerStore) break;
+      if (!left.size) break;
+      // A survey may go back to a page visited today: that is not one more page of the store's day.
+      const again = !!input.survey && today.has(plainUrl(url));
+      if (!again && taken >= limits.pagesPerStore) {
+        if (input.survey) continue;
+        break;
+      }
       const these = askable.filter((e) => left.has(e.id) && !pins.has(e.id) && ids.has(e.id));
       // One pinned test a page, while the store's pinned visits for the day last.
       const pin = askable.find((e) => left.has(e.id) && pinned.has(e.id) && pinnedVisits(e) <= budget);
       if (!these.length && !pin) continue;
       const ask = (e: AbExperiment, pinnedHere: boolean) => ({ experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinnedHere ? { pinned: true } : {}) });
       asks.push({ host, url, tests: [...these.map((e) => ask(e, false)), ...(pin ? [ask(pin, true)] : [])] });
-      taken++;
+      if (!again) taken++;
       for (const e of these) left.delete(e.id);
       if (pin) {
         left.delete(pin.id);
