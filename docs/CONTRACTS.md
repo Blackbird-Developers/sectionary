@@ -536,6 +536,34 @@ AB-08.
   for the test (`visits`), and a test whose audience rule the crawler never
   gets round is written down as `skipped`, with the rule as the reason.
 
+### Pages of a redirect or template test (additive)
+
+A test that sends visitors to another address, or shows another template or
+theme of the page, changes no block of the capture: what changes is the whole
+page. `ab-capture --pin` pictures it another way (AB-09, Ben, 9 December 2026):
+each version's page is opened by its own address (the redirect's destination,
+the page with `?view=<template>`, the page with Shopify's theme preview), in a
+browser of the crawler's own with the testing tool's script kept off the page,
+so the tool deals no version and is told of no visit, and the first screen is
+pictured at each width. robots.txt holds as for every page: Shopify's own file
+leaves out its theme previews, so a theme test is pictured only where a store
+allows them.
+
+- `abPages[]` on the manifest (additive) holds one `ManifestAbPage` per
+  version and viewport, on the manifest of the page the test runs on (a
+  redirect's "from" page): the tool's `experimentId` and `variationId` (never
+  shown), `viewport`, `kind` (`redirect`, `template` or `theme`), `url` (the
+  address pictured), `original` (the version that leaves the visitor on the
+  page as it is), `file` (`versions/<d|m>-page-<test>-<n>.jpg`: eight hex
+  characters of a hash of the test's id, the version's place from 1; null when
+  the picture failed, with `error`), the screen's size in CSS pixels and the
+  page's title in that version (up to 200 characters). At most one such test
+  per page.
+- The image pipeline encodes them like block pictures and lists them in
+  `images.json`. The importer and the web app read them as they read
+  `abVersions` (Lane B and Lane C, after this contract): one picture per
+  version and viewport, for a test whose versions are other pages.
+
 ### What each version does (additive)
 
 Most versions change the page with their own code or styles, and a sentence of
