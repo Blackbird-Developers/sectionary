@@ -7,16 +7,23 @@
 // it was given up. The page for it: the first, in this order, where the capture would picture it (versionPlans,
 // the same rules the capture itself follows, at either width): the store's home page, the pages Blimp captured
 // before, then a page the test's own rules name exactly. One page can do for several tests.
+//
+// With --pin (AB-09), a live content test whose versions need the tool is wanted too (src/ab-pin.ts pinCheck): one such
+// test a page, on the first of those pages its rules certainly take in, while the store's pinned visits for the day
+// last (one per version and width). A device rule decides the widths; any other audience rule (a country, say) is
+// written to the ledger as the reason the test is skipped, and the test is never asked for.
 import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
-import { classPlan, versionPlans } from './ab-versions.js';
+import { audienceRule, pinCheck, pinViewports } from './ab-pin.js';
+import { classPlan, runsHere, versionPlans } from './ab-versions.js';
 
 const VIEWPORTS = ['desktop', 'mobile'] as const;
 
 /**
- * The most it asks for: pages of one store in a day (the bot page says two), pages in one run, and tries for one
- * test (never two on one day).
+ * The most it asks for: pages of one store in a day (the bot page says two), pages in one run, tries for one test
+ * (never two on one day), and with --pin, visits to one store in a day to picture pinned versions (one per version
+ * and width, so two tests of two versions at both widths), counted in the ledger's `visits`.
  */
-export const AB_CAPTURE_LIMITS = { pagesPerStore: 2, pages: 40, tries: 2 };
+export const AB_CAPTURE_LIMITS = { pagesPerStore: 2, pages: 40, tries: 2, pinnedVisitsPerStore: 8 };
 
 /** One picture a capture made of one version (a manifest's abVersions entry that has a file). */
 export type Shot = { experimentId: string; variationId: string };
@@ -42,13 +49,15 @@ export type CaptureTry = {
   reason?: string;
   /** Whether the new capture was kept: only one that pictured a version replaces the page's last capture. */
   kept?: boolean;
+  /** Visits made to picture this test's pinned versions (AB-09). Absent when none was made. */
+  visits?: number;
 };
 
 /** A page to capture, for these tests. */
 export type CaptureAsk = {
   host: string;
   url: string;
-  tests: { experimentId: string; name: string | null; variations: string[] }[];
+  tests: { experimentId: string; name: string | null; variations: string[]; pinned?: boolean }[];
 };
 
 export type CapturePlan = {
@@ -59,6 +68,8 @@ export type CapturePlan = {
    */
   counts: { pictured: number; givenUp: number; today: number; nowhere: number; later: number };
   notes: string[];
+  /** Ledger lines for tests skipped without a visit: with --pin, a test whose audience the crawler never gets round. */
+  skips: CaptureTry[];
 };
 
 export const plainHost = (h: string) => h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '');
@@ -82,6 +93,22 @@ export function picturableTests(o: AbObservation): AbExperiment[] {
   if (o.status !== 'ok' || !o.reading) return [];
   return o.reading.experiments.filter((e) => !e.preview && e.type === 'content' && 'plan' in classPlan(e));
 }
+
+/** With --pin: a store's live tests whose versions need the tool, which a capture could picture by pinning them (src/ab-pin.ts). */
+export function pinnableTests(o: AbObservation): AbExperiment[] {
+  if (o.status !== 'ok' || !o.reading) return [];
+  return o.reading.experiments.filter((e) => 'ok' in pinCheck(e));
+}
+
+/** Pinned visits each store had on this day, as the ledger counts them. */
+export function visitsToday(tries: CaptureTry[], day: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const t of tries) if (t.day === day && t.visits) out.set(plainHost(t.host), (out.get(plainHost(t.host)) ?? 0) + t.visits);
+  return out;
+}
+
+/** The visits a pinned test takes: one per version, at each width it runs at. */
+export const pinnedVisits = (e: AbExperiment) => e.variations.length * pinViewports(e).length;
 
 /** Every version of the test has a picture in these. */
 export const picturesAll = (shots: Shot[], e: Pick<AbExperiment, 'id' | 'variations'>) =>
@@ -116,11 +143,17 @@ export function planCaptures(input: {
   day: string;
   blocked?: (host: string) => boolean;
   limits?: typeof AB_CAPTURE_LIMITS;
+  /** Tests whose versions need the tool are wanted too (ab-capture --pin). */
+  pin?: boolean;
+  /** When, for the ledger lines of tests skipped (skips). Default: the start of `day`. */
+  at?: string;
 }): CapturePlan {
   const limits = input.limits ?? AB_CAPTURE_LIMITS;
   const counts = { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 };
   const notes: string[] = [];
   const asks: CaptureAsk[] = [];
+  const skips: CaptureTry[] = [];
+  const used = visitsToday(input.tries, input.day);
   const knownBy = new Map<string, KnownPage[]>();
   for (const k of input.known) knownBy.set(plainHost(k.host), [...(knownBy.get(plainHost(k.host)) ?? []), k]);
   const triesBy = new Map<string, CaptureTry[]>();
@@ -137,7 +170,9 @@ export function planCaptures(input: {
     const host = plainHost(o.host);
     if (!host || seen.has(host)) continue;
     seen.add(host);
-    const tests = picturableTests(o);
+    const pinnable = input.pin ? pinnableTests(o) : [];
+    const pins = new Set(pinnable.map((e) => e.id));
+    const tests = [...picturableTests(o), ...pinnable];
     if (!tests.length || !o.reading) continue;
     if (input.blocked?.(host)) {
       notes.push(`${host}: on the block list, left alone`);
@@ -152,30 +187,52 @@ export function planCaptures(input: {
       else return true;
       return false;
     });
-    if (!wanted.length) continue;
+    // A pinned test's audience is never got round (docs/AB-PINNING.md): a rule other than a device, or devices the
+    // crawler does not take, is written down as the reason, and the test is not asked for.
+    const askable = wanted.filter((e) => {
+      if (!pins.has(e.id)) return true;
+      const rule = audienceRule(e) ?? (pinViewports(e).length ? null : `audience: ${e.audience.devices.join(', ')} only, a width the crawler does not take`);
+      if (!rule) return true;
+      skips.push({ day: input.day, at: input.at ?? `${input.day}T00:00:00.000Z`, host, experimentId: e.id, url: `https://${host}/`, outcome: 'skipped', pictures: 0, reason: rule });
+      return false;
+    });
+    if (!askable.length) continue;
 
     // Where the capture would picture each wanted test, page by page, in the order they are tried.
     const reading = o.reading;
     const urls: string[] = [];
     const spelled = new Set<string>();
-    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...wanted.flatMap((e) => namedPages(e, host))]) {
+    for (const url of [`https://${host}/`, ...pages.map((p) => p.url).sort(), ...askable.flatMap((e) => namedPages(e, host))]) {
       if (spelled.has(plainUrl(url))) continue;
       spelled.add(plainUrl(url));
       urls.push(url);
     }
-    const reach = urls.map((url) => ({ url, ids: new Set(VIEWPORTS.flatMap((vp) => versionPlans(reading, vp, url).plans.map((p) => p.experimentId))) }));
-    const left = new Set(wanted.map((e) => e.id));
+    const reach = urls.map((url) => ({
+      url,
+      ids: new Set(VIEWPORTS.flatMap((vp) => versionPlans(reading, vp, url).plans.map((p) => p.experimentId))),
+      // Pinned where its page rules certainly take the page in, as the capture checks again (src/ab-pin.ts pinnableHere).
+      pinned: new Set(askable.filter((e) => pins.has(e.id) && runsHere(e.pages, url)).map((e) => e.id)),
+    }));
+    const left = new Set(askable.map((e) => e.id));
     let taken = todayBy.get(host)?.size ?? 0;
-    for (const { url, ids } of reach) {
+    let budget = Math.max(0, limits.pinnedVisitsPerStore - (used.get(host) ?? 0));
+    for (const { url, ids, pinned } of reach) {
       if (!left.size || taken >= limits.pagesPerStore) break;
-      const these = wanted.filter((e) => left.has(e.id) && ids.has(e.id));
-      if (!these.length) continue;
-      asks.push({ host, url, tests: these.map((e) => ({ experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id) })) });
+      const these = askable.filter((e) => left.has(e.id) && !pins.has(e.id) && ids.has(e.id));
+      // One pinned test a page, while the store's pinned visits for the day last.
+      const pin = askable.find((e) => left.has(e.id) && pinned.has(e.id) && pinnedVisits(e) <= budget);
+      if (!these.length && !pin) continue;
+      const ask = (e: AbExperiment, pinnedHere: boolean) => ({ experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinnedHere ? { pinned: true } : {}) });
+      asks.push({ host, url, tests: [...these.map((e) => ask(e, false)), ...(pin ? [ask(pin, true)] : [])] });
       taken++;
       for (const e of these) left.delete(e.id);
+      if (pin) {
+        left.delete(pin.id);
+        budget -= pinnedVisits(pin);
+      }
     }
     for (const id of left) {
-      if (reach.some((r) => r.ids.has(id))) counts.later++;
+      if (reach.some((r) => r.ids.has(id) || r.pinned.has(id))) counts.later++;
       else counts.nowhere++;
     }
   }
@@ -185,7 +242,7 @@ export function planCaptures(input: {
     counts.later += cut.reduce((n, a) => n + a.tests.length, 0);
     notes.push(`${cut.length} more page(s) left for the next run`);
   }
-  return { asks, counts, notes };
+  return { asks, counts, notes, skips };
 }
 
 /** What a capture made of one page, as src/ab-capture.ts reads it back. */
@@ -197,6 +254,8 @@ export type CaptureDone = {
   notes: string[];
   /** The version pictures in the new manifest. */
   shots: Shot[];
+  /** Visits made to picture pinned versions (AB-09): counted on the line of the test pinned. */
+  visits?: number;
 };
 
 /** One ledger line for each test the page was asked for. */
@@ -204,7 +263,7 @@ export function judgeCapture(ask: CaptureAsk, done: CaptureDone, when: Date): Ca
   const day = when.toISOString().slice(0, 10);
   const at = when.toISOString();
   return ask.tests.map((t): CaptureTry => {
-    const base = { day, at, host: ask.host, experimentId: t.experimentId, url: ask.url };
+    const base = { day, at, host: ask.host, experimentId: t.experimentId, url: ask.url, ...(t.pinned && done.visits ? { visits: done.visits } : {}) };
     if (done.status === 'skipped') return { ...base, outcome: 'skipped', pictures: 0, reason: done.reason ?? 'not asked for' };
     if (done.status === 'failed' || done.blocks === 0) return { ...base, outcome: 'failed', pictures: 0, reason: done.reason ?? 'no block could be captured' };
     const mine = done.shots.filter((s) => s.experimentId === t.experimentId);
