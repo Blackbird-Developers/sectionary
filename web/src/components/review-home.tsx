@@ -35,6 +35,10 @@ export function ReviewHome() {
           </li>
         ))}
       </ul>
+      <p className="text-[13px] text-muted-foreground">
+        Someone wrote in to see or delete their data?{" "}
+        <Link href="/review/accounts" className="text-link underline-offset-4 hover:underline">Accounts</Link>
+      </p>
       {/* Instant retakes (migration 0035): a toast when one is done, wherever in Review you are. */}
       <RetakeWatcher />
     </div>

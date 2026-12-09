@@ -5,7 +5,8 @@ import { cookies, headers } from "next/headers";
 import { currentUser, EMAIL_COOKIE, emailAskedHere, endOtherSessions, finishTwoStep, rememberSignIn, safeNext, signInStartedHere, signOut, signOutEverywhere, startSession, takeNext } from "@/server/auth";
 import { AuthError, sendMagicLink, userFromAccessToken, verifyCode, verifyTokenHash } from "@/server/supabase-auth";
 import { portalUrl } from "@/server/paddle";
-import { beginSetup, confirmSetup, disable, regenerateRecoveryCodes, TwoStepCodeError } from "@/server/two-step";
+import { beginSetup, checkCode, confirmSetup, disable, regenerateRecoveryCodes, TwoStepCodeError } from "@/server/two-step";
+import { deleteAccount, DeletionError, deletionConfigured, liveSubscription } from "@/server/account-deletion";
 import { TwoStepError } from "@/server/totp";
 import { revalidatePath } from "next/cache";
 import { clientIp, hit, limitKey, RateLimitError } from "@/server/rate-limit";
@@ -54,7 +55,7 @@ export type SignInState =
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const message = (error: unknown) => {
-  if (error instanceof AuthError || error instanceof TwoStepCodeError || error instanceof TwoStepError || error instanceof RateLimitError || error instanceof ApiKeyError) return error.message;
+  if (error instanceof AuthError || error instanceof TwoStepCodeError || error instanceof TwoStepError || error instanceof RateLimitError || error instanceof ApiKeyError || error instanceof DeletionError) return error.message;
   console.error("[auth]", error);
   return "Something went wrong on our side. Try again in a minute.";
 };
@@ -324,4 +325,57 @@ export async function saveOnboardingAction(answers: { role: string | null; pages
     console.error("[onboarding]", error);
     return { ok: false };
   }
+}
+
+// ---------------------------------------------------------------- deleting the account (migration 40)
+
+export type DeleteState =
+  | { status: "idle" }
+  | { status: "sent" }
+  | { status: "error"; message: string; step: "start" | "code" };
+
+const CANCEL_FIRST = "Cancel your plan first, under Your plan above. Once the cancellation is booked you can delete the account.";
+
+/**
+ * Step 1: a code to the account's own address, so a session left open on someone else's computer cannot delete
+ * the account. The same email as signing in (Supabase sends it); only its six-digit code is used here.
+ */
+export async function requestDeleteCode(_prev: DeleteState, _form: FormData): Promise<DeleteState> {
+  void _form;
+  const user = await currentUser();
+  if (!user) return { status: "error", message: "Sign in again first.", step: "start" };
+  if (liveSubscription(user)) return { status: "error", message: CANCEL_FIRST, step: "start" };
+  if (!deletionConfigured()) return { status: "error", message: "Deleting accounts is not switched on for this deployment yet. Write to us and we'll do it.", step: "start" };
+  try {
+    await hit(await emailLimits(user.email), "Too many emails for now. Wait a few minutes, then try again.");
+    await sendMagicLink(user.email);
+    return { status: "sent" };
+  } catch (error) {
+    return { status: "error", message: message(error), step: "start" };
+  }
+}
+
+/**
+ * Step 2: the code from that email, and the authenticator code when two-step is on, then the delete. The
+ * authenticator code is checked first: a wrong one uses nothing up, while the email code works once.
+ * Every session goes with the account; this browser's cookies are cleared and it lands on the home page.
+ */
+export async function deleteAccountAction(_prev: DeleteState, form: FormData): Promise<DeleteState> {
+  const user = await currentUser();
+  if (!user) return { status: "error", message: "Sign in again first.", step: "start" };
+  try {
+    await hit(await codeLimits(user.email), "Too many tries for now. Wait a few minutes, then try again.");
+    if (user.twoStepSince) {
+      await hit(accountCodeLimits(user.id));
+      await checkCode(user.id, String(form.get("two_step_code") ?? ""));
+    }
+    const verified = await verifyCode(user.email, String(form.get("code") ?? ""));
+    if (verified.id !== user.id) throw new AuthError("That code is for a different account. Ask for a new one.", "INVALID");
+    const outcome = await deleteAccount(user, { kind: "self" });
+    if (outcome === "live_subscription") return { status: "error", message: CANCEL_FIRST, step: "start" };
+  } catch (error) {
+    return { status: "error", message: message(error), step: "code" };
+  }
+  await signOut();
+  redirect("/?account=deleted");
 }
