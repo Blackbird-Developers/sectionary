@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useId, useState } from "react";
+import { useActionState, useId, useState, useTransition } from "react";
 import { deleteAccountAction, requestDeleteCode, type DeleteState } from "@/app/(app)/account/actions";
 import { Button } from "@/components/ui/button";
 import { field } from "@/components/sign-in-form";
@@ -40,15 +40,20 @@ export function DeleteAccountCard({ email, twoStep, paidPlan }: Props) {
 
 function Steps({ email, twoStep, onCancel }: { email: string; twoStep: boolean; onCancel: () => void }) {
   const [sent, send, sending] = useActionState(requestDeleteCode, idle);
-  const [result, remove, removing] = useActionState(deleteAccountAction, idle);
+  const [result, setResult] = useState<DeleteState>(idle);
+  const [removing, startRemoving] = useTransition();
   const id = useId();
-  const deleted = result.status === "deleted";
-  useEffect(() => {
-    // In full, so the header and everything else forget the deleted account (as Log out does in account-menu.tsx).
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a soft navigation would keep the deleted account in memory
-    if (deleted) window.location.assign("/?account=deleted");
-  }, [deleted]);
-  if (deleted) return <p role="status" className="text-[13px] text-muted-foreground">Your account is deleted. Taking you to the home page…</p>;
+  // The home page loads in full straight from here, as Log out does in account-menu.tsx, so the header and everything
+  // else forget the deleted account. Not from an effect on the result: the action signs out, Next.js then re-renders
+  // /account as the sign-in form in the same response, and this card is gone before an effect could run (9 Dec 2026).
+  const remove = (form: FormData) =>
+    startRemoving(async () => {
+      const outcome = await deleteAccountAction(idle, form);
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a soft navigation would keep the deleted account in memory
+      if (outcome.status === "deleted") window.location.assign("/?account=deleted");
+      setResult(outcome);
+    });
+  if (result.status === "deleted") return <p role="status" className="text-[13px] text-muted-foreground">Your account is deleted. Taking you to the home page…</p>;
   // Back to the first step when the code step says to start again (a plan that is live after all).
   const codeStep = sent.status === "sent" && !(result.status === "error" && result.step === "start");
   const startError = sent.status === "error" ? sent.message : result.status === "error" && result.step === "start" ? result.message : null;
