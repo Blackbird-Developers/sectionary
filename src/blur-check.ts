@@ -2,7 +2,7 @@
 // it with the people blurred (src/people-blur.ts) and once more with --no-blur-people, and a page shows every block
 // side by side: the original, the blurred picture, and the text the importer would store for it (a layout note for
 // reviews, testimonials and customer galleries, platform/src/people-scrub.ts). Reviews and customer blocks come first,
-// each with three questions to score (a name readable? a face visible? the layout still clear?), kept in the browser
+// each with four questions to score (a name readable? a face visible? the layout still clear? a child shown?), kept in the browser
 // and downloadable as a CSV: the staff pilot's sheet.
 //
 //   npm run blur-check -- https://nativepet.com/products/cat-hairball
@@ -11,6 +11,9 @@
 // Then open <out>/compare.html in a browser. Nothing is imported and nothing leaves this machine: the captures stay in
 // <out> (git-ignored under _tmp/). The two visits go through the crawler's own rules (robots.txt, the block list, one
 // request a second per host), so a page costs the store two visits.
+//
+// It reads the importer's scrub from platform/, so it needs platform's packages (npm ci in platform/) and stays out of
+// the crawler's type check (tsconfig.json), which runs without them; web/scripts/people-acceptance.mts covers that code.
 
 import { spawnSync } from 'node:child_process';
 import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
