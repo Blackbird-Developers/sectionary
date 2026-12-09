@@ -332,6 +332,8 @@ export async function saveOnboardingAction(answers: { role: string | null; pages
 export type DeleteState =
   | { status: "idle" }
   | { status: "sent" }
+  /** Done: the card loads the home page in full (delete-account-card.tsx), so nothing on it keeps the old account. */
+  | { status: "deleted" }
   | { status: "error"; message: string; step: "start" | "code" };
 
 const CANCEL_FIRST = "Cancel your plan first, under Your plan above. Once the cancellation is booked you can delete the account.";
@@ -358,7 +360,9 @@ export async function requestDeleteCode(_prev: DeleteState, _form: FormData): Pr
 /**
  * Step 2: the code from that email, and the authenticator code when two-step is on, then the delete. The
  * authenticator code is checked first: a wrong one uses nothing up, while the email code works once.
- * Every session goes with the account; this browser's cookies are cleared and it lands on the home page.
+ * Every session goes with the account and this browser's cookies are cleared. No redirect here: a redirect from an
+ * action is an in-app navigation, and the header would keep showing the account it loaded (lib/account.ts loads it
+ * once per page load). The card loads the home page in full instead, as Log out does.
  */
 export async function deleteAccountAction(_prev: DeleteState, form: FormData): Promise<DeleteState> {
   const user = await currentUser();
@@ -377,5 +381,5 @@ export async function deleteAccountAction(_prev: DeleteState, form: FormData): P
     return { status: "error", message: message(error), step: "code" };
   }
   await signOut();
-  redirect("/?account=deleted");
+  return { status: "deleted" };
 }
