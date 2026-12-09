@@ -481,9 +481,14 @@ swaps, such as Sisterly's headline test), the capture shows each version in
 its own browser after the block pictures, takes a picture of each block that
 changes, and puts the page back as the tool left it (`src/ab-versions.ts`).
 No second visit and no request: the tool's script is the one the page loaded,
-kept by the browser, and none of the tool's code runs again. A test whose
-versions need the tool's own code is left alone; other tools wait for AB-08.
-`--no-ab-versions` turns the step off.
+kept by the browser, and none of the tool's code runs again.
+`--no-ab-versions` turns the step off. A test whose versions need the tool's
+own code is pictured the other way, and only when asked for (AB-09,
+`ab-capture --pin`): the page is opened once per version with the tool's
+preview link, marked as a preview so the store's results leave the visit out
+(`docs/AB-PINNING.md`), and the blocks of the capture that the version changes
+are pictured. Both ways write the same fields, below. Other tools wait for
+AB-08.
 
 - `abVersions[]` on the manifest (additive) holds one `ManifestAbVersion` per
   picture: the tool's `experimentId` and `variationId` (never shown), the
