@@ -87,8 +87,13 @@ width is captured as usual.
 - **Before a visit.** The tool's script the captured page loaded must still read
   `ig-preview` and `igTg` and still put a preview mark in its reports, or the
   test is not visited ("script changed").
-- **During a visit.** Every report of the visit the guard stops must carry the
-  preview mark, at least one must be seen, `igTg` must be gone from the address,
+- **During a visit.** The reports of the visit the guard stops must show a
+  preview: at least one marked, every page view marked, none that says it is
+  not a preview and none the guard could not read. Other kinds of report
+  (consent, tracking events) never carry the mark and may go without it: on
+  Gruns, 9 December 2026, the 3 page views of a pinned visit were marked and
+  its 27 consent and tracking reports had no preview field at all, and none
+  said "not a preview". `igTg` must be gone from the address,
   and no preview bar may be left on the page. A bar by one of the names in
   `src/ab-tools.ts` is hidden; one that will not hide fails. When none by those
   names is there, something named like the bar ("intelligems", "preview",
@@ -115,12 +120,12 @@ width is captured as usual.
   the run ends with a flag too (Ben, 9 December 2026, after Ilia: 3 of 6
   reports not marked): a warning on the run's page, and at the end of the log
   every report of that visit, in the order the guard stopped it, with what it
-  says about preview (marked, says it is not a preview, no preview mark, not
-  readable, no body), its address without the query, which layer stopped it,
-  its content type, its size and the kinds of event it names. Never its body.
-  "No preview mark" may be another kind of report that never carries the
-  field; "says it is not a preview" means the tool counted the visit as a
-  shopper's. The rule itself is unchanged: such a visit is never used.
+  says about preview and whether it stopped the visit (marked; no preview
+  field, allowed; or STOPS: a page view with no preview mark, says it is not a
+  preview, not readable, no body, no kind of event named), its address without
+  the query, which layer stopped it, its content type, its size and the kinds
+  of event it names. Never its body. "Says it is not a preview" means the tool
+  counted the visit as a shopper's.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that

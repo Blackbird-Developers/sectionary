@@ -14,7 +14,9 @@
 //     (src/ab-tools.ts) is hidden, and one that will not hide, or something named like it that the capture's own
 //     page did not have, stops pinning; no bar at all is clean (9 Dec 2026, the first run's stores showed none);
 //   - the script must still read ig-preview and igTg and still mark what it reports as a preview: pinSupport before
-//     any visit, and in each visit, before any picture, every report it tried to send says preview (previewMarked);
+//     any visit, and in each visit, before any picture, its reports show a preview (reportsCheck): every page view
+//     marked, none that says it is not a preview, none the guard could not read; other kinds that never carry the
+//     mark (consent, tracking events) may go without it (9 Dec 2026, Gruns' log);
 //   - a test's audience is never got round: a device rule decides the widths visited, any other rule is written
 //     down and the test left alone (audienceRule);
 //   - other live tests on the page are dealt a version as usual: only the blocks the pinned test changes are pictured
@@ -372,8 +374,8 @@ export class PinRun {
 
 // ---- Reports of a visit that were not all marked as a preview ----
 
-/** Where a visit's reports did not all say preview, and every report of it as the guard stopped it. */
-export type ReportsFlag = { host: string; url: string; vp: ViewportName; reports: ReportSeen[] };
+/** Where a visit's reports did not show a preview, why (reportsCheck), and every report of it as the guard stopped it. */
+export type ReportsFlag = { host: string; url: string; vp: ViewportName; reason: string; reports: ReportSeen[] };
 
 /** What each mark means, in the log's words. */
 export const MARK_WORDS: Record<PreviewMark, string> = {
@@ -384,39 +386,74 @@ export const MARK_WORDS: Record<PreviewMark, string> = {
   'no-body': 'with no body the browser could hand over',
 };
 
-/** The reports that lack the mark, counted by why: "2 with no preview mark, 1 says it is not a preview". */
+/** The name Intelligems gives the report of a page view: the one report that always carries the preview mark. */
+const PAGE_VIEW = /^page_?view$/i;
+
+/** True for a report of a page view (it names the event). */
+export const isPageView = (r: ReportSeen): boolean => r.events.some((e) => PAGE_VIEW.test(e));
+
+/**
+ * Why one report stops a pinned visit, in the log's words, or null when it lets it go on. Marked: goes on. Says it is
+ * not a preview, or a body the guard could not read: stops. With no preview field: a page view stops, and so does a
+ * report that names no kind of event; another kind goes on, because those never carry the field. On Gruns (9 Dec
+ * 2026) the 3 page views of a pinned visit were marked and its 27 consent and tracking reports had no field at all.
+ */
+export function reportStops(r: ReportSeen): string | null {
+  if (r.mark === 'preview') return null;
+  if (r.mark !== 'no-mark') return MARK_WORDS[r.mark];
+  if (isPageView(r)) return 'a page view with no preview mark';
+  return r.events.length ? null : 'with no preview mark and no kind of event named';
+}
+
+/** The reports that stop a visit, counted by why: "2 a page view with no preview mark, 1 says it is not a preview". */
 export function unmarkedSummary(reports: ReportSeen[]): string {
-  const counts = new Map<PreviewMark, number>();
-  for (const r of reports) if (r.mark !== 'preview') counts.set(r.mark, (counts.get(r.mark) ?? 0) + 1);
-  return [...counts].map(([mark, n]) => `${n} ${MARK_WORDS[mark]}`).join(', ');
+  const counts = new Map<string, number>();
+  for (const r of reports) {
+    const why = reportStops(r);
+    if (why) counts.set(why, (counts.get(why) ?? 0) + 1);
+  }
+  return [...counts].map(([why, n]) => `${n} ${why}`).join(', ');
+}
+
+/**
+ * Whether a visit's reports show it was a preview (Ben, 9 Dec 2026): at least one marked, and none that stops it
+ * (reportStops). Null when they do, else why not. The guard stops every report either way: this only decides whether
+ * the visit's pictures may be used.
+ */
+export function reportsCheck(reports: ReportSeen[]): string | null {
+  if (!reports.length) return "no report of the visit to read the preview mark from (the tool's script may have changed)";
+  const stops = reports.filter((r) => reportStops(r) !== null).length;
+  if (stops) return `${stops} of ${reports.length} report(s) of the visit not marked as a preview (${unmarkedSummary(reports)})`;
+  if (!reports.some((r) => r.mark === 'preview')) return `none of the ${reports.length} report(s) of the visit marked as a preview`;
+  return null;
 }
 
 /** How many reports a flag lists. */
 export const REPORTS_LISTED = 20;
 
 /**
- * The flag ab-capture prints at the end of a run stopped because a visit's reports were not all marked as a preview:
- * a GitHub annotation (only our words and the store's host), then every report of the visit, in the order stopped,
- * with what it says about preview and what tells its kind: never its body.
+ * The flag ab-capture prints at the end of a run stopped because a visit's reports did not show a preview
+ * (reportsCheck): a GitHub annotation (only our words and the store's host), then every report of the visit, in the
+ * order stopped, with what it says about preview, whether it stopped the visit, and what tells its kind: never its body.
  */
 export function previewReportLines(flag: ReportsFlag): string[] {
-  const off = flag.reports.filter((r) => r.mark !== 'preview').length;
   const lines = [
-    `::warning title=Reports not marked as a preview::${flag.host} (${flag.vp}): pinning stopped because ${off} of ${flag.reports.length} report(s) the testing tool tried to send did not say the visit was a preview. The guard stopped every one. The end of the log lists them.`,
+    `::warning title=Reports not marked as a preview::${flag.host} (${flag.vp}): pinning stopped because the reports the testing tool tried to send did not show the visit was a preview. The guard stopped every one. The end of the log lists them.`,
     '',
     'FLAG: reports not marked as a preview, so pinning stopped for this run. The guard stopped every report: none reached the testing tool.',
     `  Page:  ${logSafe(flag.url, 200)} (${flag.vp})`,
-    `  Why:   ${off} of ${flag.reports.length} report(s) ${unmarkedSummary(flag.reports) || 'not marked'}`,
+    `  Why:   ${logSafe(flag.reason, 200)}`,
     '  The reports of the visit, in the order the guard stopped them:',
   ];
   flag.reports.slice(0, REPORTS_LISTED).forEach((r, i) => {
-    const said = r.mark === 'preview' ? MARK_WORDS.preview : `NOT MARKED: ${MARK_WORDS[r.mark]}`;
+    const why = reportStops(r);
+    const said = why ? `STOPS: ${why}` : r.mark === 'preview' ? MARK_WORDS.preview : 'no preview field, allowed: not a page view';
     lines.push(`    ${i + 1}. ${said} · ${logSafe(r.method, 10)} ${logSafe(r.where, 80)} · stopped by ${r.how === 'route' ? 'the route' : "the browser's list"} · ${logSafe(r.type, 60) || 'no content type'} · ${r.bytes} bytes${r.events.length ? ` · events: ${r.events.map((e) => logSafe(e, 40)).join(', ')}` : ''}`);
   });
   if (flag.reports.length > REPORTS_LISTED) lines.push(`    and ${flag.reports.length - REPORTS_LISTED} more`);
   lines.push(
-    '  What it means: "no preview mark" may be another kind of report that never carries the field; "says it is not a',
-    '  preview" means the tool counted the visit as a shopper\'s; the other two, the guard could not read it (docs/AB-PINNING.md).',
+    '  What it means: a page view must say preview; other kinds (consent, tracking events) never carry the field and may go',
+    '  without it. "Says it is not a preview" means the tool counted the visit as a shopper\'s (docs/AB-PINNING.md).',
   );
   return lines;
 }

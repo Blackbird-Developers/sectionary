@@ -27,7 +27,7 @@ import type { ReportSeen, TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
   AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, widgetCss,
-  unmarkedSummary, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
+  reportsCheck, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import type { CollectResult } from './page-script.js';
@@ -94,7 +94,7 @@ export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits:
 type Shot = { file: string; width: number; height: number; text: string; error?: string };
 type Visit =
   | { ok: true; visited: true; looks: Record<string, BlockLook | undefined>; shots: Map<string, Shot>; people: BlurCount | null }
-  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] }; reports?: ReportSeen[] };
+  | { ok: false; visited: boolean; error: string; stop?: boolean; bar?: { reason: string; candidates: BarCandidate[] }; reports?: { reason: string; reports: ReportSeen[] } };
 
 const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `versions/${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}.jpg`;
 
@@ -104,7 +104,11 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
   // robots.txt and the block list, on the very address asked for.
   const verdict = await input.polite.allowed(url, input.lane);
   if (!verdict.ok) return { ok: false, visited: false, error: `not asked for (${verdict.reason})` };
-  if (!input.ask.run.take(input.host)) return { ok: false, visited: false, error: 'no pinned visit left for this store today' };
+  if (!input.ask.run.take(input.host)) {
+    // Stopped by another page's visit while this one waited: say so, not that the store ran out of visits.
+    const stopped = input.ask.run.stopped;
+    return { ok: false, visited: false, error: stopped ? `${PIN_STOPPED}: ${stopped}` : 'no pinned visit left for this store today' };
+  }
   let context: BrowserContext | null = null;
   let over = false;
   let timer: NodeJS.Timeout | undefined;
@@ -133,10 +137,9 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     // Before any picture: the visit was a preview, as the tool's own reports say, the tool read the version from the
     // address, and no preview bar is left on the page.
     const reports = [...made.reports.reports];
-    if (!reports.length) return stop("no report of the visit to read the preview mark from (the tool's script may have changed)");
-    const off = reports.filter((r) => r.mark !== 'preview').length;
-    // Each report is listed at the end of the run, with why it lacked the mark (PinRun.flagReports).
-    if (off) return { ...stop(`${off} of ${reports.length} report(s) of the visit not marked as a preview (${unmarkedSummary(reports)})`), reports };
+    const unmarked = reportsCheck(reports);
+    // Each report is listed at the end of the run, with why it stopped the visit (PinRun.flagReports).
+    if (unmarked) return reports.length ? { ...stop(unmarked), reports: { reason: unmarked, reports } } : stop(unmarked);
     if (new URL(page.url()).searchParams.has(PIN_VERSION_PARAM)) return stop(`the tool's script left ${PIN_VERSION_PARAM} in the address`);
     // A bar that is still there would be in the pictures: one by a name we know that will not hide, or, when none by
     // those names is on the page, something named like the bar (intelligems, preview, ig-) that the capture's own page
@@ -251,7 +254,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
       if (visit.stop) {
         ask.run.stop(visit.error);
         if (visit.bar) ask.run.flagBar({ host, url: input.pageUrl, vp, ...visit.bar });
-        if (visit.reports) ask.run.flagReports({ host, url: input.pageUrl, vp, reports: visit.reports });
+        if (visit.reports) ask.run.flagReports({ host, url: input.pageUrl, vp, ...visit.reports });
         notes.push(`${PIN_STOPPED}: ${visit.error}`);
       } else {
         notes.push(`version ${k + 1} of ${test.variations.length}: ${visit.error}; not pictured`);
