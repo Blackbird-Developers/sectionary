@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import postgres from "postgres";
+import { watchContent } from "./content-version.ts";
 
 type Pool = ReturnType<typeof postgres>;
 
@@ -37,7 +38,11 @@ export function database() {
   const url = databaseUrl();
   // DATABASE_POOL_MAX=1 for a local PGlite (platform/src/local-db.ts), which mixes up statements from parallel connections.
   const max = Number(process.env.DATABASE_POOL_MAX) || 4;
-  return globalThis.sectionarySql ??= openPool(url, max);
+  if (globalThis.sectionarySql) return globalThis.sectionarySql;
+  globalThis.sectionarySql = openPool(url, max);
+  // Cached answers go out of date when an approval or a takedown changes what visitors see (server/content-version.ts).
+  watchContent(globalThis.sectionarySql);
+  return globalThis.sectionarySql;
 }
 
 /**
@@ -188,15 +193,17 @@ export function pgArray(values: readonly string[]): string {
 
 /**
  * Headers for a public read that every visitor gets alike, like the wall's
- * first page. A CDN (Vercel's, or one put in front of AWS) keeps it for ten
- * minutes and then serves the old copy while it fetches a fresh one; on AWS
- * the server keeps it in memory by the same rule (server/response-cache.ts),
- * since /api/blocks takes the database two seconds or more to build. The
- * browser keeps it for two minutes, so a reload, Back, or switching Web /
- * Mobile and back does not ask again. Blocks only change when a capture is
- * imported, so ten minutes stale is fine.
+ * first page. The server keeps it in memory for ten minutes and drops it at
+ * once when an approval, a takedown or a hide changes what visitors see
+ * (server/response-cache.ts, server/content-version.ts), since /api/blocks
+ * takes the database two seconds or more to build. CloudFront keeps it for a
+ * minute, then serves the old copy while it fetches a fresh one from the
+ * server, which answers from memory; it had ten minutes, and nothing tells it
+ * of a decision, so an approval took that long more to show. The browser keeps
+ * it for a minute, so a reload, Back, or switching Web / Mobile and back does
+ * not ask again.
  */
-export const PUBLIC_CACHE = { "Cache-Control": "public, max-age=120, s-maxage=600, stale-while-revalidate=86400" };
+export const PUBLIC_CACHE = { "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=86400" };
 
 export function apiError(error: unknown) {
   // Nobody is waiting for this answer, and leaving a tab is no fault worth a log line.

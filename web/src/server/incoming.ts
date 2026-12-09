@@ -4,7 +4,7 @@ import { rebuildDesignSoon } from "@/server/design-rebuild";
 import { approveCapture, carriedLine, settleRetakes } from "@/server/recapture";
 import { OVERDUE_DAYS, openRetake, ReviewError, type Reviewer } from "@/server/reviews";
 import { shotOf, shotsOf, type StoredViewport } from "@/server/sites";
-import { refreshWallSoon } from "@/server/wall";
+import { contentChanged } from "@/server/content-version";
 import { isIssue, takedownChecks, type CaptureKey, type ReviewCheck } from "@/lib/review-rules";
 import type {
   BulkOutcome, CaptureStatus, IncomingCut, IncomingDetail, IncomingFinding, IncomingOutcome, IncomingPage, IncomingPile, IncomingRun, IncomingStore, IncomingSummary, IncomingView,
@@ -229,6 +229,8 @@ export async function decideCapture(by: Person, id: string, input: Record<string
   const note = text(input.note) || null;
   const confirmed = Array.isArray(input.confirm) ? input.confirm.filter((c): c is string => typeof c === "string") : [];
   const sql = database();
+  // Whether users see something else now: a capture made live, or the live one taken down.
+  let shown = false;
   const out = await sql.begin(async (tx): Promise<IncomingOutcome> => {
     const [first] = await tx`SELECT page_id FROM captures WHERE id=${id}`;
     if (!first) throw new ReviewError("No such capture.", 404, "NOT_FOUND");
@@ -243,6 +245,7 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     if (decision === "approve") {
       if (was === "approved") return { id, status: was, was, live: isLive, note: "It was already approved.", checks: [] };
       const done = (await approveCapture(tx, id, { label: by.label, id: by.id }, note))!;
+      shown = done.live;
       const carried = carriedLine(done.carried);
       return { id, status: "approved", was, live: done.live, checks: [], note: said([
         done.live ? "Approved: this is what users see of the page now." : "Approved. A newer approved capture of this page is the one users see.",
@@ -273,6 +276,7 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     const recorded = checks.map((k) => (k.confirm ? { ...k, overridden: true } : k));
     const status: CaptureStatus = decision === "retake" ? "retake" : "rejected";
     await tx`SELECT set_capture_status(${id}::uuid, ${status}::text, ${by.label}::text, ${by.id}::uuid, ${note}::text, ${JSON.stringify(recorded)}::text::jsonb)`;
+    shown = isLive;
     // A page retake this capture answered did not fix the page (migration 0029): the learner reads why.
     await settleRetakes(tx, id, decision === "retake" ? "retaken" : "rejected", note);
     // Who the retake waits for: the crawler, or a person when this page's retakes did not fix it before (migration 0030).
@@ -298,8 +302,8 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again.` : "Taken down: the page is not shown until a new capture is approved.",
     ]) };
   });
-  // What users see may have changed: the database marked the wall's set stale; ask for the rebuild the way wall requests do.
-  refreshWallSoon(sql);
+  // What users see changed: every server drops its cached lists, and the wall's set is rebuilt now (server/content-version.ts).
+  if (shown) contentChanged(sql);
   // And it listed the store for its design profile and the benchmarks: rebuilt a little after the last approval (design-rebuild.ts).
   rebuildDesignSoon();
   return out;
@@ -331,7 +335,8 @@ export async function approveClean(by: Person, input: Record<string, unknown>): 
     approved++;
     if (done.live) live++;
   }
-  if (approved) { refreshWallSoon(sql); rebuildDesignSoon(); }
+  if (live) contentChanged(sql);
+  if (approved) rebuildDesignSoon();
   const left = clean.length > BULK ? await sql`SELECT count(*)::int AS n FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
     WHERE c.review_status='pending' AND NOT (${FOUND(sql)} OR ${EMPTY(sql)} OR ${UNSURE(sql)})
       ${run != null ? sql`AND coalesce(c.import_run, '')=${run}` : sql``} ${host ? sql`AND s.host=${host}` : sql``}`.then((r) => r[0].n as number) : 0;
