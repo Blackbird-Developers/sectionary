@@ -1,0 +1,46 @@
+import { apiError } from "@/server/db";
+import { abReviewCounts, abReviewList, answerAbTest, undoAbAnswer } from "@/server/ab-review";
+import { fromAnotherSite, notStaff, staffFor } from "@/server/staff";
+import { AbReviewError } from "@/lib/ab-review";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const NO_STORE = { "cache-control": "no-store" };
+
+const reviewError = (error: unknown) =>
+  error instanceof AbReviewError ? Response.json({ error: error.message, code: error.code }, { status: error.status, headers: NO_STORE }) : apiError(error);
+
+/**
+ * GET /api/reviews/ab · staff only (404 for everyone else, signed out or an API key). Every live test, store by store,
+ * with its answer: `{ stores, counts }`. `?counts=1` answers `{ counts }` only, for the Review home's tile.
+ */
+export async function GET(request: Request) {
+  try {
+    if (!(await staffFor(request))) return notStaff();
+    if (new URL(request.url).searchParams.get("counts")) return Response.json({ counts: await abReviewCounts() }, { headers: NO_STORE });
+    return Response.json(await abReviewList(), { headers: NO_STORE });
+  } catch (error) { return reviewError(error); }
+}
+
+/**
+ * POST /api/reviews/ab · staff only. One of:
+ *   `{ action: "answer", testId, verdict: "can" | "cannot" | "later", reason?, pageUrl?, note? }`  answer for a live test:
+ *       "can" needs the page to picture (pageUrl) and may say where on it (note); "cannot" needs a reason
+ *       (no-change, cart-or-checkout, login, other)
+ *   `{ action: "undo", id }`  take back one of your own answers: `{ answer }` is the test's answer after it
+ */
+export async function POST(request: Request) {
+  try {
+    const staff = await staffFor(request);
+    if (!staff || fromAnotherSite(request)) return notStaff();
+    const body = await request.json().catch(() => ({}));
+    const input: Record<string, unknown> = body && typeof body === "object" ? body : {};
+    const by = { id: staff.id, label: staff.email };
+    switch (input.action) {
+      case "answer": return Response.json(await answerAbTest(by, input), { status: 201, headers: NO_STORE });
+      case "undo": return Response.json(await undoAbAnswer(by, input.id), { headers: NO_STORE });
+      default: return Response.json({ error: "action must be answer or undo", code: "BAD_REQUEST" }, { status: 400, headers: NO_STORE });
+    }
+  } catch (error) { return reviewError(error); }
+}

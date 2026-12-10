@@ -55,6 +55,17 @@ export function shownBlocks(blocks: Block[]): Block[] {
 }
 
 /**
+ * A cart, kept off the wall for now: a cart page's blocks, or a block that is a
+ * cart on any page. Every cart we capture is empty, and filled ones are not
+ * shown. Same rule as NO_CARTS in server/blocks.ts.
+ */
+export const CART_TYPES: readonly string[] = ["cart-page", "cart-drawer", "empty-cart"];
+
+export function isCartBlock(b: Block): boolean {
+  return b.pageType === "cart" || CART_TYPES.includes(typeOf(b));
+}
+
+/**
  * "unknown" is what capture writes when a section carries no name at all
  * (src/page-script.ts). It is a gap in our labelling, not a kind of block, so
  * it is never offered as a filter, a category or a search result. The AI

@@ -7,7 +7,7 @@ import type { Block, BlockSet } from "@/contracts/block";
 import type { Store, StoreSet } from "@/contracts/store";
 import { buildIndex, queryBlocks, MAX_LIMIT, type BlockIndex, type WallQuery, type WallResponse } from "@/lib/block-source";
 import { baseType, detailIndex, type DetailIndex } from "@/lib/block-detail";
-import { isUnnamed, typeOf, type Shot } from "@/lib/blocks";
+import { CART_TYPES, isCartBlock, isUnnamed, typeOf, type Shot } from "@/lib/blocks";
 import { expandBlocks } from "@/lib/mock-blocks";
 import { pagesFromBlocks, profileFromApi, profileFromIndex, siteCardFromApi, siteCards, storeFromBlocks, summaryPages, type ProfilePage, type SiteCard, type SiteSummary, type SiteView } from "@/lib/site-profile";
 import { flowOf, flowSummaries, flowSummariesFromApi, type FlowCounts, type FlowSummary } from "@/lib/flows";
@@ -115,7 +115,7 @@ const PAGE_TTL = 5 * 60_000;
 function similarPool(block: Block): Promise<Block[]> {
   const type = baseType(typeOf(block));
   return once(similarPools, `${block.viewport}:${type}`, () =>
-    getJson<WallResponse>(withQuery(BLOCKS_SRC, { block: `${type},${type}-part`, vp: block.viewport, limit: MAX_LIMIT, facets: 0 })).then((r) => r.items),
+    getJson<WallResponse>(withQuery(BLOCKS_SRC, { block: `${type},${type}-part`, vp: block.viewport, limit: MAX_LIMIT, facets: 0 })).then((r) => r.items.filter((b) => !isCartBlock(b))),
   );
 }
 
@@ -124,17 +124,51 @@ function pageOf(block: Block): Promise<Block[]> {
   return loadPageBlocks(block.host, block.pageUrl).then(({ desktop, mobile }) => [...desktop, ...mobile]);
 }
 
+/**
+ * Carts are off the wall (isCartBlock). The server leaves them out too
+ * (NO_CARTS in server/blocks.ts); this drops them from an answer that still
+ * has them, from a server not yet deployed with that or a local preview whose
+ * /api goes to production. The total may then count a few carts until it is.
+ */
+function withoutCarts<T extends Partial<WallResponse>>(response: T): T {
+  const out: T = { ...response };
+  if (response.items) out.items = response.items.filter((b) => !isCartBlock(b));
+  // The API repeats the page as `blocks`, for older callers.
+  const repeated = (response as { blocks?: Block[] }).blocks;
+  if (repeated) (out as { blocks?: Block[] }).blocks = repeated.filter((b) => !isCartBlock(b));
+  if (response.facets) {
+    const facets = { ...response.facets };
+    if (facets.page) facets.page = facets.page.filter((f) => f.value !== "cart");
+    if (facets.block) facets.block = facets.block.filter((f) => !CART_TYPES.includes(f.value));
+    out.facets = facets;
+  }
+  return out;
+}
+
+/**
+ * A query that asks for carts and nothing else (an old ?page=cart link): no
+ * results, without asking. A query naming carts among other things asks
+ * for the rest.
+ */
+function cartsOnly(query: WallQuery): boolean {
+  const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const page = list(query.page), block = list(query.block);
+  return (page.length > 0 && page.every((v) => v === "cart")) || (block.length > 0 && block.every((v) => CART_TYPES.includes(v)));
+}
+const NO_RESULTS: WallResponse = { items: [], nextCursor: null, total: 0, facets: {}, nearMiss: {} };
+
 const apiSource: WallSource = {
   query(query, options) {
+    if (cartsOnly(query)) return Promise.resolve(NO_RESULTS);
     // The API sends facets with the first page only; `facets: false` on a first
     // page leaves them out as well (the wall reads them from `counts`).
     const src = withQuery(BLOCKS_SRC, { ...query, ...(options?.facets === false && !query.cursor && { facets: 0 }) });
-    if (query.cursor) return getJson<WallResponse>(src, options?.signal);
+    if (query.cursor) return getJson<WallResponse>(src, options?.signal).then(withoutCarts);
     // First pages are kept a while: going back to a view already seen is instant.
     // The fetch itself is never aborted, so a view left half-loaded is ready next time.
     let hit = firstPages.get(src);
     if (!hit || Date.now() - hit.at > PAGE_TTL) {
-      hit = { at: Date.now(), response: getJson<WallResponse>(src) };
+      hit = { at: Date.now(), response: getJson<WallResponse>(src).then(withoutCarts) };
       const mine = hit;
       hit.response.catch(() => firstPages.get(src) === mine && firstPages.delete(src));
       firstPages.set(src, hit);
@@ -148,10 +182,11 @@ const apiSource: WallSource = {
     });
   },
   counts(query) {
+    if (cartsOnly(query)) return Promise.resolve(NO_RESULTS);
     const src = withQuery(BLOCKS_SRC, { ...query, limit: undefined, cursor: undefined, facets: "only" });
     let hit = firstCounts.get(src);
     if (!hit || Date.now() - hit.at > PAGE_TTL) {
-      hit = { at: Date.now(), response: getJson<WallCounts>(src) };
+      hit = { at: Date.now(), response: getJson<WallCounts>(src).then(withoutCarts) };
       const mine = hit;
       hit.response.catch(() => firstCounts.get(src) === mine && firstCounts.delete(src));
       firstCounts.set(src, hit);

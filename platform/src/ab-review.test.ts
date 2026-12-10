@@ -1,0 +1,119 @@
+// npm test (platform): the A/B tests review (migration 0043) against a real Postgres, AS THE APP'S ROLE.
+//
+// What /review/ab reads and writes (web/src/server/ab-review-store.ts) runs under SET ROLE sectionary_app, which may
+// read and write only what migrations grant it, so a missing grant fails here and not in production. The tests,
+// their versions and the stores are written as the owner, as the importer does.
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import postgres from "postgres";
+import { startLocalDb, type LocalDb } from "./local-db.js";
+import { abAnswerIn, abReviewListIn, abUndoIn } from "../../web/src/server/ab-review-store.ts";
+import { AbReviewError } from "../../web/src/lib/ab-review.ts";
+
+let local: LocalDb;
+let sql: postgres.Sql;
+const asApp = async <T>(work: () => Promise<T>): Promise<T> => {
+  await sql`SET ROLE sectionary_app`;
+  try { return await work(); } finally { await sql`RESET ROLE`; }
+};
+const tx = <T>(work: (t: postgres.TransactionSql) => Promise<T>) => asApp(() => sql.begin(work) as Promise<T>);
+
+const ana = { id: randomUUID(), label: "ana@blimp.test" };
+const bob = { id: randomUUID(), label: "bob@blimp.test" };
+const ids = { content: "", price: "", ended: "", takenDown: "" };
+
+async function experiment(host: string, toolId: string, o: { type?: string; status?: string; name?: string; pages?: unknown[]; variations: { id: string; name: string; control?: boolean; changes: unknown[]; described?: unknown }[] }) {
+  const [site] = await sql`INSERT INTO sites (host, origin) VALUES (${host}, ${`https://www.${host}`}) ON CONFLICT DO NOTHING RETURNING id`;
+  const siteId = site?.id ?? (await sql`SELECT id FROM sites WHERE host = ${host}`)[0].id;
+  const [e] = await sql`INSERT INTO ab_experiments (site_id, host, tool, tool_id, name, type, pages, status, first_live_at, last_seen_at, first_noted_at, last_noted_at)
+    VALUES (${siteId}, ${host}, 'intelligems', ${toolId}, ${o.name ?? null}, ${o.type ?? "content"}, ${sql.json((o.pages ?? []) as postgres.JSONValue)}, ${o.status ?? "live"},
+      now() - interval '3 days', '2026-12-10T00:00:00Z', now(), now()) RETURNING id`;
+  for (const v of o.variations) {
+    await sql`INSERT INTO ab_variations (experiment_id, tool_id, name, control, share, changes, described, first_seen_at, last_seen_at)
+      VALUES (${e.id}, ${v.id}, ${v.name}, ${v.control ?? false}, 50, ${sql.json(v.changes as postgres.JSONValue)}, ${v.described ? sql.json(v.described as postgres.JSONValue) : null}, now(), '2026-12-10T00:00:00Z')`;
+  }
+  return e.id as string;
+}
+
+before(async () => {
+  local = await startLocalDb();
+  sql = postgres(local.url, { max: 1, prepare: false, onnotice: () => {} });
+  for (const p of [ana, bob]) {
+    await sql`INSERT INTO auth.users (id) VALUES (${p.id})`;
+    await sql`INSERT INTO users (id, email, is_staff) VALUES (${p.id}, ${p.label}, true)`;
+  }
+  ids.content = await experiment("dogs.test", "ig-test-1", {
+    name: "Beef page limit",
+    pages: [{ on: "path", match: "equals", value: "/pages/beef" }],
+    variations: [
+      { id: "ig-v-a", name: "Control Group", control: true, changes: [] },
+      { id: "ig-v-b", name: "5 Jar Limit", changes: [{ kind: "text", from: [], to: ["Limit 5 jars"] }], described: { summary: "The buy box says shoppers may buy at most five jars.", items: [], pricing: false } },
+    ],
+  });
+  ids.price = await experiment("dogs.test", "ig-test-2", {
+    type: "price",
+    variations: [{ id: "ig-p-a", name: "A", control: true, changes: [{ kind: "price" }] }, { id: "ig-p-b", name: "B", changes: [{ kind: "price" }] }],
+  });
+  ids.ended = await experiment("dogs.test", "ig-test-3", { status: "ended", variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
+  ids.takenDown = await experiment("gone.test", "ig-test-4", { variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
+  await sql`INSERT INTO takedown_requests (email, host, reason) VALUES ('owner@gone.test', 'gone.test', 'please')`;
+});
+after(async () => { await sql?.end(); await local?.stop(); });
+
+test("the app's role reads every live test of a store not taken down, with the tool's ids, as links to each version", async () => {
+  const list = await asApp(() => abReviewListIn(sql));
+  assert.deepEqual(list.stores.map((s) => s.host), ["dogs.test"], "the taken-down store is left out");
+  const tests = list.stores[0].tests;
+  assert.deepEqual(tests.map((t) => t.id).sort(), [ids.content, ids.price].sort(), "the ended test is left out");
+  const t = tests.find((x) => x.id === ids.content)!;
+  assert.equal(t.name, "Beef page limit");
+  assert.equal(t.idea, "The buy box says shoppers may buy at most five jars.");
+  assert.equal(t.page, "https://www.dogs.test/pages/beef");
+  assert.deepEqual(t.versions.map((v) => v.link), [
+    "https://www.dogs.test/pages/beef?ig-preview=ig-test-1&igTg=ig-v-a",
+    "https://www.dogs.test/pages/beef?ig-preview=ig-test-1&igTg=ig-v-b",
+  ]);
+  const p = tests.find((x) => x.id === ids.price)!;
+  assert.ok(p.never, "a price test is never pictured");
+  assert.deepEqual(p.versions.map((v) => v.link), [null, null], "and has no links");
+  assert.deepEqual(list.counts, { open: 1, can: 0, cannot: 0, all: 2 });
+});
+
+test("an answer is kept with who gave it; the newest one not taken back is the test's answer", async () => {
+  await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "can" })), (e: unknown) => e instanceof AbReviewError && e.status === 400, "can needs a page");
+  await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot" })), /Say why/);
+  await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.ended, verdict: "later" })), (e: unknown) => e instanceof AbReviewError && e.status === 404, "an ended test takes no answer");
+
+  const first = await tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot", reason: "cart-or-checkout", note: "  only in the cart drawer  " }));
+  assert.equal(first.answer.verdict, "cannot");
+  assert.equal(first.answer.note, "only in the cart drawer");
+  assert.equal(first.answer.by, "ana", "the part of the email before the @");
+  const second = await tx((t) => abAnswerIn(t, bob, { testId: ids.content, verdict: "can", pageUrl: "https://www.dogs.test/pages/beef", note: "the buy box, under the price" }));
+
+  let t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;
+  assert.equal(t.answer?.id, second.answer.id);
+  assert.equal(t.answer?.pageUrl, "https://www.dogs.test/pages/beef");
+
+  const [row] = await sql`SELECT host, tool, experiment_tool_id, reviewer_id, reviewer_label FROM ab_test_reviews WHERE id = ${second.answer.id}`;
+  assert.deepEqual({ ...row }, { host: "dogs.test", tool: "intelligems", experiment_tool_id: "ig-test-1", reviewer_id: bob.id, reviewer_label: "bob@blimp.test" });
+
+  // Only your own answer can be taken back; then the one before it is the test's answer again.
+  await assert.rejects(() => tx((x) => abUndoIn(x, ana, second.answer.id)), (e: unknown) => e instanceof AbReviewError && e.status === 404);
+  const undone = await tx((x) => abUndoIn(x, bob, second.answer.id));
+  assert.equal(undone.answer?.id, first.answer.id);
+  t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;
+  assert.equal(t.answer?.verdict, "cannot");
+  assert.equal((await sql`SELECT count(*)::int AS n FROM ab_test_reviews`)[0].n, 2, "nothing is deleted");
+});
+
+test("the database keeps a reason with a cannot and only with it, and the Data API roles read nothing", async () => {
+  const refused = (q: string) => sql.unsafe(q).then(() => "", (e: { constraint_name?: string }) => e.constraint_name ?? "refused");
+  assert.equal(await refused(`INSERT INTO ab_test_reviews (host, tool, experiment_tool_id, verdict, reviewer_label) VALUES ('x', 'intelligems', 't', 'cannot', 'ana')`), "ab_test_reviews_reason");
+  assert.equal(await refused(`INSERT INTO ab_test_reviews (host, tool, experiment_tool_id, verdict, reason, reviewer_label) VALUES ('x', 'intelligems', 't', 'can', 'login', 'ana')`), "ab_test_reviews_reason");
+  const [g] = await sql`SELECT
+    has_table_privilege('sectionary_app', 'ab_test_reviews', 'DELETE') AS deletes,
+    has_table_privilege('anon', 'ab_test_reviews', 'SELECT') OR has_table_privilege('authenticated', 'ab_test_reviews', 'SELECT')
+      OR has_table_privilege('anon', 'ab_tests_review', 'SELECT') OR has_table_privilege('authenticated', 'ab_tests_review', 'SELECT') AS data_api`;
+  assert.deepEqual({ ...g }, { deletes: false, data_api: false });
+});
