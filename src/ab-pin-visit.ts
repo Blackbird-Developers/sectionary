@@ -55,7 +55,13 @@ type ViewportName = 'desktop' | 'mobile';
  * What ab-capture asks of one page: the tests to pin (by the tool's id, from the tests pass), the run's state, and a
  * test whose versions are other pages, pictured whole (src/ab-page-versions.ts).
  */
-export type PinAsk = { run: PinRun; tests: string[]; pages?: AbExperiment[] };
+export type PinAsk = {
+  run: PinRun;
+  tests: string[];
+  pages?: AbExperiment[];
+  /** Hints a person gave for a test, by its id: the words of a "Can picture" answer (ab-capture --asked, noteHints). */
+  hints?: Readonly<Record<string, readonly string[]>>;
+};
 
 /** What opening a page came to (src/capture-page.ts openAndSettle). */
 export type Opened = { ok: true; status: number | null } | { ok: false; status: number | null; error: string };
@@ -129,6 +135,9 @@ const fileOf = (vp: ViewportName, index: number, key: string, k: number) => `ver
 const surveyFileOf = (vp: ViewportName, index: number, key: string, k: number, pass: 'a' | 'b') => `versions/s-${vp[0]}-${String(index).padStart(2, '0')}-${key}-${k + 1}${pass}.jpg`;
 
 /** One version's visit (see the top of this file). Never throws; the browser is always closed. */
+/** The test's own hints and a person's words, together. */
+const withHints = (h: Hints, words: readonly string[] | undefined): Hints => (words?.length ? { texts: [...new Set([...h.texts, ...words])], pictures: h.pictures } : h);
+
 async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: CapturedPlace[], hints: Hints, others: Hints, written: Set<string>): Promise<Visit> {
   const url = pinUrl(input.pageUrl, test, test.variations[k].id);
   // robots.txt and the block list, on the very address asked for.
@@ -336,7 +345,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
 
   const ordinary = input.looks;
   const places = input.blocks.filter((b) => ordinary[b.ref]);
-  const hints = testHints(test);
+  const hints = withHints(testHints(test), ask.hints?.[test.id]);
   const others = otherHints(reading, test, input.pageUrl);
   const written = new Set<string>();
   const used = new Set<string>();

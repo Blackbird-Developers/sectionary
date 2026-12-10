@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
+import { askedIn } from "./ab-asked.js";
 import { abAnswerIn, abReviewListIn, abUndoIn } from "../../web/src/server/ab-review-store.ts";
 import { AbReviewError } from "../../web/src/lib/ab-review.ts";
 
@@ -123,4 +124,18 @@ test("the database keeps a reason with a cannot and only with it, and the Data A
     has_table_privilege('anon', 'ab_test_reviews', 'SELECT') OR has_table_privilege('authenticated', 'ab_test_reviews', 'SELECT')
       OR has_table_privilege('anon', 'ab_tests_review', 'SELECT') OR has_table_privilege('authenticated', 'ab_tests_review', 'SELECT') AS data_api`;
   assert.deepEqual({ ...g }, { deletes: false, data_api: false });
+});
+
+test("ab-asked hands the crawler the newest answer of each live test, where it is \"Can picture\" with a page", async () => {
+  const add = (experimentId: string, verdict: string, reason: string | null, page: string | null, at: string) =>
+    sql`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, reviewer_id, reviewer_label, created_at)
+      SELECT id, host, tool, tool_id, ${verdict}, ${reason}, ${page}, 'under the price', ${ana.id}, ${ana.label}, ${at} FROM ab_experiments WHERE id = ${experimentId}`;
+  await sql`DELETE FROM ab_test_reviews`;
+  await add(ids.content, "can", null, "https://www.dogs.test/pages/beef", "2026-12-10T10:00:00Z");
+  await add(ids.missed, "can", null, "https://www.dogs.test/pages/x", "2026-12-10T10:01:00Z");
+  assert.deepEqual(await askedIn(sql), [
+    { host: "dogs.test", experimentId: "ig-test-1", url: "https://www.dogs.test/pages/beef", note: "under the price", at: "2026-12-10T10:00:00.000Z" },
+  ], "the test its store's newest read missed is left out");
+  await add(ids.content, "cannot", "no-change", null, "2026-12-10T11:00:00Z");
+  assert.deepEqual(await askedIn(sql), [], "a newer Can't picture wins");
 });
