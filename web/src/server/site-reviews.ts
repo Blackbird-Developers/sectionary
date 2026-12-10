@@ -137,13 +137,13 @@ async function unhide(tx: Tx, hideIds: string[], by: Reviewer, said: string): Pr
  * captures the new pages beside it (src/crawl.ts, explorePages). A home page already waiting for a retake takes the
  * ask on instead; that retake is not this review's, so Undo leaves it waiting.
  */
-async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: RetakeExplore, issue: string | null, comment: string | null): Promise<{ made: string[]; note: string }> {
+async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: RetakeExplore, issue: string | null, comment: string | null, homePage: string | null = null): Promise<{ made: string[]; note: string }> {
   const [home] = await tx`SELECT p.url, f.id, f.viewport, f.block_index, f.top, f.height, f.type
     FROM pages p LEFT JOIN LATERAL (
       SELECT b.id, b.viewport, b.block_index, b.top, b.height, coalesce(b.block_type, b.type_hint) AS type
       FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.page_id=p.id AND ${LIVE_CAPTURE(sql)}
       ORDER BY (b.viewport='desktop') DESC, b.block_index LIMIT 1) f ON true
-    WHERE p.site_id=${site.id} AND p.type='home' ORDER BY (p.live_capture_id IS NOT NULL) DESC, length(p.url), p.url LIMIT 1`;
+    WHERE p.site_id=${site.id} AND p.type='home' ${homePage ? sql`AND p.url=${homePage}` : sql``} ORDER BY (p.live_capture_id IS NOT NULL) DESC, length(p.url), p.url LIMIT 1`;
   const url = (home?.url as string | undefined) ?? `https://${site.host}/`;
   const what = EXPLORE_WORDS[explore];
   const [waiting] = await tx`SELECT id, status, capture_key FROM block_reviews
@@ -168,7 +168,8 @@ async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: 
 
 /** Ask for every page of the site to be captured again: a page retake each, except where one already waits. */
 async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: string | null, comment: string | null, page: string | null, explore: RetakeExplore | null = null): Promise<{ made: string[]; note: string }> {
-  if (explore && !page) return exploreSite(sql, tx, site, by, explore, issue, comment);
+  // A flag about the home page may look for more pages too: that is where the crawler starts from (homeOnly).
+  if (explore) return exploreSite(sql, tx, site, by, explore, issue, comment, page);
   // Each page with the block that opens it (the first on the desktop capture), so the retake shows in the Retakes pile like any other.
   const pages = await tx`SELECT p.url, f.id, f.viewport, f.block_index, f.top, f.height, f.type
     FROM pages p LEFT JOIN LATERAL (
@@ -235,7 +236,7 @@ export async function createSiteReview(by: Reviewer, input: Record<string, unkno
     const page = asked ? (((await tx`SELECT url FROM pages WHERE site_id=${found.id} AND url=${asked} LIMIT 1`)[0]?.url as string | undefined) ?? null) : null;
     if (asked && !page) throw new ReviewError("Page not found", 404, "NOT_FOUND");
     if (page && (clean.verdict || action === "show")) throw new ReviewError("A page is flagged, hidden or sent for a retake. A verdict is about the whole site.", 400, "BAD_REQUEST");
-    if (page && explore) throw new ReviewError("Looking for more pages is about the whole site, not one page of it.", 400, "BAD_REQUEST");
+    if (page && explore) await homeOnly(tx, found.id, page);
     const [waiting] = await tx`SELECT r.* FROM site_reviews r WHERE r.site_id=${found.id} AND r.page_url IS NOT DISTINCT FROM ${page} AND ${WAITING(sql)} ORDER BY r.created_at LIMIT 1 FOR UPDATE`;
 
     if (action === "show") {
@@ -281,6 +282,12 @@ const act = (sql: Sql, tx: Tx, site: Site, by: Reviewer, action: SiteAction, iss
   action === "hide" ? hideSite(sql, tx, site, by, issue, comment, only, page) : retakeSite(sql, tx, site, by, issue, comment, page, explore);
 
 /** How far a retake reaches (RETAKE_REACH): null for the pages the site has, else what to look for. Only with a retake. */
+/** Looking for more pages starts from the home page: of one page's reviews, only the home page's may ask for it. */
+async function homeOnly(tx: Tx, siteId: string, page: string): Promise<void> {
+  const [home] = await tx`SELECT 1 FROM pages WHERE site_id=${siteId} AND url=${page} AND type='home' LIMIT 1`;
+  if (!home) throw new ReviewError("Looking for more pages starts from the home page: review the whole site or its home page.", 400, "BAD_REQUEST");
+}
+
 function exploreOf(value: unknown, action: unknown): RetakeExplore | null {
   if (value == null || value === "" || value === "pages") return null;
   if (!isRetakeExplore(value)) throw new ReviewError("explore must be pages, more, landing or whole", 400, "BAD_REQUEST");
@@ -340,7 +347,7 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
     if (isSiteAction(decision)) {
       if (!row.site_id) throw new ReviewError("This site is no longer in the library.", 409, "SITE_GONE");
       const explore = exploreOf(input.explore, decision);
-      if (explore && row.page_url) throw new ReviewError("Looking for more pages is about the whole site, not one page of it.", 400, "BAD_REQUEST");
+      if (explore && row.page_url) await homeOnly(tx, row.site_id as string, row.page_url as string);
       const did = await act(sql, tx, { id: row.site_id as string, host }, by, decision, issue, note ?? ((row.comment as string | null) ?? null), pickedBlocks(input.blocks), (row.page_url as string | null) ?? null, explore);
       wall = decision === "hide";
       return answer(await close("applied", note ? `${did.note} ${note}` : did.note, sql`, action=${decision}, made_reviews=${pgArray(did.made)}::uuid[], issue=${issue}`));

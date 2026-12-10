@@ -436,6 +436,10 @@ function Verdict({
   const [reach, setReach] = useState<RetakeReach>("pages");
   const [hint, setHint] = useState<string | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
+  /** The page this flag is about, when it is about one page and not the whole site. */
+  const flaggedPage = waiting?.pageUrl ? (entry.pages.find((p) => p.url === waiting.pageUrl) ?? { url: waiting.pageUrl, type: "page" }) : null;
+  /** The pills that look for new pages: for the whole site, or a flag about its home page (where the crawler starts). */
+  const explorable = !flaggedPage || flaggedPage.type === "home";
 
   const act = useCallback(
     async (kind: SiteVerdict | SiteAction | "dismiss" | "show", everything = false) => {
@@ -451,7 +455,7 @@ function Verdict({
       if (waiting?.pageUrl && (kind === "valuable" || kind === "problem" || kind === "not-valuable")) return setHint("This flag is about one page: hide its blocks, retake it, or dismiss the flag.");
       if (kind === "problem" && !issue) return setHint("Say what the problem is first: 1 to 8.");
       if (issue === "other" && !note && !waiting?.comment && kind !== "dismiss" && kind !== "show") return setHint('"Other" needs a comment: press C.');
-      const explore = kind === "retake" && !waiting?.pageUrl && reach !== "pages" ? reach : undefined;
+      const explore = kind === "retake" && explorable && reach !== "pages" ? reach : undefined;
       setBusy(true);
       setHint(null);
       try {
@@ -473,7 +477,7 @@ function Verdict({
         setBusy(false);
       }
     },
-    [entry, entryKey, busy, setBusy, issue, waiting, comment, onDecided, chosen, reach],
+    [entry, entryKey, busy, setBusy, issue, waiting, comment, onDecided, chosen, reach, explorable],
   );
 
   // The keyboard, but not while typing a comment or a filter.
@@ -501,7 +505,7 @@ function Verdict({
       else if (key === "h") run(() => void act("hide"));
       else if (key === "b") run(() => void act("show"));
       else if (key === "r") run(() => void act("retake"));
-      else if (key === "e") run(() => setReach(nextReach));
+      else if (key === "e" && explorable) run(() => setReach(nextReach));
       else if (key === "z") run(onUndo);
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
@@ -510,11 +514,9 @@ function Verdict({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [act, onUndo, onMove, paused]);
+  }, [act, onUndo, onMove, paused, explorable]);
 
   const s = entry.store;
-  /** The page this flag is about, when it is about one page and not the whole site. */
-  const flaggedPage = waiting?.pageUrl ? (entry.pages.find((p) => p.url === waiting.pageUrl) ?? { url: waiting.pageUrl, type: "page" }) : null;
   const facts = [platformLabel(s.platform), s.theme, industryLabel(s.industry), s.rank != null ? `rank ${rankLabel(s.rank)}` : null].filter(Boolean).join(" · ");
   return (
     <aside aria-label="Verdict" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
@@ -556,7 +558,7 @@ function Verdict({
         {flaggedPage && (
           <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">
             <span className="font-medium">This flag is about one page:</span> {PAGE_TYPE_LABEL[flaggedPage.type] ?? flaggedPage.type}{" "}
-            <span className="font-mono text-[11px]">{pathOf(flaggedPage.url)}</span>. Hide and Retake below act on that page only.
+            <span className="font-mono text-[11px]">{pathOf(flaggedPage.url)}</span>. Hide and Retake below act on that page only{explorable ? "; More pages, Landing pages and Whole site look for new pages from it" : ""}.
           </p>
         )}
         {(entry.verdict || entry.hidden || entry.retakes > 0) && (
@@ -680,8 +682,8 @@ function Verdict({
                   <EyeOff /> {flaggedPage ? "Hide this page’s blocks" : "Hide all from wall"} <Kbd>H</Kbd>
                 </Button>
               )}
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")} title={flaggedPage ? "Asks the crawler to capture this page again" : RETAKE_REACH.find((r) => r.key === reach)!.hint}>
-                <RotateCcw /> {flaggedPage ? "Retake this page" : RETAKE_BUTTON[reach]} <Kbd>R</Kbd>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")} title={flaggedPage && reach === "pages" ? "Asks the crawler to capture this page again" : RETAKE_REACH.find((r) => r.key === reach)!.hint}>
+                <RotateCcw /> {flaggedPage && reach === "pages" ? "Retake this page" : RETAKE_BUTTON[reach]} <Kbd>R</Kbd>
               </Button>
               {waiting && (
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => act("dismiss")}>
@@ -690,7 +692,7 @@ function Verdict({
               )}
             </div>
             {/* How far Retake site reaches: a site that came through with only a page or two needs new pages, not the same ones again. */}
-            {!flaggedPage && (
+            {explorable && (
               <RetakeReachPills value={reach} onChange={setReach} disabled={busy} hint={<Kbd>E</Kbd>} />
             )}
           </>

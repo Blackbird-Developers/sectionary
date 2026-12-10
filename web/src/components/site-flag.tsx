@@ -196,6 +196,8 @@ function SiteFlagPanel({
   const [reach, setReach] = useState<RetakeReach>("pages");
 
   const pageUrl = page?.url;
+  /** The pills that look for new pages: for the whole site, or its home page (where the crawler starts). */
+  const explorable = !page || page.type === "home";
   const refresh = useCallback(
     () =>
       siteReviewApi.ofSite(host, pageUrl).then(
@@ -251,7 +253,7 @@ function SiteFlagPanel({
     job(async () => {
       // A hide takes the chosen blocks when some are chosen; otherwise every block of the site.
       const blocks = action === "hide" && choosing && chosen.length > 0 ? chosen : undefined;
-      const explore = action === "retake" && !page && reach !== "pages" ? reach : undefined;
+      const explore = action === "retake" && explorable && reach !== "pages" ? reach : undefined;
       const out = waiting
         ? await siteReviewApi.decide(waiting.id, { decision: action, issue: issue ?? undefined, note, blocks, explore })
         : await siteReviewApi.create({ host, page: page?.url, action, blocks, issue, comment: note, explore });
@@ -425,11 +427,11 @@ function SiteFlagPanel({
                 {choosing ? "Hide all instead" : "Choose blocks"} <ChevronDown className={cn("transition-transform duration-150", choosing && "rotate-180")} />
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={busy || needsComment || (Boolean(page) && state.retakes > 0)} onClick={() => doIt("retake")} title={page ? "Asks the crawler to capture this page again" : RETAKE_REACH.find((r) => r.key === reach)!.hint}>
-              <RotateCcw /> {page ? "Retake this page" : reach === "pages" ? "Ask for a retake" : RETAKE_BUTTON[reach]}
+            <Button size="sm" variant="outline" disabled={busy || needsComment || (Boolean(page) && state.retakes > 0 && reach === "pages")} onClick={() => doIt("retake")} title={page && reach === "pages" ? "Asks the crawler to capture this page again" : RETAKE_REACH.find((r) => r.key === reach)!.hint}>
+              <RotateCcw /> {reach !== "pages" ? RETAKE_BUTTON[reach] : page ? "Retake this page" : "Ask for a retake"}
             </Button>
           </div>
-          {!page && <RetakeReachPills value={reach} onChange={setReach} disabled={busy} className="mt-2.5" />}
+          {explorable && <RetakeReachPills value={reach} onChange={setReach} disabled={busy} className="mt-2.5" />}
           {choosing && (
             <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border bg-muted/40 p-2 [scrollbar-width:thin]">
               <SiteBlockPicker host={host} chosen={chosen} onChange={setChosen} />
@@ -437,7 +439,7 @@ function SiteFlagPanel({
           )}
           <p className="mt-2 text-[12px] text-pretty text-muted-foreground">
             {page
-              ? `This is about this page only. Hiding takes its blocks off the Blocks page and can be undone; a retake asks the crawler to capture it again. The rest of the site is untouched.${act ? " What you do here is written in the site’s review history." : ""}`
+              ? `This is about this page only. Hiding takes its blocks off the Blocks page and can be undone; a retake asks the crawler to capture it again${explorable ? ", or with More pages, Landing pages or Whole site to look for new pages from it" : ""}. The rest of the site is untouched.${act ? " What you do here is written in the site’s review history." : ""}`
               : "A verdict is only written down for the team. Hiding takes the site’s blocks off the Blocks page (all of them, or only the ones you choose) and can be undone; a retake asks for every page to be captured again, or with More pages, Landing pages or Whole site for the pages it is missing, found from its home page."}
           </p>
         </>
