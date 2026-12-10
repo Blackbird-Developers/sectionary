@@ -7,6 +7,38 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-10 (afternoon) · Leke (with Claude)
+
+**A store's newer crawl replaces its older product and collection pages, and a
+store shows one locale (migration 0046). Run the migration before merging.**
+
+0045 went live at 12:32. Leke saw two things it left:
+
+- thesill.com's 9 Dec crawl picked other products (Waxed Amaryllis Bulb, Olive
+  Tree). Approving one added it beside the old product pages (Plant of the
+  Month Club, Gift Card). Leke's call: a newer crawl replaces the store's older
+  pages of that type. Now product and collection pages whose newest approved
+  capture is more than 12 hours older than the store's newest crawl capture of
+  that type stop showing. Retakes and A/B captures are not crawls, so they
+  don't hide anything, and a retaken old page shows again beside the new ones.
+  Home and cart keep 0045's rule.
+- every-foods.com was crawled under `/collections/all-products` and
+  `/de/collections/all-products` minutes apart, and 0045 showed the later
+  English one among German pages. Within one crawl, the address in the store's
+  locale (what most of its newest crawl uses) now wins.
+
+Old block ids and board items follow to the same section of the store's newest
+live page of that type. Approval and takedown notes name the pages that stop or
+start showing. Approvals lock per store.
+
+"The blocks still show the old ones" on thesill.com was the CDN: `/api/blocks`
+is `s-maxage=60, stale-while-revalidate=86400`, so the first load after a
+change can be one stale copy. The next load is fresh.
+
+Preview before running: `docs/0046-preview.sql` (read-only). Copy SQL from
+GitHub's raw file: copying from the chat added non-breaking spaces that
+Supabase rejected.
+
 ## 2026-12-10 · Leke (with Claude)
 
 **Approvals replace the page they recapture, everywhere (migration 0045). On

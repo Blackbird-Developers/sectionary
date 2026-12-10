@@ -290,6 +290,11 @@ export type Approved = {
   replaced: string | null;
   /** That capture's page address, when it was another one than this capture's (a locale prefix, a query string): that page is shown no more. */
   replacedUrl: string | null;
+  /**
+   * Other pages of the store that stopped showing with this approval (migration 0046): product or collection pages of an
+   * older crawl, which a newer crawl's page of that type replaces. Their addresses.
+   */
+  retired: string[];
   /** Board items that moved from the replaced capture's blocks to the blocks now in their place (follow_board_items). */
   boards: number;
   carried: Carried;
@@ -342,19 +347,22 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
   if (!first) return null;
   // One decision at a time per page: two approvals of the same page must not both carry from the same capture.
   await tx`SELECT pg_advisory_xact_lock(hashtext(${first.page_id as string}::text))`;
-  // The same page under other addresses (pages.match_key, migration 0045) is decided one at a time too.
-  await tx`SELECT pg_advisory_xact_lock(hashtext(p.site_id::text || ' ' || p.match_key)) FROM pages p WHERE p.id = ${first.page_id as string}`;
+  // And one at a time per store: an approval can move other pages of it (the same page under other addresses, migration
+  // 0045; older pages of the same type, migration 0046).
+  await tx`SELECT pg_advisory_xact_lock(hashtext('store ' || p.site_id::text)) FROM pages p WHERE p.id = ${first.page_id as string}`;
   // What users see of the page now: its live capture, or the live capture of the same page under another address,
   // which an approval of a newer capture replaces as well (refresh_live_capture keeps one live per match_key).
-  const [c] = await tx`SELECT c.id, c.page_id, c.captured_at, c.review_status, p.url, s.host, g.live_capture_id, g.url AS live_url
+  const [c] = await tx`SELECT c.id, c.page_id, c.captured_at, c.review_status, p.url, p.site_id, p.match_key, s.host, g.live_capture_id, g.url AS live_url
     FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
     LEFT JOIN LATERAL (SELECT o.live_capture_id, o.url FROM pages o WHERE o.site_id = p.site_id AND o.match_key = p.match_key AND o.live_capture_id IS NOT NULL
       ORDER BY (o.id = p.id) DESC LIMIT 1) g ON true
     WHERE c.id = ${captureId}`;
   if (!c) return null;
   const before = (c.live_capture_id as string | null) ?? null;
-  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, replacedUrl: null, boards: 0, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
+  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, replacedUrl: null, retired: [], boards: 0, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
   if (c.review_status === "approved") return out;
+  // The store's other pages shown now, to tell which this approval retires.
+  const shownBefore = await tx`SELECT id, url FROM pages WHERE site_id = ${c.site_id as string} AND match_key <> ${c.match_key as string} AND live_capture_id IS NOT NULL`;
   await tx`SELECT set_capture_status(${captureId}::uuid, 'approved', ${by.label}::text, ${by.id ?? null}::uuid, ${note ?? null}::text)`;
   out.retakes = await settleRetakes(tx, captureId, "approved");
   if (out.retakes) out.learned = await keepRecipe(tx, captureId, by);
@@ -368,8 +376,12 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
     out.carried = await carryReviews(tx, { from: before, to: captureId, capturedOn });
     await settleRuleFlags(tx, captureId);
   }
+  if (shownBefore.length) {
+    const still = new Set((await tx`SELECT id FROM pages WHERE id = ANY(${shownBefore.map((r) => r.id as string)}::uuid[]) AND live_capture_id IS NOT NULL`).map((r) => r.id as string));
+    out.retired = shownBefore.filter((r) => !still.has(r.id as string)).map((r) => r.url as string);
+  }
   // Boards saved on the blocks it replaced now hold the blocks in their place (migration 0045): saved state on the wall
   // and the board agree, and nothing on a board shows a replaced picture.
-  if (out.live) out.boards = Number((await tx`SELECT follow_board_items(${c.page_id as string}::uuid) AS n`)[0].n);
+  if (out.live || out.retired.length) out.boards = Number((await tx`SELECT follow_board_items(${c.page_id as string}::uuid) AS n`)[0].n);
   return out;
 }

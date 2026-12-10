@@ -242,8 +242,9 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     if (!first) throw new ReviewError("No such capture.", 404, "NOT_FOUND");
     // One decision at a time per page (approveCapture takes the same lock; it is held to the end of this transaction).
     await tx`SELECT pg_advisory_xact_lock(hashtext(${first.page_id as string}::text))`;
-    // And per page group: the same page under other addresses (pages.match_key, migration 0045), whose live capture a decision here can move.
-    await tx`SELECT pg_advisory_xact_lock(hashtext(p.site_id::text || ' ' || p.match_key)) FROM pages p WHERE p.id=${first.page_id as string}`;
+    // And per store: a decision here can move other pages of it (the same page under other addresses, migration 0045; older
+    // pages of the same type, migration 0046). approveCapture takes the same lock.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('store ' || p.site_id::text)) FROM pages p WHERE p.id=${first.page_id as string}`;
     const [c] = await tx`SELECT c.id, c.page_id, c.review_status, c.review_note, c.captured_at, p.live_capture_id, p.url, p.site_id,
         coalesce(c.incoming->'page'->>'type', p.type) AS type, s.host
       FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE c.id=${id}`;
@@ -258,6 +259,8 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       return { id, status: "approved", was, live: done.live, checks: [], note: said([
         done.live ? "Approved: this is what users see of the page now." : "Approved. A newer approved capture of this page is the one users see.",
         done.replaced && (done.replacedUrl ? `It replaces the capture that was shown under ${done.replacedUrl}, which is not shown any more.` : "It replaces the capture that was shown."),
+        // A newer crawl's page replaces the store's older pages of its type (migration 0046).
+        done.retired.length > 0 && `The store's older ${c.type as string} page${done.retired.length === 1 ? "" : "s"} from an earlier crawl ${done.retired.length === 1 ? "is" : "are"} not shown any more: ${done.retired.join(", ")}.`,
         carried && `${carried[0].toUpperCase()}${carried.slice(1)}.`,
         done.boards > 0 && `${done.boards} board item${done.boards === 1 ? "" : "s"} saved on the replaced blocks now hold${done.boards === 1 ? "s" : ""} the blocks in their place.`,
         // A retake that worked teaches its store (migration 0030, recapture.ts keepRecipe).
@@ -285,6 +288,9 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     if (unconfirmed.length) throw new ReviewError(unconfirmed.map((k) => k.message).join(" "), 409, "CONFIRM_REQUIRED", checks);
     const recorded = checks.map((k) => (k.confirm ? { ...k, overridden: true } : k));
     const status: CaptureStatus = decision === "retake" ? "retake" : "rejected";
+    // The store's other pages not shown now: taking down a newer crawl's page brings back its older pages of that type (migration 0046).
+    const hiddenBefore = isLive ? await tx`SELECT p.id, p.url FROM pages p JOIN pages me ON me.id=${c.page_id as string}
+        WHERE p.site_id=me.site_id AND p.match_key<>me.match_key AND p.live_capture_id IS NULL` : [];
     await tx`SELECT set_capture_status(${id}::uuid, ${status}::text, ${by.label}::text, ${by.id}::uuid, ${note}::text, ${JSON.stringify(recorded)}::text::jsonb)`;
     shown = isLive;
     // A page retake this capture answered did not fix the page (migration 0029): the learner reads why.
@@ -304,6 +310,9 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     // What shows now: an older capture of the page, under this address or another one of the same page (migration 0045).
     const [back] = await tx`SELECT l.captured_at, g.url FROM pages me JOIN pages g ON g.site_id=me.site_id AND g.match_key=me.match_key
       JOIN captures l ON l.id=g.live_capture_id WHERE me.id=${c.page_id as string} LIMIT 1`;
+    const restored = hiddenBefore.length
+      ? (await tx`SELECT url FROM pages WHERE id = ANY(${hiddenBefore.map((r) => r.id as string)}::uuid[]) AND live_capture_id IS NOT NULL ORDER BY url`).map((r) => r.url as string)
+      : [];
     return { id, status, was, live: false, checks: recorded, note: said([
       decision === "retake"
         ? retake === "crawler" ? "Sent for a retake: the page is on the crawler's list with your note."
@@ -311,6 +320,7 @@ export async function decideCapture(by: Person, id: string, input: Record<string
           : "Sent for a retake: a retake of this page was already waiting."
         : "Rejected.",
       !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again${back.url !== c.url ? ` (under ${back.url as string})` : ""}.` : "Taken down: the page is not shown until a new capture is approved.",
+      restored.length > 0 && `The store's older ${c.type as string} page${restored.length === 1 ? "" : "s"} from an earlier crawl ${restored.length === 1 ? "is" : "are"} shown again: ${restored.join(", ")}.`,
     ]) };
   });
   // What users see changed: every server drops its cached lists, and the wall's set is rebuilt now (server/content-version.ts).
