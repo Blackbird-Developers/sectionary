@@ -20,14 +20,17 @@ const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "
  * are being compared (newest on the right). Shared by the stage (the image
  * pane) and the controls (the side panel). With `enabled` false nothing is
  * fetched yet: the block viewer turns it on when its time machine tab opens.
+ * A whole page (the page viewer) passes `pageOnly` with any block of the page
+ * at the viewport shown: its captures are the page's, and it compares the
+ * full-page screenshots only.
  */
-export function useTimeMachine(block: Block, enabled = true) {
+export function useTimeMachine(block: Block, enabled = true, pageOnly = false) {
   const [history, setHistory] = useState<BlockHistory | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "sample" | "error">(API_MODE ? "loading" : "sample");
   const [before, setBefore] = useState(1);
   const [after, setAfter] = useState(0);
   const [mode, setMode] = useState<Mode>("side");
-  const [view, setView] = useState<View>("block");
+  const [view, setView] = useState<View>(pageOnly ? "page" : "block");
 
   useEffect(() => {
     if (!API_MODE || !enabled) return;
@@ -49,7 +52,7 @@ export function useTimeMachine(block: Block, enabled = true) {
   }, [block.id, enabled]);
 
   const captures = useMemo(() => history?.captures ?? [], [history]);
-  return { block, status, captures, before, setBefore, after, setAfter, mode, setMode, view, setView };
+  return { block, status, captures, before, setBefore, after, setAfter, mode, setMode, view, setView, pageOnly };
 }
 export type TimeMachine = ReturnType<typeof useTimeMachine>;
 
@@ -68,8 +71,11 @@ function Shot({ capture, view, block }: { capture: Capture; view: View; block: B
   );
 }
 
-/** The image pane: two captures side by side, or one over the other with a swipe handle. */
-export function TimeMachineStage({ tm }: { tm: TimeMachine }) {
+/**
+ * The image pane: two captures side by side, or one over the other with a swipe handle.
+ * `cover` is the picture shown while there is nothing to compare (a page's thumbnail); else the block's.
+ */
+export function TimeMachineStage({ tm, cover }: { tm: TimeMachine; cover?: { src: string; w?: number; h?: number } | null }) {
   const [split, setSplit] = useState(50);
   const { status, captures, before, after, mode, view, block } = tm;
 
@@ -77,7 +83,7 @@ export function TimeMachineStage({ tm }: { tm: TimeMachine }) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={assetUrl(block.src)} alt="" width={block.w} height={block.h} className="max-h-[50vh] w-auto max-w-full rounded-md border object-contain opacity-80" />
+        <img src={assetUrl(cover?.src ?? block.src)} alt="" width={cover ? cover.w : block.w} height={cover ? cover.h : block.h} className="max-h-[50vh] w-auto max-w-full rounded-md border object-contain opacity-80" />
         <p className="max-w-sm text-[13px] text-muted-foreground">
           {status === "loading"
             ? "Loading the captures of this page…"
@@ -132,8 +138,8 @@ export function TimeMachineStage({ tm }: { tm: TimeMachine }) {
 
 /** The side panel: pick two dates, how to compare them, and see what changed on each recapture. */
 export function TimeMachineControls({ tm }: { tm: TimeMachine }) {
-  const { status, captures, before, setBefore, after, setAfter, mode, setMode, view, setView } = tm;
-  const options = captures.map((c, i) => ({ value: String(i), label: `${date(c.capturedAt)}${c.block ? "" : " (not on page)"}` }));
+  const { status, captures, before, setBefore, after, setAfter, mode, setMode, view, setView, pageOnly } = tm;
+  const options = captures.map((c, i) => ({ value: String(i), label: `${date(c.capturedAt)}${c.block || pageOnly ? "" : " (not on page)"}` }));
 
   return (
     <div className="flex flex-col gap-3 overflow-auto px-4 py-3 text-[13px]">
@@ -162,7 +168,7 @@ export function TimeMachineControls({ tm }: { tm: TimeMachine }) {
                 </Button>
               ))}
             </div>
-            <div className="flex gap-1" role="group" aria-label="Show">
+            {!pageOnly && <div className="flex gap-1" role="group" aria-label="Show">
               {(
                 [
                   ["block", "Block"],
@@ -173,7 +179,7 @@ export function TimeMachineControls({ tm }: { tm: TimeMachine }) {
                   {l}
                 </Button>
               ))}
-            </div>
+            </div>}
           </div>
         </>
       )}

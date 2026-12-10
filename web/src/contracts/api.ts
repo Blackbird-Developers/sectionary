@@ -388,7 +388,8 @@ export type Alerts = { items: AbAlert[]; total: number; unread: number; seenAt: 
  * the server, so the brief is assembled from the block's metadata).
  */
 export type BriefTarget = "claude-code" | "cursor" | "designer";
-export type BriefRequest = { blockId: string; target: BriefTarget };
+/** One block, or a whole page: its blocks of one viewport in page order (at most 40). */
+export type BriefRequest = { blockId: string; target: BriefTarget } | { blockIds: string[]; target: BriefTarget };
 
 /**
  * Accounts and plans (additive, M4 · SEC-27, SEC-28). Sign-in is a magic link;
