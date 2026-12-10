@@ -81,6 +81,21 @@ subdomains, and a row with `lifted_at` set no longer blocks.
   crawler and both importers honour it too, so a store is never unblocked by a
   database fault.
 
+**The crawler** reads `blocked_hosts` at the start of every run, in
+`Politeness.fromConfig` (`src/polite.ts`, `src/blocked-hosts.ts`), which every
+entry point uses: crawl, capture, harvest, validate and the A/B passes. It
+connects with the `DATABASE_URL` the crawler already has for the importer
+(the AWS secret `sectionary/crawler`, or `platform/.env` on the computer);
+`BLOCKLIST_DATABASE_URL` overrides it. Each good read is saved to
+`data/blocked-hosts.json`. When the database can't be read, the saved copy is
+used and the run says so. With neither, the run does not start. Open
+A/B-only opt-outs stop the A/B passes (`isAbBlocked`) but not page captures.
+
+At the start of every crawl, blocked stores are forgotten on the crawler's
+machine (`src/forget-blocked.ts`): their queue rows, their capture folders
+anywhere under `data/` and `data-archive/`, and their lines in
+`data/ab-tests/*.jsonl`. Logs are left alone.
+
 The importer (`platform/src/import.ts`) refuses any manifest for a blocked
 host. It reads the list again for each manifest, which catches a capture that
 was already in flight when the request arrived.

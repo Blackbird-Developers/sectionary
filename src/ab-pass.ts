@@ -100,9 +100,9 @@ await mkdir(o.out, { recursive: true });
 const today = await readToday(file);
 
 const all = await storeList(o);
-const blocked = all.filter((s) => polite.isBlocked(s.host));
-const again = all.filter((s) => !polite.isBlocked(s.host) && today.has(s.host));
-const queue = all.filter((s) => !polite.isBlocked(s.host) && !today.has(s.host));
+const blocked = all.filter((s) => polite.isAbBlocked(s.host));
+const again = all.filter((s) => !polite.isAbBlocked(s.host) && today.has(s.host));
+const queue = all.filter((s) => !polite.isAbBlocked(s.host) && !today.has(s.host));
 console.log(`Tests pass ${day}: ${queue.length} store(s) to read${again.length ? `, ${again.length} already read today (skipped)` : ''}${blocked.length ? `, ${blocked.length} on the block list (skipped)` : ''}. Writing to ${file}`);
 
 let stopping = false;

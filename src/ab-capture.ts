@@ -297,9 +297,10 @@ async function main(): Promise<void> {
     known.push(...more);
     if (more.length) console.log(`Catalogue pages found for ${new Set(more.map((k) => k.host)).size} store(s): ${more.length}.`);
   } else if ((o.pin || o.survey) && !asked) console.log('Dry run: no catalogue pages looked up, so tests that run only on product or collection pages Blimp never captured show as on no page.');
+  // isAbBlocked: blocked stores and open A/B-only opt-outs (RM-04) both stay out of every A/B capture, asked or not.
   const plan = asked
-    ? planAsked({ observations, known, tries, asked, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, at: new Date().toISOString() })
-    : planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
+    ? planAsked({ observations, known, tries, asked, day, blocked: (h) => polite.isAbBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, at: new Date().toISOString() })
+    : planCaptures({ observations, known, tries, day, blocked: (h) => polite.isAbBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
   if (asked) console.log(`Answered "Can picture": ${asked.length} test(s), from ${o.asked}.`);
 
   const c = plan.counts;
