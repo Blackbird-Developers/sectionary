@@ -11,7 +11,7 @@ export type AbReviewer = { id: string | null; label: string };
 
 /** Every live test of the stores we have, with its newest answer not taken back, store by store. */
 export async function abReviewListIn(sql: Sql): Promise<AbReviewList> {
-  const rows = await sql`SELECT t.id, t.host, t.origin, t.tool, t.tool_id, t.name, t.type, t.pages, t.audience, t.first_live_at, t.last_seen_at, t.variations, t.pictured,
+  const rows = await sql`SELECT t.id, t.host, t.origin, t.tool, t.tool_id, t.name, t.type, t.pages, t.audience, t.first_live_at, t.last_seen_at, t.live, t.ended_at, t.variations, t.pictured,
       r.id AS answer_id, r.verdict, r.reason, r.page_url, r.note, r.reviewer_label, r.created_at AS answered_at
     FROM ab_tests_review t
     LEFT JOIN LATERAL (
@@ -25,8 +25,8 @@ export async function abReviewListIn(sql: Sql): Promise<AbReviewList> {
 /** Keep one person's answer about a live test. */
 export async function abAnswerIn(tx: Sql, by: AbReviewer, input: Record<string, unknown>): Promise<{ answer: AbReviewAnswer }> {
   const a = cleanAnswer(input);
-  const [test] = await tx`SELECT id, host, tool, tool_id FROM ab_tests_review WHERE id = ${a.testId}`;
-  if (!test) throw new AbReviewError("That test is not live any more.", 404, "NOT_FOUND");
+  const [test] = await tx`SELECT id, host, tool, tool_id FROM ab_tests_review WHERE id = ${a.testId} AND live`;
+  if (!test) throw new AbReviewError("That test has finished: it is under Finished now.", 404, "NOT_FOUND");
   const [row] = await tx`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, reviewer_id, reviewer_label)
     VALUES (${test.id}, ${test.host}, ${test.tool}, ${test.tool_id}, ${a.verdict}, ${a.reason}, ${a.pageUrl}, ${a.note}, ${by.id}, ${by.label})
     RETURNING id AS answer_id, verdict, reason, page_url, note, reviewer_label, created_at AS answered_at`;

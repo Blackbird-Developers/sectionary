@@ -23,9 +23,9 @@ export type AbReason = keyof typeof AB_REASONS;
 export const AB_REVIEW_LIMITS = { note: 1000, url: 2000, idea: 280 } as const;
 
 /** The piles of the review: to decide (with the skipped ones last), can, cannot, and every test. */
-export const AB_FILTERS = ["open", "can", "cannot", "all"] as const;
+export const AB_FILTERS = ["open", "can", "cannot", "all", "archive"] as const;
 export type AbFilter = (typeof AB_FILTERS)[number];
-export const AB_FILTER_LABELS: Record<AbFilter, string> = { open: "To decide", can: "Can picture", cannot: "Can’t picture", all: "All" };
+export const AB_FILTER_LABELS: Record<AbFilter, string> = { open: "To decide", can: "Can picture", cannot: "Can’t picture", all: "All live", archive: "Finished" };
 
 /** Where a test stands: never pictured (price, shipping, offer), not answered, or its answer. */
 export type AbStatus = "never" | "open" | AbVerdict;
@@ -81,6 +81,11 @@ export type AbReviewTest = {
   firstLiveAt: string | null;
   /** The newest read of the store that found it live: the board lists only tests that read found. */
   lastSeenAt: string | null;
+  /** Found live by the store's newest read. A finished test (stopped, ended or paused) is kept under Finished, with
+   * its answer and its pictures, and is never asked about or opened with the tool's preview link again. */
+  live: boolean;
+  /** When it was marked ended, if it was. */
+  endedAt: string | null;
   answer: AbReviewAnswer | null;
 };
 
@@ -350,6 +355,7 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
   const tool = str(row.tool) ?? "";
   const pictured = new Set(strs(row.pictured));
   const all = versions.flatMap((v) => v.changes);
+  const live = row.live !== false;
   const never = NEVER_KINDS.has(type) || all.some((c) => NEVER_KINDS.has(c.kind)) ? "Price, shipping and offer tests are never pictured." : null;
   const links = linksOf({ tool, toolId: String(row.tool_id ?? ""), versions, rules, home });
   return {
@@ -363,11 +369,14 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
     idea: ideaOf(versions, str(row.name), home),
     where: whereOf(rules),
     audience: audienceOf(row.audience),
-    page: never ? null : links.page,
-    linkNote: never ? null : [deviceNote(row.audience), links.note].filter(Boolean).join(" ") || null,
-    versions: versions.map((v, i) => ({ id: v.id, name: v.name, control: v.control, share: v.share, idea: v.summary, link: never ? null : links.links[i], pictured: pictured.has(v.id) })),
+    page: never || !live ? null : links.page,
+    linkNote: never || !live ? null : [deviceNote(row.audience), links.note].filter(Boolean).join(" ") || null,
+    // A preview link only ever with the id of a live test (docs/AB-PINNING.md): a finished test has none.
+    versions: versions.map((v, i) => ({ id: v.id, name: v.name, control: v.control, share: v.share, idea: v.summary, link: never || !live ? null : links.links[i], pictured: pictured.has(v.id) })),
     firstLiveAt: iso(row.first_live_at),
     lastSeenAt: iso(row.last_seen_at),
+    live,
+    endedAt: iso(row.ended_at),
     answer: answerOf(row),
   };
 }
@@ -375,17 +384,22 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
 /** Where a test stands. */
 export const statusOf = (t: Pick<AbReviewTest, "never" | "answer">): AbStatus => (t.never ? "never" : t.answer ? t.answer.verdict : "open");
 
-/** Whether a test is in a pile: To decide holds the unanswered and the skipped; All holds every test. */
-export function inPile(t: Pick<AbReviewTest, "never" | "answer">, pile: AbFilter): boolean {
+/**
+ * Whether a test is in a pile: To decide holds the live tests unanswered or skipped; All live holds every live test;
+ * Finished holds the tests no longer live, whatever their answer.
+ */
+export function inPile(t: Pick<AbReviewTest, "never" | "answer" | "live">, pile: AbFilter): boolean {
+  if (pile === "archive") return !t.live;
+  if (!t.live) return false;
   const s = statusOf(t);
   if (pile === "all") return true;
   if (pile === "open") return s === "open" || s === "later";
   return s === pile;
 }
 
-export function countsOf(tests: Pick<AbReviewTest, "never" | "answer">[]): AbReviewCounts {
-  const counts: AbReviewCounts = { open: 0, can: 0, cannot: 0, all: tests.length };
-  for (const t of tests) for (const pile of ["open", "can", "cannot"] as const) if (inPile(t, pile)) counts[pile]++;
+export function countsOf(tests: Pick<AbReviewTest, "never" | "answer" | "live">[]): AbReviewCounts {
+  const counts: AbReviewCounts = { open: 0, can: 0, cannot: 0, all: 0, archive: 0 };
+  for (const t of tests) for (const pile of AB_FILTERS) if (inPile(t, pile)) counts[pile]++;
   return counts;
 }
 
