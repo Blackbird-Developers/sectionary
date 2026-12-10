@@ -100,7 +100,7 @@ export function composeFollowEmail(input: FollowEmailInput): FollowEmailMessage 
   const withTests = alerts.some((a) => a.test !== null);
   const more = total - alerts.length;
   const following = `${origin}/tests?view=following`;
-  const settings = `${origin}/account#emails`;
+  const settings = `${origin}/account?tab=emails`;
   const storeUrl = (host: string) => `${origin}/sites/${encodeURIComponent(host)}?tab=tests`;
   const often = input.email === "daily" ? "once a day" : "once a week";
 
@@ -121,7 +121,7 @@ export function composeFollowEmail(input: FollowEmailInput): FollowEmailMessage 
   }
   if (more > 0) lines.push(`And ${plural(more, "more test")} on Blimp.`, "");
   lines.push(`${withTests ? "See every version side by side" : "Open Following on Blimp"}: ${following}`);
-  if (!withTests) lines.push("", `What each test changes, where, for whom and every version side by side come with Pro: ${origin}/account`);
+  if (!withTests) lines.push("", `What each test changes, where, for whom and every version side by side come with Pro: ${origin}/account?tab=plan`);
   lines.push(
     "",
     "--",
@@ -178,7 +178,7 @@ export function composeFollowEmail(input: FollowEmailInput): FollowEmailMessage 
     ${
       withTests
         ? ""
-        : `<p style="margin:20px 0 0;font-size:13px;line-height:1.5;color:#555;">What each test changes, where, for whom and every version side by side come with ${link(`${origin}/account`, "Pro")}.</p>`
+        : `<p style="margin:20px 0 0;font-size:13px;line-height:1.5;color:#555;">What each test changes, where, for whom and every version side by side come with ${link(`${origin}/account?tab=plan`, "Pro")}.</p>`
     }
     <p style="margin:28px 0 0;padding:16px 0 0;border-top:1px solid #eee;font-size:12px;line-height:1.5;color:#888;">
       You get this email ${e(often)}, when there is news, because you follow stores on Blimp.

@@ -63,7 +63,7 @@ test("one test: the store and what happened in the subject; links to the store, 
   assert.equal(m.subject, "Sisterly started an A/B test");
   assert.equal(m.preheader, "Since 27 Nov at the stores you follow: 1 went live.");
   assert.match(m.text, /- Went live 2 Dec: Headline test on the home page · 2 versions/);
-  for (const link of [`${ORIGIN}/sites/sisterlylab.com?tab=tests`, `${ORIGIN}/tests?view=following`, `${ORIGIN}/account#emails`, `${ORIGIN}/emails/unsubscribe?u=${USER}&amp;t=abc`]) {
+  for (const link of [`${ORIGIN}/sites/sisterlylab.com?tab=tests`, `${ORIGIN}/tests?view=following`, `${ORIGIN}/account?tab=emails`, `${ORIGIN}/emails/unsubscribe?u=${USER}&amp;t=abc`]) {
     assert.ok(m.html.includes(link), link);
   }
   assert.match(m.text, /Stop these emails: https:\/\/blimp\.test\/emails\/unsubscribe\?u=/);

@@ -56,7 +56,7 @@ export function ApiKeysCard({ keys, endpoint, full, max }: Props) {
       {!full && (
         <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">
           On Free, a key connects your AI tool and lists Blimp&apos;s filter values. Searching and reading the library comes with Pro:
-          your tool will say so when it asks. <a href="#plans" className="text-link underline-offset-2 hover:underline">See plans</a>
+          your tool will say so when it asks. <a href="/account?tab=plan#plans" className="text-link underline-offset-2 hover:underline">See plans</a>
         </p>
       )}
 

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useId, useState, useTransition } from "react";
 import { deleteAccountAction, requestDeleteCode, type DeleteState } from "@/app/(app)/account/actions";
 import { Button } from "@/components/ui/button";
@@ -28,7 +29,9 @@ export function DeleteAccountCard({ email, twoStep, paidPlan }: Props) {
         opened, and every sign-in. Items you added to someone else&apos;s board stay on it, without your name. This can&apos;t be undone.
       </p>
       {paidPlan ? (
-        <p className="text-[13px] text-muted-foreground">Your plan is still running. Cancel it under Your plan above first, then come back here.</p>
+        <p className="text-[13px] text-muted-foreground">Your plan is still running. Cancel it under{" "}
+          <Link href="/account?tab=plan" className="font-medium text-link underline-offset-4 hover:underline">Plan &amp; billing</Link> first, then come back here.
+        </p>
       ) : open ? (
         <Steps email={email} twoStep={twoStep} onCancel={() => setOpen(false)} />
       ) : (
