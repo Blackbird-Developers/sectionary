@@ -4,7 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowLeft, ExternalLink, Lock, RectangleVertical, Rows3, X } from "lucide-react";
 import { StoreIcon } from "@/components/store-icon";
-import { INSET } from "@/components/block-viewer";
+import { INSET, PANEL_MS, usePresence } from "@/components/block-viewer";
+import { PageInfoPanel } from "@/components/page-info";
+import type { Tab } from "@/components/block-info";
+import { TimeMachineStage, useTimeMachine } from "@/components/time-machine";
 import { useSlidingThumb, ViewportSwitch } from "@/components/viewport-switch";
 import { useViewCheck, ViewLimitPanel } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
@@ -24,6 +27,16 @@ export type PageBlocks = {
   mobile: Block[];
   /** The page's full-size screenshot per viewport, file by file, when the source lists it. */
   shots?: { desktop: Shot[] | null; mobile: Shot[] | null };
+};
+
+/**
+ * Stands in for the page's first block while its blocks load, or where the
+ * viewport has none: the time machine hook has to be called, and fetches
+ * nothing for it.
+ */
+const NO_BLOCK: Block = {
+  id: "", host: "", pageType: "", pageUrl: "", pageTitle: null, viewport: "desktop", typeHint: "", headline: null, bg: "",
+  w: 0, h: 0, src: "", platform: null, theme: null, apps: [], buttons: 0, images: 0, videos: 0, text: "",
 };
 
 /** A phone's width: the mobile capture is drawn no wider than this. */
@@ -192,6 +205,13 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
   const ref = useRef<HTMLDialogElement>(null);
   const show = Boolean(page);
   const similarRef = useRef<HTMLElement>(null);
+  // The "More info" side panel. It shuts whenever the window does (closed, or
+  // a block opened from the page), so a page always opens on the page itself.
+  const [info, setInfo] = useState(false);
+  const close = () => {
+    setInfo(false);
+    onClose();
+  };
 
   // Another page opened in place (a similar one): back to its top.
   const key = page?.key;
@@ -216,15 +236,22 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
     <dialog
       ref={ref}
       aria-label={page ? `${PAGE_TYPE_LABEL[page.type] ?? page.type} page from ${new URL(page.url).host}` : "Page"}
-      onClose={onClose}
+      onClose={close}
+      onCancel={(e) => {
+        // Escape closes the info panel before the window, as in the block viewer.
+        if (info) {
+          e.preventDefault();
+          setInfo(false);
+        }
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) close();
       }}
       className="m-0 h-dvh max-h-dvh w-screen max-w-none overflow-y-auto overscroll-contain bg-transparent p-0 backdrop:bg-black/75 backdrop:backdrop-blur-sm"
     >
       {page && limited && check ? (
-        <div className="flex min-h-dvh items-center justify-center p-4" onClick={(e) => e.target === e.currentTarget && onClose()}>
-          <ViewLimitPanel check={check} onClose={onClose} />
+        <div className="flex min-h-dvh items-center justify-center p-4" onClick={(e) => e.target === e.currentTarget && close()}>
+          <ViewLimitPanel check={check} onClose={close} />
         </div>
       ) : page ? (
         <>
@@ -232,7 +259,9 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
             key={page.key}
             page={page}
             blocks={blocks}
-            onClose={onClose}
+            onClose={close}
+            info={info}
+            onInfo={setInfo}
             onSimilar={similar ? () => similarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }) : undefined}
             {...rest}
           />
@@ -265,7 +294,9 @@ function Window({
   actions,
   onSimilar,
   coverCarts,
-}: Omit<PageViewerProps, "page" | "similar"> & { page: ProfilePage; onSimilar?: () => void }) {
+  info,
+  onInfo,
+}: Omit<PageViewerProps, "page" | "similar"> & { page: ProfilePage; onSimilar?: () => void; info: boolean; onInfo: (open: boolean) => void }) {
   const host = new URL(page.url).host;
   const store = pageHost ?? host;
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
@@ -285,6 +316,15 @@ function Window({
   const cart = useCartState(store, isCart ? page : null);
   const [cartShown, showCart] = useCartShown(isCart ? page.url : null);
   const covered = isCart && cart !== "not-a-cart" && !cartShown;
+  const panel = usePresence(info, PANEL_MS);
+
+  // The info panel's tab. The time machine reads the page's captures through
+  // any of its blocks at the viewport shown (the first), once its tab is open,
+  // and compares them where the page was.
+  const [tab, setTab] = useState<Tab>("details");
+  const history = info && tab === "history" && access.can("history") && list.length > 0;
+  const tm = useTimeMachine(list[0] ?? NO_BLOCK, history, true);
+  const thumb = page[viewport];
 
   const switches = (
     <>
@@ -361,9 +401,15 @@ function Window({
 
       <div className="flex justify-center gap-2 pb-2 sm:hidden">{switches}</div>
 
-      <div className="relative flex min-h-0 flex-1 flex-col border-t">
+      <div className="relative flex min-h-0 flex-1 border-t">
+      <div className="relative flex min-w-0 flex-1 flex-col">
         {covered && <CartCover state={cart} onShow={showCart} />}
         <div className="contents" inert={covered}>
+        {history ? (
+          <div className="min-h-0 flex-1 overflow-auto">
+            <TimeMachineStage key={viewport} tm={tm} cover={thumb ? { src: thumb } : null} />
+          </div>
+        ) : (
         <FullPage
           key={viewport}
           page={page}
@@ -374,6 +420,7 @@ function Window({
           restore={restore}
           onBlock={onBlock}
         />
+        )}
         </div>
 
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t px-3 py-3 text-[13px] min-[700px]:px-5">
@@ -381,16 +428,70 @@ function Window({
             {viewport === "mobile" ? "Mobile" : "Desktop"}
             {list.length > 0 && <span className="font-mono text-[12px] tabular-nums"> ({Math.max(...list.map((b) => b.w))} wide)</span>}
           </span>
-          {list.length > 0 && (
-            <span className="flex shrink-0 items-center gap-3">
-              {/* Only where a block opens: a review shows the page to be looked at. */}
-              {onMode && <span className="hidden text-muted-foreground sm:inline">Click the page to open a block</span>}
-              <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                {list.length} block{list.length === 1 ? "" : "s"}
-              </span>
-            </span>
-          )}
+          <span className="flex shrink-0 items-center gap-3">
+            {list.length > 0 && (
+              <>
+                {/* Only where a block opens (a review shows the page to be looked at), and not beside the open info panel, which lists them. */}
+                {onMode && !info && <span className="hidden text-muted-foreground lg:inline">Click the page to open a block</span>}
+                <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                  {list.length} block{list.length === 1 ? "" : "s"}
+                </span>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => onInfo(!info)}
+              aria-expanded={info}
+              aria-controls="page-info"
+              className={cn(
+                "rounded-sm font-medium whitespace-nowrap underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring touch:py-3",
+                info && "text-primary",
+              )}
+            >
+              {info ? "Hide info" : "More info"}
+            </button>
+          </span>
         </footer>
+      </div>
+
+      {panel.mounted && (
+        <aside
+          id="page-info"
+          aria-label="Page info"
+          data-open={panel.shown}
+          className={cn(
+            // The block viewer's panel (components/block-viewer.tsx), the same way in and out.
+            "group/info overflow-hidden bg-card ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+            "min-[900px]:w-0 min-[900px]:shrink-0 min-[900px]:transition-[width] min-[900px]:duration-300 min-[900px]:data-[open=true]:w-[360px]",
+            "max-[899px]:absolute max-[899px]:inset-0 max-[899px]:z-20 max-[899px]:translate-y-6 max-[899px]:opacity-0 max-[899px]:transition-[transform,opacity] max-[899px]:duration-300 max-[899px]:data-[open=true]:translate-y-0 max-[899px]:data-[open=true]:opacity-100 min-[700px]:max-[899px]:rounded-b-2xl",
+          )}
+        >
+          <div className="flex h-full flex-col overflow-y-auto transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none min-[900px]:w-[360px] min-[900px]:translate-x-6 min-[900px]:border-l min-[900px]:opacity-0 min-[900px]:group-data-[open=true]/info:translate-x-0 min-[900px]:group-data-[open=true]/info:opacity-100">
+            <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between border-b bg-card px-4">
+              <h3 className="font-heading text-[15px] font-semibold">Info</h3>
+              <button
+                type="button"
+                onClick={() => onInfo(false)}
+                aria-label="Close info"
+                className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-11"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <PageInfoPanel
+              page={page}
+              blocks={blocks}
+              viewport={viewport}
+              store={store}
+              // Where blocks open (not in a review), a block in the list opens it, as a click on the page does.
+              onBlock={onMode ? (at) => onBlock(at) : undefined}
+              tab={tab}
+              onTab={setTab}
+              tm={history ? tm : null}
+            />
+          </div>
+        </aside>
+      )}
       </div>
 
       {onSimilar && (

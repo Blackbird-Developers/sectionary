@@ -44,7 +44,7 @@ export const shotOf = (viewport: { image?: { thumbnail?: string | null } | null 
  * before). What it leaves out is a store whose every capture still waits in /review/incoming, or
  * was rejected or taken down (migration 0026): a new store is not announced by an empty card before
  * anyone approved a page of it, and a store taken off the site is off its lists too. Never a store
- * under a removal request or on the block list (sites.blocked_at, migration 0043), captured or not.
+ * under a removal request or on the block list (sites.blocked_at, migration 0047), captured or not.
  */
 export const STORE_SHOWN = (sql: Sql, alias = "sites") => sql`(${sql(alias)}.blocked_at IS NULL AND (EXISTS (SELECT 1 FROM pages vp WHERE vp.site_id=${sql(alias)}.id AND vp.live_capture_id IS NOT NULL)
   OR NOT EXISTS (SELECT 1 FROM pages vp JOIN captures vc ON vc.page_id=vp.id WHERE vp.site_id=${sql(alias)}.id)))`;

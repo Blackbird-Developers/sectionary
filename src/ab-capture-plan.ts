@@ -75,7 +75,7 @@ export type CaptureTry = {
 export type CaptureAsk = {
   host: string;
   url: string;
-  tests: { experimentId: string; name: string | null; variations: string[]; pinned?: boolean; pages?: boolean }[];
+  tests: { experimentId: string; name: string | null; variations: string[]; pinned?: boolean; pages?: boolean; hints?: string[] }[];
 };
 
 export type CapturePlan = {
@@ -372,3 +372,194 @@ export function judgeCapture(ask: CaptureAsk, done: CaptureDone, when: Date): Ca
 
 /** Only a capture that pictured a version of a test it was asked for replaces the page's last capture. */
 export const worthKeeping = (lines: CaptureTry[]) => lines.some((l) => l.outcome === 'pictured' || l.outcome === 'partly');
+
+// ---- Tests a person answered "Can picture" (Ben, 10 Dec 2026) ----
+//
+// On /review/ab a person opens each live test, finds where its change shows, and answers "Can picture" with the
+// page and, in their own words, where on it. `npm run ab-asked` (platform/src/ab-asked.ts) writes the newest such
+// answer of each live test to a file, and `ab-capture --asked <file>` pictures those tests on those pages: pinned
+// as any pinned test (src/ab-pin-visit.ts), with the words of the answer as hints to which block is the test's.
+
+/** One "Can picture" answer, as platform/src/ab-asked.ts writes it. */
+export type AskedPage = {
+  /** The store, as the tests pass knows it (actandacre.com). */
+  host: string;
+  /** The tool's id of the test (an AbExperiment's id). */
+  experimentId: string;
+  /** The page the person gave. It may be on another of the store's domains (actandacre.co.uk). */
+  url: string;
+  /** Where on the page, in their words. */
+  note: string | null;
+  /** When they answered: tries before it do not count against it. */
+  at: string;
+};
+
+/** The file ab-asked writes, read leniently: anything that is not an answer is left out. */
+export function readAsked(raw: unknown): AskedPage[] {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' && Array.isArray((raw as { asked?: unknown }).asked) ? (raw as { asked: unknown[] }).asked : [];
+  const out: AskedPage[] = [];
+  for (const x of list) {
+    if (!x || typeof x !== 'object') continue;
+    const r = x as Record<string, unknown>;
+    if (typeof r.host !== 'string' || typeof r.experimentId !== 'string' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) continue;
+    out.push({ host: plainHost(r.host), experimentId: r.experimentId, url: r.url, note: typeof r.note === 'string' ? r.note : null, at: typeof r.at === 'string' ? r.at : '' });
+  }
+  return out;
+}
+
+/**
+ * The person's page on the store's own host, as the pass and the capture know the store: the same path and query,
+ * without the tool's preview parameters. A store's other domain (actandacre.co.uk) is the same store and the same
+ * tests; the crawler asks for the host it knows, and lands wherever the store sends it.
+ */
+export function askedUrl(url: string, host: string): string | null {
+  try {
+    const u = new URL(url);
+    for (const k of ['ig-preview', 'igTg', 'preview_theme_id']) u.searchParams.delete(k);
+    if (PRIVATE.test(u.pathname)) return null;
+    return `https://${plainHost(host)}${u.pathname.replace(/\/+$/, '') || '/'}${u.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Short runs of words from the person's note, as hints to the block the test changes (src/ab-pin.ts holdsHint
+ * matches a hint as a piece of a block's text). "Under reviews, under 95%would recommend these products" gives
+ * "95% would recommend", "would recommend these", ... : any of them in a block's text says that is the block.
+ */
+export function noteHints(note: string | null): string[] {
+  if (!note) return [];
+  const clean = note.toLowerCase().replace(/(\d)\s*%\s*(?=[a-z])/g, '$1% ').replace(/[“”"']/g, ' ');
+  const out = new Set<string>();
+  for (const phrase of clean.split(/[,.;:!?()\-\u2013\u2014/]|\bvs\.?\b|\bversus\b/)) {
+    const words = phrase.split(/\s+/).filter(Boolean);
+    for (let i = 0; i + 3 <= words.length; i++) {
+      const gram = words.slice(i, i + 3).join(' ');
+      if (gram.length >= 10) out.add(gram.slice(0, 80));
+    }
+  }
+  return [...out].slice(0, 16);
+}
+
+/**
+ * The plan for an asked run (ab-capture --asked): each answered test of the day's pass on the page its answer gives,
+ * pinned where its versions need the tool, captured plainly where the capture pictures them unpinned. Answered tests
+ * are tried even where guessing gave up; an answer gets its own tries (AB_CAPTURE_LIMITS.tries on its page, once a
+ * day), counted from when it was given, so a changed answer is tried afresh. A try a failed safety check cut short
+ * is not counted against the answer. The store's pages and pinned visits for
+ * the day are shared with every other run, and the test's audience is never got round, as in planCaptures.
+ */
+export function planAsked(input: {
+  observations: AbObservation[];
+  known: KnownPage[];
+  tries: CaptureTry[];
+  asked: AskedPage[];
+  day: string;
+  blocked?: (host: string) => boolean;
+  limits?: typeof AB_CAPTURE_LIMITS;
+  at?: string;
+}): CapturePlan {
+  const limits = input.limits ?? AB_CAPTURE_LIMITS;
+  const counts = { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 };
+  const notes: string[] = [];
+  const asks: CaptureAsk[] = [];
+  const skips: CaptureTry[] = [];
+  const lines = input.tries.filter((t) => !notReallyTried(t));
+  const used = visitsToday(lines, input.day);
+  const byHost = new Map(input.observations.map((o) => [plainHost(o.host), o]));
+  const pagesToday = new Map<string, Set<string>>();
+  for (const t of lines) if (t.day === input.day) pagesToday.set(plainHost(t.host), (pagesToday.get(plainHost(t.host)) ?? new Set()).add(plainUrl(t.url)));
+  const budget = new Map<string, number>();
+  const done = new Set<string>();
+
+  for (const a of input.asked) {
+    const host = plainHost(a.host);
+    const key = `${host} ${a.experimentId}`;
+    if (done.has(key)) continue;
+    done.add(key);
+    const o = byHost.get(host);
+    const e = o?.reading?.experiments.find((x) => x.id === a.experimentId && !x.preview);
+    if (!o || o.status !== 'ok' || !e) {
+      counts.nowhere++;
+      notes.push(`${host}: a test answered "Can picture" is not in this pass as live: left for a pass that finds it`);
+      continue;
+    }
+    if (input.blocked?.(host)) {
+      notes.push(`${host}: on the block list, left alone`);
+      continue;
+    }
+    const url = askedUrl(a.url, host);
+    if (!url) {
+      counts.nowhere++;
+      notes.push(`${host}: the answer's page ${a.url} is not one the crawler may open`);
+      continue;
+    }
+    const pinned = 'ok' in pinCheck(e);
+    const plain = picturableTests(o).some((x) => x.id === e.id);
+    if (!pinned && !plain) {
+      counts.nowhere++;
+      notes.push(`${host}: "${e.name ?? e.id}" is not a test the capture pictures on a page (${pageTests(o).some((p) => p.test.id === e.id) ? 'its versions are other pages: ab-capture --pin pictures those' : 'pinCheck says no'})`);
+      continue;
+    }
+    const tried = lines.filter((t) => !t.survey && plainHost(t.host) === host && t.experimentId === e.id);
+    const pages = input.known.filter((k) => plainHost(k.host) === host);
+    if (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e))) {
+      counts.pictured++;
+      continue;
+    }
+    // A try that a failed safety check cut short (PIN_STOPPED) says nothing of the person's page: it is not the
+    // answer's, and the answer is tried again on the next run (Ben, 10 Dec 2026). The store's visits it made still count.
+    const mine = tried.filter((t) => plainUrl(t.url) === plainUrl(url) && (!a.at || t.at >= a.at) && !(t.reason ?? '').includes(`${PIN_STOPPED}:`));
+    if (mine.some((t) => t.day === input.day)) {
+      counts.today++;
+      continue;
+    }
+    if (mine.length >= limits.tries) {
+      counts.givenUp++;
+      notes.push(`${host}: "${e.name ?? e.id}" tried ${mine.length} times on ${url} since it was answered: change the answer's page or words to try again`);
+      continue;
+    }
+    if (pinned) {
+      const rule = audienceRule(e) ?? (pinViewports(e).length ? null : `audience: ${e.audience.devices.join(', ')} only, a width the crawler does not take`);
+      if (rule) {
+        skips.push({ day: input.day, at: input.at ?? `${input.day}T00:00:00.000Z`, host, experimentId: e.id, url, outcome: 'skipped', pictures: 0, reason: rule });
+        continue;
+      }
+    }
+    const today = pagesToday.get(host) ?? new Set<string>();
+    const again = today.has(plainUrl(url));
+    if (!again && today.size >= limits.pagesPerStore) {
+      counts.later++;
+      notes.push(`${host}: its ${limits.pagesPerStore} pages for today are used: "${e.name ?? e.id}" waits for the next run`);
+      continue;
+    }
+    const left = budget.get(host) ?? Math.max(0, limits.pinnedVisitsPerStore - (used.get(host) ?? 0));
+    if (pinned && pinnedVisits(e) > left) {
+      counts.later++;
+      notes.push(`${host}: ${pinnedVisits(e)} pinned visits needed and ${left} left today: "${e.name ?? e.id}" waits for the next run`);
+      continue;
+    }
+    // One pinned test a page: a second answer on the same page waits for the next run.
+    const page = asks.find((x) => x.host === host && plainUrl(x.url) === plainUrl(url));
+    if (page && pinned && page.tests.some((t) => t.pinned)) {
+      counts.later++;
+      continue;
+    }
+    const hints = noteHints(a.note);
+    const test = { experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinned ? { pinned: true } : {}), ...(hints.length ? { hints } : {}) };
+    if (page) page.tests.push(test);
+    else {
+      asks.push({ host, url, tests: [test] });
+      if (!again) pagesToday.set(host, new Set(today).add(plainUrl(url)));
+    }
+    if (pinned) budget.set(host, left - pinnedVisits(e));
+  }
+
+  if (asks.length > limits.pages) {
+    const cut = asks.splice(limits.pages);
+    counts.later += cut.reduce((n, x) => n + x.tests.length, 0);
+    notes.push(`${cut.length} more page(s) left for the next run`);
+  }
+  return { asks, counts, notes, skips };
+}

@@ -1,4 +1,4 @@
-// npm test (platform): removal requests and the block list (migration 0043, docs/STORE-REMOVAL.md).
+// npm test (platform): removal requests and the block list (migration 0047, docs/STORE-REMOVAL.md).
 //
 // A request hides its store at once, before anyone has looked at it: the store is blocked, its pages lose their live
 // capture (so no screen, API or MCP answer shows it), and the importer refuses its manifests. Rejecting the request
@@ -66,10 +66,15 @@ test("a request from the form hides the store at once, and rejecting it brings t
   const [block] = await sql`SELECT source, request_id, lifted_at FROM blocked_hosts WHERE host = 'anker.com'`;
   assert.deepEqual([block.source, block.request_id, block.lifted_at], ["request", req.id, null]);
 
-  // Approving a waiting capture of a blocked store changes nothing users see.
-  const [page] = await sql`SELECT p.id FROM pages p JOIN sites s ON s.id = p.site_id WHERE s.host = 'anker.com' LIMIT 1`;
+  // Approving a waiting capture of a blocked store changes nothing users see. This is also the guard for THE RULE:
+  // it lives in live_wanted (migration 46), and any later migration that rewrites it without the blocked_at line
+  // (migration 47) brings blocked stores back here, since every migration runs before this test.
+  const [page] = await sql`SELECT p.id, p.site_id FROM pages p JOIN sites s ON s.id = p.site_id WHERE s.host = 'anker.com' LIMIT 1`;
   await sql`SELECT refresh_live_capture(${page.id})`;
   assert.equal((await live("anker.com")).live, 0);
+  const wanted = await sql`SELECT count(live)::int AS n FROM live_wanted(${page.site_id})`;
+  assert.equal(wanted[0].n, 0, "the rule itself wants no live capture for a blocked store");
+  assert.equal(await drift(), 0);
 
   await asApp(() => sql`UPDATE takedown_requests SET status = 'rejected', updated_at = now() WHERE id = ${req.id}`);
   const back = await live("anker.com");

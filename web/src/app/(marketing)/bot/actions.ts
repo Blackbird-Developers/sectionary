@@ -15,7 +15,7 @@ export type RemovalState =
 
 /**
  * The removal form on /bot (docs/STORE-REMOVAL.md, RM-02). Same honeypot and per-visitor limit as the waitlist.
- * A request of scope 'store' hides the store at once (migration 0043); the reply asks the requester to confirm.
+ * A request of scope 'store' hides the store at once (migration 0047); the reply asks the requester to confirm.
  */
 export async function requestRemoval(_prev: RemovalState, form: FormData): Promise<RemovalState> {
   const fields: RemovalFields = {

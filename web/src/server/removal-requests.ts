@@ -7,7 +7,7 @@ import { emailMatchesHost, removalReceivedEmail, robotsLine, type RemovalScope }
 
 // Store removal requests from the form on /bot (docs/STORE-REMOVAL.md, RM-02). One row in takedown_requests per
 // domain, sharing a submission id. Writing a row of scope 'store' blocks its host in the database at once (migration
-// 0043): the store leaves every screen, API answer and MCP answer, and the crawler and importer skip it, before
+// 0047): the store leaves every screen, API answer and MCP answer, and the crawler and importer skip it, before
 // anyone has looked at the request. Then the requester confirms their address through the link in the reply, and a
 // person verifies the request in the staff queue.
 

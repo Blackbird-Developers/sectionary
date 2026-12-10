@@ -1,4 +1,4 @@
-// Store removal requests (migration 43, docs/STORE-REMOVAL.md, RM-02 and RM-03), deterministic:
+// Store removal requests (migration 47, docs/STORE-REMOVAL.md, RM-02 and RM-03), deterministic:
 //
 //   npm run removal:acceptance          # from web/
 //
