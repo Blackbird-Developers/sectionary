@@ -1,5 +1,5 @@
 // Runs once when a server starts. On AWS it starts the review learner's daily
-// run (server/learner-daily.ts), and fills the server's answer cache
+// run (server/learner-daily.ts) and the removal queue's clock (server/removal-daily.ts), and fills the server's answer cache
 // (server/response-cache.ts) before the first visitor needs it, so a fresh
 // task, after a deploy or a scale-out, does not make the first people to open
 // the wall wait out cold database queries. Nothing runs on Vercel (its CDN
@@ -11,6 +11,9 @@ export async function register() {
   // One server a day runs the learner; the others find the day taken.
   const { startDailyLearner } = await import("./server/learner-daily");
   startDailyLearner();
+  // The removal queue's clock: the 24-hour warning and closing requests unverified after 14 days (docs/STORE-REMOVAL.md).
+  const { startRemovalClock } = await import("./server/removal-daily");
+  startRemovalClock();
   if (!process.env.NEXT_PUBLIC_BLOCKS_SRC?.startsWith("/api/")) return;
   // register() must finish before the server takes requests, so the warm-up
   // starts a moment later, against the server's own port.

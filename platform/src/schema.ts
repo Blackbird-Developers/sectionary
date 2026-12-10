@@ -138,7 +138,7 @@ export const blockViews = pgTable("block_views", {
 export const orgs = pgTable("orgs", { id: uuid("id").primaryKey().defaultRandom(), ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }), name: text("name").notNull(), slug: text("slug").notNull(), ...timestamps }, (t) => [uniqueIndex("orgs_slug_uidx").on(t.slug), index("orgs_owner_idx").on(t.ownerId)]);
 // kind (migration 16): 'folder' (named, ordered, shareable) or 'library' (an account's one Saved list). An item is a block or a whole site (site_host), never both.
 // Until auth (SEC-27) a board is owned by whoever holds its edit token (only the SHA-256 is stored); share_slug is the public read-only link, live while `shared`.
-export const boards = pgTable("boards", { id: uuid("id").primaryKey().defaultRandom(), orgId: uuid("org_id").references(() => orgs.id, { onDelete: "cascade" }), createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }), name: text("name").notNull(), description: text("description"), shareSlug: text("share_slug").notNull(), shared: boolean("shared").notNull().default(false), editTokenHash: text("edit_token_hash"), ownerId: uuid("owner_id").references(() => users.id, { onDelete: "cascade" }), kind: text("kind").notNull().default("folder"), ...timestamps }, (t) => [index("boards_org_idx").on(t.orgId), index("boards_owner_idx").on(t.ownerId), index("boards_owner_kind_idx").on(t.ownerId, t.kind), index("boards_created_by_idx").on(t.createdBy), uniqueIndex("boards_share_slug_uidx").on(t.shareSlug)]);
+export const boards = pgTable("boards", { id: uuid("id").primaryKey().defaultRandom(), orgId: uuid("org_id").references(() => orgs.id, { onDelete: "cascade" }), createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }), name: text("name").notNull(), description: text("description"), shareSlug: text("share_slug").notNull(), shared: boolean("shared").notNull().default(false), editTokenHash: text("edit_token_hash"), ownerId: uuid("owner_id").references(() => users.id, { onDelete: "cascade" }), kind: text("kind").notNull().default("folder"), removedItems: integer("removed_items").notNull().default(0), ...timestamps }, (t) => [index("boards_org_idx").on(t.orgId), index("boards_owner_idx").on(t.ownerId), index("boards_owner_kind_idx").on(t.ownerId, t.kind), index("boards_created_by_idx").on(t.createdBy), uniqueIndex("boards_share_slug_uidx").on(t.shareSlug)]);
 export const boardItems = pgTable("board_items", { id: uuid("id").primaryKey().defaultRandom(), boardId: uuid("board_id").notNull().references(() => boards.id, { onDelete: "cascade" }), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "cascade" }), siteHost: text("site_host").references(() => sites.host, { onDelete: "cascade", onUpdate: "cascade" }), addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }), note: text("note"), position: integer("position").notNull().default(0), ...timestamps }, (t) => [uniqueIndex("board_items_board_block_uidx").on(t.boardId, t.blockId), uniqueIndex("board_items_board_site_uidx").on(t.boardId, t.siteHost), index("board_items_site_idx").on(t.siteHost), check("board_items_block_or_site", sql`num_nonnulls(${t.blockId}, ${t.siteHost}) = 1`), index("board_items_board_position_idx").on(t.boardId, t.position), index("board_items_block_idx").on(t.blockId), index("board_items_added_by_idx").on(t.addedBy)]);
 // One row per deleted account (migration 40): keyed fingerprints of the address and Paddle customer, never the address.
 export const accountDeletions = pgTable("account_deletions", {
@@ -163,11 +163,23 @@ export const takedownRequests = pgTable("takedown_requests", {
   source: text("source").notNull().default("email"), scope: text("scope").notNull().default("store"), submissionId: uuid("submission_id"),
   verifyToken: text("verify_token"), emailToken: text("email_token"), emailConfirmedAt: timestamp("email_confirmed_at", { withTimezone: true }),
   verifiedVia: text("verified_via"), verifiedAt: timestamp("verified_at", { withTimezone: true }),
-  verifiedBy: uuid("verified_by").references(() => users.id, { onDelete: "set null" }), staffNote: text("staff_note"), ...timestamps,
+  verifiedBy: uuid("verified_by").references(() => users.id, { onDelete: "set null" }), staffNote: text("staff_note"),
+  warnedAt: timestamp("warned_at", { withTimezone: true }), ...timestamps,
 }, (t) => [index("takedown_user_idx").on(t.requesterUserId), index("takedown_host_idx").on(t.host), index("takedown_status_idx").on(t.status),
   index("takedown_host_key_idx").on(sql`host_key(${t.host})`), index("takedown_submission_idx").on(t.submissionId).where(sql`${t.submissionId} IS NOT NULL`),
   check("takedown_requests_source_check", sql`${t.source} IN ('form', 'email', 'staff')`), check("takedown_requests_scope_check", sql`${t.scope} IN ('store', 'ab')`),
   check("takedown_requests_status_check", sql`${t.status} IN ('pending', 'verified', 'resolved', 'rejected')`)]);
+// One row per run of remove-store (migration 48): who, when, files found, deleted and kept, rows per table, the CDN invalidation.
+export const storeRemovals = pgTable("store_removals", {
+  id: uuid("id").primaryKey().defaultRandom(), host: text("host").notNull(),
+  requestId: uuid("request_id").references(() => takedownRequests.id, { onDelete: "set null" }), byKind: text("by_kind").notNull(),
+  byUser: uuid("by_user").references(() => users.id, { onDelete: "set null" }),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), finishedAt: timestamp("finished_at", { withTimezone: true }),
+  objectsFound: integer("objects_found").notNull().default(0), objectsDeleted: integer("objects_deleted").notNull().default(0),
+  objectsKept: integer("objects_kept").notNull().default(0), objectErrors: integer("object_errors").notNull().default(0),
+  rows: jsonb("rows").notNull().default({}), cdn: text("cdn"), outcome: text("outcome").notNull().default("running"), note: text("note"),
+}, (t) => [index("store_removals_host_idx").on(t.host, t.startedAt.desc()), check("store_removals_by_kind_check", sql`${t.byKind} IN ('staff', 'cli')`),
+  check("store_removals_outcome_check", sql`${t.outcome} IN ('running', 'done', 'failed')`)]);
 // The block list (migration 47): one row per host, covering its subdomains; lifted_at set means it no longer blocks. Written by
 // the takedown_requests trigger (source 'request'), by staff, or seeded from config/blocklist.txt ('file').
 export const blockedHosts = pgTable("blocked_hosts", {

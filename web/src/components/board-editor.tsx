@@ -164,6 +164,12 @@ export function BoardEditor({ id }: { id: string }) {
         </div>
       </div>
 
+      {(board.removedItems ?? 0) > 0 && (
+        <p className="text-[13px] text-muted-foreground">
+          {board.removedItems} save{board.removedItems === 1 ? " was" : "s were"} removed at the store&apos;s request.
+        </p>
+      )}
+
       {view === "grid" ? (
         shown.length === 0 ? (
           <EmptyTab tab={shownTab} note={`Press Save on anything and tick "${board.name}" to put it here.`} />

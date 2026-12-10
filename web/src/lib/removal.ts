@@ -123,3 +123,43 @@ ${caches} ${notYou}${contactText(o.contact)}
   return { subject, html, text };
 }
 
+
+/** The note when a store's removal is done (server/store-removal.ts). */
+export function removalDoneEmail(host: string, contact: string | null): ComposedEmail {
+  const subject = `${host} is removed from Blimp`;
+  const lead = `As you asked, we've removed ${host} from Blimp: its screenshots, recordings, A/B test records and everything else we held about it are deleted.`;
+  const kept = "We keep only its address on our block list, so our crawler never visits again, and your request as our record.";
+  const caches = "Search engines and social sites may keep their own copies of pictures for a while, which we can't remove, and our database backups keep a copy until they expire.";
+  const html = frame("Your store is removed", `    <p style="${P}">${esc(lead)}</p>
+    <p style="${P}">${esc(kept)}</p>
+    <p style="${SMALL}">${esc(caches)}${contactHtml(contact)}</p>`);
+  const text = `Your store is removed
+
+${lead}
+
+${kept}
+
+${caches}${contactText(contact)}
+`;
+  return { subject, html, text };
+}
+
+/** The staff warning when requests have been open WARN_HOURS (server/removal-daily.ts). */
+export function removalWarningEmail(requests: { host: string; status: string; hours: number }[], queueUrl: string): ComposedEmail {
+  const n = requests.length;
+  const subject = `${n} store removal request${n === 1 ? "" : "s"} open for ${WARN_HOURS} hours`;
+  const lead = `We promise removal within ${REMOVAL_HOURS} hours. ${n === 1 ? "This request has" : "These requests have"} been open for ${WARN_HOURS} hours or more:`;
+  const lines = requests.map((r) => `${r.host}: ${r.status}, ${r.hours} hours`);
+  const html = frame("Removal requests waiting", `    <p style="${P}">${esc(lead)}</p>
+    <ul style="margin:0 0 20px;padding-left:18px;font-size:15px;line-height:1.6;color:#555;">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>
+    <p style="margin:0;"><a href="${esc(queueUrl)}" style="color:#111;font-weight:600;">Open the queue</a></p>`);
+  const text = `Removal requests waiting
+
+${lead}
+
+${lines.join("\n")}
+
+${queueUrl}
+`;
+  return { subject, html, text };
+}
