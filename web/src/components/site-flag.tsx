@@ -9,7 +9,8 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { PAGE_TYPE_LABEL } from "@/lib/blocks";
-import { SITE_ACTION_LABEL, SITE_ISSUES, SITE_VERDICTS, siteIssueLabel, siteVerdictLabel, STATUS_LABEL, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
+import { RETAKE_REACH, SITE_ACTION_LABEL, SITE_ISSUES, SITE_VERDICTS, siteIssueLabel, siteVerdictLabel, STATUS_LABEL, type RetakeReach, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
+import { RETAKE_BUTTON, RetakeReachPills } from "@/components/retake-reach";
 import { flaggedSitesSnapshot, loadFlagged, setSiteFlagged, siteReviewApi, subscribeFlagged, type SiteReviewOutcome, type SiteState } from "@/lib/reviews";
 
 /** Whether a site has a review waiting. One request per page load, made by staff only; everyone else gets false without asking. */
@@ -191,6 +192,8 @@ function SiteFlagPanel({
   // Hiding only some of its blocks: the list is opened when asked for, and the pressed ones are what a hide takes.
   const [choosing, setChoosing] = useState(false);
   const [chosen, setChosen] = useState<string[]>([]);
+  /** How far a retake of the whole site reaches: the pages it has, or new ones from its home page's links. */
+  const [reach, setReach] = useState<RetakeReach>("pages");
 
   const pageUrl = page?.url;
   const refresh = useCallback(
@@ -248,12 +251,14 @@ function SiteFlagPanel({
     job(async () => {
       // A hide takes the chosen blocks when some are chosen; otherwise every block of the site.
       const blocks = action === "hide" && choosing && chosen.length > 0 ? chosen : undefined;
+      const explore = action === "retake" && !page && reach !== "pages" ? reach : undefined;
       const out = waiting
-        ? await siteReviewApi.decide(waiting.id, { decision: action, issue: issue ?? undefined, note, blocks })
-        : await siteReviewApi.create({ host, page: page?.url, action, blocks, issue, comment: note });
+        ? await siteReviewApi.decide(waiting.id, { decision: action, issue: issue ?? undefined, note, blocks, explore })
+        : await siteReviewApi.create({ host, page: page?.url, action, blocks, issue, comment: note, explore });
       onReview?.(out.review);
       setChosen([]);
       setChoosing(false);
+      setReach("pages");
       return { text: out.review.resolutionNote ?? "Done.", reviewId: out.review.id, to: waiting ? "open" : "rejected" };
     });
   const bringBack = () => job(async () => (await siteReviewApi.create({ host, action: "show" }), null));
@@ -420,10 +425,11 @@ function SiteFlagPanel({
                 {choosing ? "Hide all instead" : "Choose blocks"} <ChevronDown className={cn("transition-transform duration-150", choosing && "rotate-180")} />
               </Button>
             )}
-            <Button size="sm" variant="outline" disabled={busy || needsComment || (Boolean(page) && state.retakes > 0)} onClick={() => doIt("retake")} title={page ? "Asks the crawler to capture this page again" : "Asks the crawler to capture every page of the site again"}>
-              <RotateCcw /> {page ? "Retake this page" : "Ask for a retake"}
+            <Button size="sm" variant="outline" disabled={busy || needsComment || (Boolean(page) && state.retakes > 0)} onClick={() => doIt("retake")} title={page ? "Asks the crawler to capture this page again" : RETAKE_REACH.find((r) => r.key === reach)!.hint}>
+              <RotateCcw /> {page ? "Retake this page" : reach === "pages" ? "Ask for a retake" : RETAKE_BUTTON[reach]}
             </Button>
           </div>
+          {!page && <RetakeReachPills value={reach} onChange={setReach} disabled={busy} className="mt-2.5" />}
           {choosing && (
             <div className="mt-2 max-h-64 overflow-y-auto rounded-lg border bg-muted/40 p-2 [scrollbar-width:thin]">
               <SiteBlockPicker host={host} chosen={chosen} onChange={setChosen} />
@@ -432,7 +438,7 @@ function SiteFlagPanel({
           <p className="mt-2 text-[12px] text-pretty text-muted-foreground">
             {page
               ? `This is about this page only. Hiding takes its blocks off the Blocks page and can be undone; a retake asks the crawler to capture it again. The rest of the site is untouched.${act ? " What you do here is written in the site’s review history." : ""}`
-              : "A verdict is only written down for the team. Hiding takes the site’s blocks off the Blocks page (all of them, or only the ones you choose) and can be undone; a retake asks for every page to be captured again."}
+              : "A verdict is only written down for the team. Hiding takes the site’s blocks off the Blocks page (all of them, or only the ones you choose) and can be undone; a retake asks for every page to be captured again, or with More pages, Landing pages or Whole site for the pages it is missing, found from its home page."}
           </p>
         </>
       )}

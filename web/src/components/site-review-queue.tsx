@@ -14,6 +14,7 @@ import type { Viewport } from "@/contracts/block";
 import { BlockTiles, ChooseAll, useSiteBlocks } from "@/components/site-block-picker";
 import { StoreIcon } from "@/components/store-icon";
 import { pokeRetakes, SiteRetakeProgress } from "@/components/retake-watcher";
+import { nextReach, RETAKE_BUTTON, RetakeReachPills } from "@/components/retake-reach";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { PileCards, type Pile } from "@/components/pile-cards";
@@ -500,7 +501,7 @@ function Verdict({
       else if (key === "h") run(() => void act("hide"));
       else if (key === "b") run(() => void act("show"));
       else if (key === "r") run(() => void act("retake"));
-      else if (key === "e") run(() => setReach((r) => RETAKE_REACH[(RETAKE_REACH.findIndex((x) => x.key === r) + 1) % RETAKE_REACH.length].key));
+      else if (key === "e") run(() => setReach(nextReach));
       else if (key === "z") run(onUndo);
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
@@ -690,30 +691,7 @@ function Verdict({
             </div>
             {/* How far Retake site reaches: a site that came through with only a page or two needs new pages, not the same ones again. */}
             {!flaggedPage && (
-              <div role="radiogroup" aria-label="What Retake site captures" className="flex flex-col gap-1.5">
-                <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-                  Retake captures <Kbd>E</Kbd>
-                </span>
-                <div className="flex flex-wrap gap-1">
-                  {RETAKE_REACH.map((r) => (
-                    <button
-                      key={r.key}
-                      type="button"
-                      role="radio"
-                      aria-checked={reach === r.key}
-                      title={r.hint}
-                      disabled={busy}
-                      onClick={() => setReach(r.key)}
-                      className={cn(
-                        "h-7 rounded-full border px-2.5 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 touch:h-9",
-                        reach === r.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
-                      )}
-                    >
-                      {r.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <RetakeReachPills value={reach} onChange={setReach} disabled={busy} hint={<Kbd>E</Kbd>} />
             )}
           </>
         )}
@@ -724,9 +702,6 @@ function Verdict({
     </aside>
   );
 }
-
-/** The retake button's words for each reach. */
-const RETAKE_BUTTON: Record<RetakeReach, string> = { pages: "Retake site", more: "Find more pages", landing: "Find landing pages", whole: "Capture whole site" };
 
 function Kbd({ children, on }: { children: React.ReactNode; on?: boolean }) {
   return (
