@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
@@ -286,15 +286,15 @@ try {
         title: manifest.page.title ?? null, description: manifest.page.description ?? null, canonical: manifest.page.canonical ?? null,
         ogImage: manifest.page.ogImage ?? null, lang: manifest.page.lang ?? null, h1: manifest.page.h1 ?? null,
       // A page already known is left as it is too, for the same reason.
-      }).onConflictDoUpdate({ target: [pages.siteId, pages.url], set: { updatedAt: sql`${pages.updatedAt}` } }).returning({ id: pages.id, liveCaptureId: pages.liveCaptureId });
+      }).onConflictDoUpdate({ target: [pages.siteId, pages.url], set: { updatedAt: sql`${pages.updatedAt}` } }).returning({ id: pages.id });
 
       // What users see of this page now (its live capture), for diff detection: the incoming screen and the time
-      // machine compare a recapture with the version it would replace. Strictly earlier, so replaying the same
-      // manifest never diffs a capture against itself. A new page has none.
-      const prevCapture = page.liveCaptureId
-        ? await tx.select({ id: captures.id }).from(captures)
-          .where(and(eq(captures.id, page.liveCaptureId), lt(captures.capturedAt, new Date(manifest.page.capturedAt)))).limit(1)
-        : [];
+      // machine compare a recapture with the version it would replace. That is the live capture of the same page under
+      // another address too (a locale prefix, a query string: pages.match_key, migration 0045), which approving this
+      // capture replaces. Strictly earlier, so replaying the same manifest never diffs a capture against itself. A new page has none.
+      const prevCapture = Array.from(await tx.execute(sql`SELECT c.id FROM pages me JOIN pages o ON o.site_id = me.site_id AND o.match_key = me.match_key
+          JOIN captures c ON c.id = o.live_capture_id
+        WHERE me.id = ${page.id} AND c.captured_at < ${manifest.page.capturedAt}::timestamptz ORDER BY (o.id = me.id) DESC LIMIT 1`)) as { id: string }[];
 
       // A manifest imported a second time changes nothing a reviewer decided since the first.
       const replay = (await tx.select({ id: captures.id }).from(captures)
@@ -334,11 +334,13 @@ try {
       if (capture.reviewStatus === "pending") waiting++;
       // A replay of the capture that is live (the image pipeline ran again, say) may bring corrected facts: they were approved with it.
       if (replay && capture.reviewStatus === "approved") await tx.execute(sql`SELECT apply_capture_facts(${capture.id}::uuid)`);
-      // One capture of a page waits at a time: an older one nobody reviewed gives way to this one. Nothing is deleted.
+      // One capture of a page waits at a time: an older one nobody reviewed gives way to this one, under this address or
+      // another one of the same page (pages.match_key, migration 0045). Nothing is deleted.
       if (!replay) {
         const gone = await tx.execute(sql`UPDATE captures SET review_status = 'rejected', reviewed_by = 'import', reviewed_at = now(),
             review_note = ${`Superseded before anyone reviewed it: this page was captured again on ${manifest.page.capturedAt.slice(0, 10)}.`}, updated_at = now()
-          WHERE page_id = ${page.id} AND review_status = 'pending' AND captured_at < ${manifest.page.capturedAt}::timestamptz`);
+          WHERE page_id IN (SELECT o.id FROM pages me JOIN pages o ON o.site_id = me.site_id AND o.match_key = me.match_key WHERE me.id = ${page.id})
+            AND review_status = 'pending' AND captured_at < ${manifest.page.capturedAt}::timestamptz`);
         superseded += gone.count;
       }
 

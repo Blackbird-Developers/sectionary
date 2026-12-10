@@ -7,6 +7,53 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-10 · Leke (with Claude)
+
+**Approvals replace the page they recapture, everywhere (migration 0045). On
+`leke`, not merged; run the migration before merging.**
+
+After the blurred Moon Juice recapture was approved, the old capture's review
+block (`6b61ae04-…`, shoppers' names readable) still opened. Where old blocks
+still reached users:
+
+- every reader that joined `blockJoins` (direct links `?open=` and
+  `/api/blocks/[id]`, boards and share links, the brief, the MCP's
+  `blimp_get_block` and similar blocks) gated on *approved*, not *live*;
+- the time machine showed every approved capture's block and full page;
+- a recapture under another address (`/en-ie/…`, `?variant=`, a trailing
+  slash) was a separate page, live beside the old one: wall, search, facets,
+  Sites, flows and the MCP all showed both.
+
+The wall, search (full text and semantic), facet counts, `wall_shown` and
+`search_terms` were already live-only.
+
+What changed:
+
+- `pages.match_key` (`page_match_key(url)`: no scheme, host, query, fragment,
+  trailing slash or leading language/market segment) groups a store's
+  addresses of one page. `refresh_live_capture` keeps one live capture per
+  group: the newest approved. A takedown brings the older one back, under its
+  own address. The importer's "one waiting capture per page" covers the group.
+- `blockJoins` reaches live captures only. `approvedBlockJoins` is kept for
+  the A/B version pictures, which are history on purpose.
+- An old block id: `/api/blocks/[id]` 308s to the block in its place
+  (`live_block_for`: same viewport and section, nearest position) or answers
+  410; the wall swaps `?open=` to the new id. Staff still open old blocks.
+- Boards: an approval moves items to the blocks in their place
+  (`follow_board_items`, merging duplicates, keeping notes). The migration does
+  the same once for what was replaced before; reads follow too.
+- Time machine: users see a replaced capture's date and diff, `withheld`, with
+  no picture; staff see everything.
+- Incoming shows a recapture under a new address beside the page it replaces,
+  and the approval note says which address stops showing.
+
+Tests: `web/src/server/live-replaces.test.ts` (npm test) and
+`review:acceptance` section 27 (15 checks). Paste files for Supabase:
+`_tmp/0045_live_replaces.preview.sql` (read-only: which pages stop showing)
+and `_tmp/0045_live_replaces.supabase.sql` (migration + its
+`sectionary_migrations` row). Numbered 0045 because the open store-removal PRs
+(#155–#157) take 0043 and 0044.
+
 ## 2026-12-02 · Leke (with Claude)
 
 **Two fixes from reviewing vollebak.com in the site review. On `leke`, not

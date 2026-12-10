@@ -32,17 +32,25 @@ export const shownHeadlineSql = (sql: Sql) => sql`(CASE WHEN ${peopleSql(sql)} T
 /** blocks.clip (migration 0015) as the importer stores it; Block.clip is its contract shape. */
 type StoredClip = { kind: string; action?: string; url: string; width: number; height: number; durationMs: number; rect?: { x: number; y: number; width: number; height: number } };
 /**
- * A capture users may see (migration 0026): one a staff member approved. Captures wait as 'pending'
- * after an import, and a rejected one or one sent for a retake is never shown.
+ * A capture a staff member approved (migration 0026). Captures wait as 'pending' after an import, and a
+ * rejected one or one sent for a retake is never shown. Approved is not enough to be shown: only the live
+ * capture of a page is (LIVE, blockJoins); an older approved one is history a newer approval replaced.
  */
 export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
 /**
- * The joins every public reader starts from. They reach approved captures only, so a block of a
- * capture still waiting in /review/incoming cannot come back from the wall, search, a board, a share
- * link, the time machine or the MCP, whatever the rest of the query says. Staff screens that work on
- * waiting captures use anyBlockJoins.
+ * The joins every public reader starts from. They reach each page's live capture only (pages.live_capture_id,
+ * migrations 0026 and 0045): its newest approved capture, the one a newer approval replaced is not. So a block of
+ * a capture still waiting in /review/incoming, a rejected one, or one replaced by a newer approved capture of the
+ * same page (under the same address or another one, pages.match_key) cannot come back from the wall, search, a
+ * board, a share link, a direct link or the MCP, whatever the rest of the query says. An old block id is followed
+ * to the block now in its place with replacementFor. Staff screens that work on waiting captures use anyBlockJoins.
  */
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id`;
+/**
+ * Every approved capture, the replaced ones too. Only for records that are history on purpose and show no block
+ * picture of a replaced capture: the pictures Blimp made of A/B test versions (server/ab-tests.ts).
+ */
+export const approvedBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
 /** blockJoins without the approval gate: every capture, waiting and rejected ones too. For staff review code only, behind staffFor(). */
 export const anyBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
 /** blockJoins behind the wall's shown set (`w`, migration 0018): filter and order on `w` with wallWhere, select blockColumns. */
@@ -344,8 +352,10 @@ export const hasDatabase = () => Boolean(process.env.DATABASE_URL);
  * One block for GET /api/blocks/[id]: the Block plus tagger output, style and
  * outline (BlockDetail). Without a database the sample has none of those, so
  * they are null. Measurements only: the element's tag, id and classes are
- * never selected. A block of a capture that is not approved (waiting in
- * /review/incoming, rejected) is not found, unless `any` is set: only for staff.
+ * never selected. A block of a capture that is not live (waiting in
+ * /review/incoming, rejected, or replaced by a newer approved capture) is not
+ * found, unless `any` is set: only for staff. replacementFor says where a
+ * replaced one went.
  */
 export async function findBlockDetail(id: string, origin: string, o: { any?: boolean } = {}): Promise<BlockDetail | null> {
   const empty = { capturedAt: null, blockType: null, pageRole: null, styleTags: [], patterns: [], description: null, taggerVersion: null, style: null, outline: null };
@@ -375,6 +385,27 @@ export async function findBlockDetail(id: string, origin: string, o: { any?: boo
   };
 }
 
+/**
+ * What an id that blockJoins does not reach stands for now (migration 0045, live_block_for):
+ *   { id }     a newer approved capture of its page replaced its capture: the block in the same place of the live
+ *              capture (same viewport and section, nearest position), under its own id;
+ *   "gone"     it was shown once (its capture was approved) and the live capture has no such section;
+ *   null       no such block, or one of a capture that is not approved (waiting, rejected, taken down): not found, as before.
+ * null too for a block whose own capture is live. Never returns the id it was given.
+ */
+export async function replacementFor(id: string): Promise<{ id: string } | "gone" | null> {
+  if (!hasDatabase() || !UUID.test(id)) return null;
+  const sql = database();
+  const [row] = await sql`SELECT live_block_for(b.id) AS live, c.review_status FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE b.id=${id}`;
+  if (!row) return null;
+  // A capture nobody approved was never shown: its blocks stay unknown, as they were (a takedown's too: its page shows an older capture).
+  if (row.review_status !== "approved") return null;
+  const live = (row.live as string | null) ?? null;
+  // Its own capture is live: nothing replaced it.
+  if (live === id) return null;
+  return live ? { id: live } : "gone";
+}
+
 /** An outline without its words, for a people section: its headings and buttons are reviewers' titles and names. */
 export function wordlessOutline(nodes: OutlineNode[] | null | undefined): OutlineNode[] | null {
   if (!nodes) return null;
@@ -390,7 +421,12 @@ export async function findBlock(id: string, origin: string): Promise<Block | nul
     if (!UUID.test(id)) return null;
     const sql = database();
     const [row] = await sql`SELECT ${blockColumns(sql)} FROM ${blockJoins(sql)} WHERE b.id=${id}`;
-    return row ? toBlock(row) : null;
+    if (row) return toBlock(row);
+    // A block a newer capture of its page replaced: the one now in its place (migration 0045).
+    const now = await replacementFor(id);
+    if (!now || now === "gone") return null;
+    const [moved] = await sql`SELECT ${blockColumns(sql)} FROM ${blockJoins(sql)} WHERE b.id=${now.id}`;
+    return moved ? toBlock(moved) : null;
   }
   const res = await fetch(new URL(BLOCKS_SRC, origin), { cache: "force-cache" });
   if (!res.ok) return null;

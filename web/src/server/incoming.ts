@@ -79,7 +79,11 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
         c.review_status='pending' AND ${RETAKEN(sql)} AS retaken,
         l.id AS live_id, l.captured_at AS live_at, l.desktop AS live_desktop, l.mobile AS live_mobile,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=l.id) AS live_blocks
-      FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id LEFT JOIN captures l ON l.id=p.live_capture_id AND l.id<>c.id
+      FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+      -- What users see of the page now: its live capture, or that of the same page under another address (migration 0045), which approving this one replaces too.
+      LEFT JOIN LATERAL (SELECT o.live_capture_id FROM pages o WHERE o.site_id=p.site_id AND o.match_key=p.match_key AND o.live_capture_id IS NOT NULL
+        ORDER BY (o.id=p.id) DESC LIMIT 1) g ON true
+      LEFT JOIN captures l ON l.id=g.live_capture_id AND l.id<>c.id
       WHERE c.id=ANY(${pgArray(ids)}::uuid[])`,
     sql`SELECT b.capture_id, r.id, r.block_id, r.issue, r.comment, r.reviewer_label, r.status FROM block_reviews r JOIN blocks b ON b.id=r.block_id
       WHERE b.capture_id=ANY(${pgArray(ids)}::uuid[]) AND r.action<>'retake'
@@ -165,8 +169,10 @@ export async function incomingList(q: IncomingQuery): Promise<{ items: IncomingS
 /** What a takedown of this capture would warn about (lib/review-rules.ts): only the live capture of a page takes anything down. */
 async function takedownOf(sql: Sql, c: { id: string; page_id: string; site_id: string; host: string; type: string; live_capture_id: string | null }): Promise<ReviewCheck[]> {
   if (c.live_capture_id !== c.id) return [];
+  // An older approved capture of the page, under this address or another one of the same page (pages.match_key, migration 0045), shows again.
   const [f] = await sql`SELECT
-    EXISTS (SELECT 1 FROM captures o WHERE o.page_id=${c.page_id} AND o.id<>${c.id} AND o.review_status='approved') AS fallback,
+    EXISTS (SELECT 1 FROM pages me JOIN pages g ON g.site_id=me.site_id AND g.match_key=me.match_key JOIN captures o ON o.page_id=g.id
+      WHERE me.id=${c.page_id} AND o.id<>${c.id} AND o.review_status='approved') AS fallback,
     EXISTS (SELECT 1 FROM pages o WHERE o.site_id=${c.site_id} AND o.id<>${c.page_id} AND o.live_capture_id IS NOT NULL) AS other_pages`;
   return takedownChecks({ host: c.host, pageType: c.type, live: true, fallback: f.fallback === true, otherPages: f.other_pages === true });
 }
@@ -236,6 +242,8 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     if (!first) throw new ReviewError("No such capture.", 404, "NOT_FOUND");
     // One decision at a time per page (approveCapture takes the same lock; it is held to the end of this transaction).
     await tx`SELECT pg_advisory_xact_lock(hashtext(${first.page_id as string}::text))`;
+    // And per page group: the same page under other addresses (pages.match_key, migration 0045), whose live capture a decision here can move.
+    await tx`SELECT pg_advisory_xact_lock(hashtext(p.site_id::text || ' ' || p.match_key)) FROM pages p WHERE p.id=${first.page_id as string}`;
     const [c] = await tx`SELECT c.id, c.page_id, c.review_status, c.review_note, c.captured_at, p.live_capture_id, p.url, p.site_id,
         coalesce(c.incoming->'page'->>'type', p.type) AS type, s.host
       FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE c.id=${id}`;
@@ -249,7 +257,9 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       const carried = carriedLine(done.carried);
       return { id, status: "approved", was, live: done.live, checks: [], note: said([
         done.live ? "Approved: this is what users see of the page now." : "Approved. A newer approved capture of this page is the one users see.",
-        done.replaced && "It replaces the capture that was shown.", carried && `${carried[0].toUpperCase()}${carried.slice(1)}.`,
+        done.replaced && (done.replacedUrl ? `It replaces the capture that was shown under ${done.replacedUrl}, which is not shown any more.` : "It replaces the capture that was shown."),
+        carried && `${carried[0].toUpperCase()}${carried.slice(1)}.`,
+        done.boards > 0 && `${done.boards} board item${done.boards === 1 ? "" : "s"} saved on the replaced blocks now hold${done.boards === 1 ? "s" : ""} the blocks in their place.`,
         // A retake that worked teaches its store (migration 0030, recapture.ts keepRecipe).
         done.learned && "Its retake worked, so the store keeps that retake's recipe for its pages of this type (npm run recipes).",
       ]) };
@@ -291,15 +301,16 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       const opened = await openRetake(tx, by, { blockId: (b?.id as string | undefined) ?? null, key, issue: isIssue(input.issue) ? input.issue : null, comment: note, parentId: null });
       retake = opened ? (opened.status === "needs_person" ? "person" : "crawler") : null;
     }
-    const [{ live }] = await tx`SELECT live_capture_id AS live FROM pages WHERE id=${c.page_id as string}`;
-    const [back] = live ? await tx`SELECT captured_at FROM captures WHERE id=${live as string}` : [];
+    // What shows now: an older capture of the page, under this address or another one of the same page (migration 0045).
+    const [back] = await tx`SELECT l.captured_at, g.url FROM pages me JOIN pages g ON g.site_id=me.site_id AND g.match_key=me.match_key
+      JOIN captures l ON l.id=g.live_capture_id WHERE me.id=${c.page_id as string} LIMIT 1`;
     return { id, status, was, live: false, checks: recorded, note: said([
       decision === "retake"
         ? retake === "crawler" ? "Sent for a retake: the page is on the crawler's list with your note."
           : retake === "person" ? "Sent for a retake. This page's earlier retakes did not fix it, so this one waits for a person in the review queue (Retakes waiting) before the crawler tries again."
           : "Sent for a retake: a retake of this page was already waiting."
         : "Rejected.",
-      !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again.` : "Taken down: the page is not shown until a new capture is approved.",
+      !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again${back.url !== c.url ? ` (under ${back.url as string})` : ""}.` : "Taken down: the page is not shown until a new capture is approved.",
     ]) };
   });
   // What users see changed: every server drops its cached lists, and the wall's set is rebuilt now (server/content-version.ts).
@@ -322,11 +333,11 @@ export async function approveClean(by: Person, input: Record<string, unknown>): 
   const host = text(input.host, 200).toLowerCase() || null;
   if (run == null && !host) throw new ReviewError("Say what to approve: a store or a harvest run.", 400, "BAD_REQUEST");
   const sql = database();
-  // Oldest first within a page, so the newest ends up live.
+  // Oldest first within a page (and its other addresses, pages.match_key), so the newest ends up live having replaced the rest.
   const clean = await sql`SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
     WHERE c.review_status='pending' AND NOT (${FOUND(sql)} OR ${EMPTY(sql)} OR ${UNSURE(sql)})
       ${run != null ? sql`AND coalesce(c.import_run, '')=${run}` : sql``} ${host ? sql`AND s.host=${host}` : sql``}
-    ORDER BY s.host, p.url, c.captured_at LIMIT ${BULK + 1}`;
+    ORDER BY s.host, p.match_key, c.captured_at LIMIT ${BULK + 1}`;
   const note = `Approved with the clean pages of ${host ?? `run "${run}"`}: nothing was found on it.`;
   let approved = 0, live = 0;
   for (const c of clean.slice(0, BULK)) {
