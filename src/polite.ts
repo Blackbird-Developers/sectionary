@@ -60,7 +60,9 @@ export const BOT_NAME = 'SectionaryBot';
 // 0.7 (20 Nov 2026): presses play on videos that wait for it, records them and pauses them again.
 // 0.9 (4 Dec 2026): a daily A/B tests check (src/ab-pass.ts): the home page and the testing tool's configuration, two plain requests;
 // and, during a capture, a screenshot of each version of a test the page already holds (src/ab-versions.ts), with no request.
-export const BOT_VERSION = '0.9';
+// 1.0 (9 Dec 2026): ab-capture --pin may open a page once per version of a test with the testing tool's preview link,
+// marked as a preview so the store's results leave it out, and never reports the visit (AB-09, src/ab-pin-visit.ts).
+export const BOT_VERSION = '1.0';
 /** Set SECTIONARY_BOT_URL once the /bot page exists on the real domain. */
 export const BOT_INFO_URL = process.env.SECTIONARY_BOT_URL || '';
 export const BOT_TOKEN = `${BOT_NAME}/${BOT_VERSION}${BOT_INFO_URL ? ` (+${BOT_INFO_URL})` : ''}`;

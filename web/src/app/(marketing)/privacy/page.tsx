@@ -27,7 +27,8 @@ const sections: LegalSection[] = [
         <li>We don&apos;t sell your data, share it for advertising or add you to other lists.</li>
         <li>There are no analytics, ad pixels or tracking cookies on Blimp.</li>
         <li>
-          Write to <Contact subject="Privacy" /> and we&apos;ll show you what we hold or delete it.
+          Delete your account yourself on your account page, or write to <Contact subject="Privacy" /> and we&apos;ll show
+          you what we hold or delete it.
         </li>
       </ul>
     ),
@@ -142,9 +143,12 @@ const sections: LegalSection[] = [
     title: "How long we keep it",
     body: (
       <ul>
-        <li>Your account, and what you saved in it, stays until you ask us to delete it.</li>
+        <li>Your account, and what you saved in it, stays until you delete it. Deleting it removes them straight away.</li>
         <li>A session ends 30 days after you last used it, or at once when you sign out.</li>
-        <li>Your waitlist entry stays until you have an account or ask us to remove it.</li>
+        <li>
+          Your waitlist entry stays until you have an account or ask us to remove it. If Blimp never opens to you, we
+          delete the waitlist when the beta ends.
+        </li>
         <li>Paddle keeps payment and invoice records for as long as the law requires of it.</li>
       </ul>
     ),
@@ -155,13 +159,14 @@ const sections: LegalSection[] = [
     body: (
       <>
         <p>
-          You can ask to see the data we hold about you, correct it, or delete your account and its data, at any time
-          and at no cost. Write to <Contact subject="Privacy request" /> from the address you signed up with and
-          we&apos;ll answer within 30 days, usually much sooner.
+          You can delete your account and its data yourself at any time, under Delete account on your account page.
+          You can also ask to see the data we hold about you, correct it, or have it deleted for you, at no cost. Write
+          to <Contact subject="Privacy request" /> from the address you signed up with and we&apos;ll answer within 30
+          days, usually much sooner.
         </p>
         <p>
-          On the account page you can sign out everywhere, turn two-step sign-in on or off, and revoke API keys
-          yourself. If you are unhappy with how we handle your data, you can also complain to your data protection
+          On the account page you can also sign out everywhere, turn two-step sign-in on or off, and revoke API keys
+          yourself. If you are unhappy with how we handle your data, you can complain to your data protection
           authority.
         </p>
       </>
@@ -171,13 +176,22 @@ const sections: LegalSection[] = [
     id: "stores",
     title: "The stores in the library",
     body: (
-      <p>
-        Our crawler captures public store pages only. It never signs in and never captures account, checkout or search
-        pages, and it is not looking for personal data. A public page can still show some, such as a reviewer&apos;s
-        name beside a review. If you appear in a capture and want it removed, write to{" "}
-        <Contact subject="Remove me from a capture" />. Store owners can opt out or ask for removal on the{" "}
-        <Link href="/bot">SectionaryBot page</Link>.
-      </p>
+      <>
+        <p>
+          Our crawler captures public store pages only. It never signs in and never captures account, checkout or
+          search pages. Store owners can opt out or ask for removal on the <Link href="/bot">SectionaryBot page</Link>.
+        </p>
+        <p>
+          A public store page can still show people who aren&apos;t the store: reviewers, customers in photo galleries,
+          embedded social posts. We keep the layout, not the people. In reviews, testimonials and customer galleries we
+          blur names, faces and social handles in the screenshots we take, and we don&apos;t store what reviewers wrote,
+          only a short note on how the section is built. Older pictures are blurred when their page is captured again.
+        </p>
+        <p>
+          If you can see yourself in Blimp and want to be removed, write to <Contact subject="I appear in a block" /> with
+          the page or block and we&apos;ll hide it, then blur or remove it.
+        </p>
+      </>
     ),
   },
   {

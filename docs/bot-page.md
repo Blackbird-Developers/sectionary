@@ -30,9 +30,16 @@ home page and, if that page loads a testing tool we can read (today Intelligems
 only), that tool's public configuration file: two requests, plus robots.txt.
 Nothing is run, clicked or typed, so it never joins or skews a test. When it
 finds a new test, it may capture a page that test runs on, at most two pages
-per store a day, and does not return for that test once it has pictures. On
-every page it captures, it blocks that tool's tracking, so it is not counted as
-a visitor.
+per store a day, and does not return for that test once it has pictures. For a
+test whose versions only the testing tool can show, it may then open that same
+page once per version with the tool's own preview link, at most eight such
+visits per store a day. The tool marks these visits as a preview, so the
+store's test results leave them out. It never does this for a test of prices,
+shipping or offers, or for a test meant only for visitors from some countries.
+For a test that sends visitors to another page, or shows them another template
+or theme, it may open each version's page by its own address, with the testing
+tool turned off, within the same eight visits. On every page it opens, it
+blocks that tool's tracking, so it is not counted as a visitor.
 
 **What it does not do.** It never signs in, never goes to checkout or places an
 order, never enters any details, never captures account, checkout or search pages, never

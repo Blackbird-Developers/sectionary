@@ -2,7 +2,7 @@ import type postgres from "postgres";
 import { LIVE as LIVE_CAPTURE, UUID } from "@/server/blocks";
 import { database, limited, pgArray } from "@/server/db";
 import { latestPages, toStore } from "@/server/sites";
-import { refreshWallSoon } from "@/server/wall";
+import { contentChanged } from "@/server/content-version";
 import { ReviewError, type Reviewer } from "@/server/reviews";
 import {
   cleanSiteReview, hiddenReason, isSiteAction, isSiteIssue, isSiteVerdict, SITE_PICK, siteIssueLabel, siteVerdictLabel, WHOLE_SITE,
@@ -233,7 +233,7 @@ export async function createSiteReview(by: Reviewer, input: Record<string, unkno
             'applied', ${by.label}, ${idOf(by)}, now(), ${note}) RETURNING *`;
     return { review: toSiteReview(row), flagged: false, hidden: await hiddenNow(sql, tx, found.host) };
   });
-  if (wall) refreshWallSoon(sql);
+  if (wall) contentChanged(sql);
   return outcome;
 }
 
@@ -302,7 +302,7 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
     }
     throw new ReviewError("decision must be valuable, problem, not-valuable, hide, retake, dismiss, needs_person, detail or undo", 400, "BAD_REQUEST");
   });
-  if (wall) refreshWallSoon(sql);
+  if (wall) contentChanged(sql);
   return outcome;
 }
 

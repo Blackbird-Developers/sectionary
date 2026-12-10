@@ -23,8 +23,12 @@ import { INTERACT_THRESHOLDS, recordInteractClips } from './interact-clips.js';
 import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type MomentContext, type MomentResult } from './moments.js';
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
-import { blockTestReports } from './ab-guard.js';
+import { blockTestReports, type TestReports } from './ab-guard.js';
+import { BAR_SCAN, barCandidates, pinViewports, readLooks, type BlockLook } from './ab-pin.js';
+import { pagePlan, pageVersions, type CrawlerAbPage } from './ab-page-versions.js';
+import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
+import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
 
 export type ViewportName = 'desktop' | 'mobile';
 
@@ -99,9 +103,24 @@ export type CaptureOptions = {
    * then the page is put back. Nothing is pressed, typed or requested, so it is on by default; --no-ab-versions.
    */
   abVersions?: boolean;
+  /**
+   * Pinned versions (AB-09, src/ab-pin-visit.ts): after each width is captured, the page is opened once per version
+   * of a test whose versions need the tool, with the tool's preview link, and the blocks the test changes are
+   * pictured. Off by default; only npm run ab-capture -- --pin turns it on, for the tests the tests pass found
+   * (capturePage's `pin`). The crawl never pins.
+   */
+  abPin?: boolean;
+  /** With abPin: names for the testing tool's preview bar given for this run (ab-capture --preview-bar), tried beside src/ab-tools.ts PREVIEW_WIDGET_SELECTORS. */
+  abPinBar?: string[];
+  /**
+   * Blur the people on the page before anything is pictured (docs/SHOPPER-DATA.md, src/people-blur.ts): reviewers'
+   * names and photos, faces in testimonial and customer gallery sections, embedded social posts. Only our copy of the
+   * page changes, so it is on by default; --no-blur-people. Pinned versions' pictures (abPin) are blurred the same way.
+   */
+  blurPeople?: boolean;
 };
 
-export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true };
+export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, abPin: false, blurPeople: true };
 
 /** How a page was captured, as the manifest records it (contract: ManifestCapture in web/src/contracts/manifest.ts). */
 export type CaptureSettings = { crawler: string; commit: string | null; options: Record<string, string | number | boolean | string[] | null>; recipe?: CaptureRecipe };
@@ -135,6 +154,11 @@ export function captureSettings(opts: CaptureOptions): CaptureSettings {
       only: opts.only, maxBlocks: opts.maxBlocks, minHeight: opts.minHeight, quality: opts.quality, viewportTimeoutMs: opts.viewportTimeoutMs,
       moments: [...opts.moments], momentsCartScope: opts.momentsCartScope,
       styles: opts.styles ?? false, clips: opts.clips ?? false, sliders: opts.sliders ?? false, product: opts.product ?? false, play: opts.play ?? false, interact: opts.interact ?? false,
+      abPin: opts.abPin ?? false,
+      // Only when given: which elements a pinned page hid as the preview bar changes its pictures.
+      ...(opts.abPin && opts.abPinBar?.length ? { abPinBar: [...opts.abPinBar] } : {}),
+      // Whether the people on the page were blurred: an older capture says nothing (it was not).
+      blurPeople: opts.blurPeople ?? false,
     },
     // Only when there was one: a capture made as always says nothing new.
     ...(isEmpty(opts.recipe) ? {} : { recipe: structuredClone(opts.recipe) }),
@@ -207,7 +231,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[] }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; people?: BlurCount | null }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -231,6 +255,8 @@ export type PageResult = {
   cart?: Partial<Record<ViewportName, HeldCart>>;
   /** A cart page opened with a filled cart: the viewports whose cart was emptied again and checked. */
   emptied?: ViewportName[];
+  /** Visits made to picture pinned versions (AB-09), both widths together; absent when none was made. */
+  pinnedVisits?: number;
 };
 
 // A leading language or region segment: /gl, /en-us, /us/en, /en_GB.
@@ -406,19 +432,15 @@ async function slowScroll(page: Page, budgetMs: number): Promise<void> {
     .catch(() => {});
 }
 
-async function captureViewportInner(context: BrowserContext, url: string, vp: ViewportName, pageDir: string, opts: CaptureOptions, polite: Politeness, fill: { origin: string | null } | null = null): Promise<ViewportResult> {
-  // tsx/esbuild wraps inner functions in a __name() helper that only exists in
-  // Node. Functions we ship into the page via page.evaluate still contain the
-  // call, so define a no-op shim in the page before any script runs.
-  await context.addInitScript('globalThis.__name = globalThis.__name || ((f) => f);');
-  // Clips are recorded in slow motion (src/time-warp.ts): a page clock whose speed can change, in every frame
-  // before the page's own scripts. At normal speed, which is always except while a clip records, nothing changes.
-  if (opts.clips) await context.addInitScript(TIME_WARP_SCRIPT);
-  const page = await context.newPage();
-  page.setDefaultTimeout(45_000);
-  // The testing tool's script, kept as the page loads it, for the A/B versions step below: never fetched again.
-  const testScripts = opts.abVersions ? watchTestScripts(page) : null;
-  const t0 = Date.now();
+/**
+ * Opens the page and makes it ready to cut up, as every capture does: the pace of src/polite.ts, the navigation and the
+ * load, consent dialogs hidden, a wall looked for twice, overlays closed, the page scrolled through so lazy content
+ * loads, a recipe's waits and hides, a video that cannot play shown as its poster, and back to the top. The capture and
+ * each pinned visit (src/ab-pin-visit.ts) take the same steps, so their blocks can be compared. `css`: more style rules,
+ * put on the page with the consent rules (a pinned page's preview widget). `beforeDismiss`: what must run before the
+ * first overlay is closed (the first-visit popup moment). `notes`: what a recipe's marked places came to. Never throws.
+ */
+export async function openAndSettle(page: Page, url: string, vp: ViewportName, opts: CaptureOptions, polite: Politeness, more: { css?: string; beforeDismiss?: () => Promise<void>; notes?: string[] } = {}): Promise<Opened> {
   let status: number | null = null;
   try {
     // One navigation per second per host (or the site's Crawl-delay).
@@ -426,13 +448,13 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
     status = resp ? resp.status() : null;
     // Where the page really came from, after redirects: a private address is never a capture (src/private-address.ts).
-    if (await servedPrivately(resp)) return { ok: false, status, error: 'private-address', ms: Date.now() - t0 };
+    if (await servedPrivately(resp)) return { ok: false, status, error: 'private-address' };
     // A bot wall or a dead page is not a capture. 404 and friends fail fast.
-    if (status !== null && status >= 400) return { ok: false, status, error: `http-${status}`, ms: Date.now() - t0 };
+    if (status !== null && status >= 400) return { ok: false, status, error: `http-${status}` };
     await page.waitForLoadState('load', { timeout: 20_000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {});
     // With clips, motion stays on until they are recorded (after the blocks are found); otherwise it goes now.
-    await page.addStyleTag({ content: (opts.clips ? '' : ZERO_MOTION_CSS) + HIDE_CONSENT_CSS }).catch(() => {});
+    await page.addStyleTag({ content: (opts.clips ? '' : ZERO_MOTION_CSS) + HIDE_CONSENT_CSS + (more.css ?? '') }).catch(() => {});
     // The store's elements a person said to hide (a recipe's `hide`): style rules, so they stay hidden when they come late.
     const recipe = opts.recipe;
     if (recipe?.hide?.length) await page.addStyleTag({ content: hideRules(recipe.hide) }).catch(() => {});
@@ -445,15 +467,10 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       await page.waitForTimeout(8000);
       wall = await page.evaluate(detectWall).catch(() => null);
     }
-    if (wall) return { ok: false, status, error: `wall:${wall.kind}: "${wall.text}"`, ms: Date.now() - t0 };
+    if (wall) return { ok: false, status, error: `wall:${wall.kind}: "${wall.text}"` };
     // A recipe's longer wait, before anything is closed or scrolled: what loads late gets the time to arrive.
     if (recipe?.settleMs) await page.waitForTimeout(recipe.settleMs);
-    const kind = pageType(new URL(url));
-    // Hook A: the first-visit popup can only be caught before dismissOverlays closes it.
-    const mctx: MomentContext = { vp, pageDir, quality: opts.quality, pageType: kind, kinds: opts.moments, dismiss: (p: Page) => dismissOverlays(p, false) };
-    // add-to-cart runs only when capturePage cleared this store and viewport for it (cartGate, one cart per run).
-    if (fill) mctx.cart = { context, analyticsHosts: ANALYTICS_HOSTS(), pace: () => polite.waitFor(url, opts.lane), onFill: (origin) => (fill.origin = origin) };
-    const popup: MomentResult | null = opts.moments.length ? await runPopupWatch(page, mctx) : null;
+    if (more.beforeDismiss) await more.beforeDismiss();
     await dismissOverlays(page);
     if (recipe?.scroll === 'slow') await slowScroll(page, SLOW_SCROLL_MS);
     else await autoScroll(page);
@@ -461,11 +478,10 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     if (recipe?.settleMs) await page.waitForTimeout(Math.round(recipe.settleMs / 2));
     await dismissOverlays(page);
     // Where people marked a popup or a banner over a block of an earlier capture: what floats there now is hidden.
-    const recipeNotes: string[] = [];
     const places = recipe?.hideAt?.filter((p) => p.viewport === vp) ?? [];
     if (places.length) {
       const hid = await page.evaluate(hideFloatingAt, { points: places.map((p) => ({ x: p.x, y: p.y })) }).catch(() => [] as string[]);
-      recipeNotes.push(hid.length ? `hid ${hid.join('; ')}` : `nothing floated at the ${places.length} marked place(s)`);
+      more.notes?.push(hid.length ? `hid ${hid.join('; ')}` : `nothing floated at the ${places.length} marked place(s)`);
     }
     // A video the browser cannot decode shows an error message where the hero
     // should be. Show its poster picture instead, or nothing.
@@ -488,6 +504,46 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       .catch(() => {});
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(500);
+    return { ok: true, status };
+  } catch (e) {
+    return { ok: false, status, error: (e as Error).message.split('\n')[0] };
+  }
+}
+
+/** Motion off for the pictures, as the capture switches it off after recording clips (a pinned visit's pictures, src/ab-pin-visit.ts). */
+async function stillsOnly(page: Page, opts: CaptureOptions): Promise<void> {
+  if (!opts.clips) return;
+  await page.emulateMedia({ reducedMotion: 'reduce' }).catch(() => {});
+  await page.addStyleTag({ content: ZERO_MOTION_CSS }).catch(() => {});
+}
+
+async function captureViewportInner(context: BrowserContext, url: string, vp: ViewportName, pageDir: string, opts: CaptureOptions, polite: Politeness, fill: { origin: string | null } | null = null): Promise<ViewportResult> {
+  // Clips are recorded in slow motion (src/time-warp.ts): a page clock whose speed can change, in every frame
+  // before the page's own scripts. At normal speed, which is always except while a clip records, nothing changes.
+  if (opts.clips) await context.addInitScript(TIME_WARP_SCRIPT);
+  const page = await context.newPage();
+  page.setDefaultTimeout(45_000);
+  // The testing tool's script, kept as the page loads it, for the A/B versions step and the pinned versions
+  // below: never fetched again.
+  const testScripts = opts.abVersions || opts.abPin ? watchTestScripts(page) : null;
+  const t0 = Date.now();
+  let status: number | null = null;
+  try {
+    const kind = pageType(new URL(url));
+    const mctx: MomentContext = { vp, pageDir, quality: opts.quality, pageType: kind, kinds: opts.moments, dismiss: (p: Page) => dismissOverlays(p, false) };
+    // add-to-cart runs only when capturePage cleared this store and viewport for it (cartGate, one cart per run).
+    if (fill) mctx.cart = { context, analyticsHosts: ANALYTICS_HOSTS(), pace: () => polite.waitFor(url, opts.lane), onFill: (origin) => (fill.origin = origin) };
+    const hookA: { popup: MomentResult | null } = { popup: null };
+    const recipeNotes: string[] = [];
+    const opened = await openAndSettle(page, url, vp, opts, polite, {
+      notes: recipeNotes,
+      // Hook A: the first-visit popup can only be caught before dismissOverlays closes it.
+      beforeDismiss: opts.moments.length ? async () => void (hookA.popup = await runPopupWatch(page, mctx)) : undefined,
+    });
+    status = opened.status;
+    if (!opened.ok) return { ok: false, status, error: opened.error, ms: Date.now() - t0 };
+    const popup = hookA.popup;
+    const recipe = opts.recipe;
 
     const site = await page.evaluate(detectSite);
     mctx.platform = site.platform;
@@ -497,6 +553,12 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     if (recipe?.cut) recipeNotes.push(collected.strategy.replace(/\+refine$/, '') === recipe.cut ? `cut by ${recipe.cut}` : `${recipe.cut} found too little, cut by ${collected.strategy}`);
     // "Your cart is empty" is a state, not a cart design (src/empty-cart.ts). Before the block files are named.
     for (const b of collected.blocks) if (isEmptyCartBlock(kind, b.typeHint, b.text)) b.typeHint = 'empty-cart';
+    // For pinned versions (AB-09): how each block looks now, at the same point a pinned visit reads its own, so the
+    // version this visit was dealt can be told and what changes for another reason left out (src/ab-pin.ts).
+    const abLooks = opts.abPin && collected.blocks.length ? await page.evaluate(readLooks, collected.blocks.map((b) => b.ref)).catch(() => null) : null;
+    // And what on it is named like the testing tool's preview bar: the store's own, so a pinned visit can tell a bar
+    // under a name we do not know from it (src/ab-pin-visit.ts).
+    const abBars = opts.abPin ? await page.evaluate(barCandidates, BAR_SCAN).then((cs) => cs.filter((c) => c.named).map((c) => c.selector)).catch(() => null) : null;
     // Design metadata, while every block still carries its data-secref and nothing is hidden yet.
     // A measuring failure never fails the page: the capture carries on without the new fields.
     let styled: StyleResult | null = null;
@@ -513,6 +575,12 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     const emptyText = collected.blocks.length
       ? null
       : await page.evaluate(() => (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 160)).catch(() => '');
+
+    // The people on the page are blurred before the first recording or picture (src/people-blur.ts): after the text,
+    // the blocks and the design were read, so they are as the page has them. Never fails the page.
+    let people: BlurCount | null = null;
+    if (opts.blurPeople && collected.blocks.length) people = await blurPeople(page).catch(() => null);
+    const counted = (c: BlurCount | null) => { if (c && people) people = { names: people.names + c.names, photos: people.photos + c.photos, frames: people.frames + c.frames }; };
 
     // Clips: blocks that move by themselves (hero videos, slideshows) are recorded now, while motion is on; the
     // frames wait on disk and are encoded after the page (captureViewport). Then motion goes off and the recorded
@@ -554,6 +622,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // tabs, dialogs and their backdrops). A header pinned to the top stays.
     if (recipe?.recheckOverlays) await dismissOverlays(page, false);
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
+    // Again, for what loaded since (the clips' scrolling, a widget that arrived late).
+    if (people) counted(await blurPeople(page).catch(() => null));
     try {
       // Always clipped to the viewport's width: a full-page shot is as wide as the
       // document scrolls, so one marquee or slider sticking out to the right
@@ -606,6 +676,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         // vollebak.com, 7 Dec 2026: the product list before its products came).
         const settled = await waitUntilLoaded(page, b.ref, Math.max(SETTLE.minMs, Math.min(blockMax, settleBudget)), net);
         settleBudget = Math.max(0, settleBudget - settled.ms);
+        // A review widget that only loaded now that the block is on screen: its people are blurred before the picture.
+        if (people) counted(await blurPeopleIn(page, b.ref).catch(() => null));
         await page.waitForTimeout(120);
         await loc.screenshot({ path: path.join(pageDir, file), type: 'jpeg', quality: opts.quality, animations: 'disabled', timeout: 30_000 });
         // Too tall for a JPEG comes out as an empty file rather than an error.
@@ -621,9 +693,10 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // After the block pictures and before anything that changes the page. A failure never fails the page.
     let abVersions: CrawlerAbVersion[] = [];
     let abNotes: string[] = [];
+    let abScripts: TestScript[] = [];
     if (testScripts && collected.blocks.length) {
-      const scripts = await testScripts().catch(() => [] as TestScript[]);
-      if (scripts.length) {
+      const scripts = (abScripts = await testScripts().catch(() => [] as TestScript[]));
+      if (scripts.length && opts.abVersions) {
         const pictured = blocks.filter((b) => b.file && !b.moment).map((b) => ({ ref: b.ref, index: b.index }));
         const ab = await renderVersions(page, { vp, pageDir, quality: opts.quality, blocks: pictured, scripts });
         abVersions = ab.versions;
@@ -707,10 +780,44 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
+}
+
+/**
+ * A browser context for one width of a capture, as every visit to a store's page gets one: the width's size, agent and
+ * settings, the testing tool's reports of the visit stopped (src/ab-guard.ts; `reports` says what it stopped), a filled
+ * cart's guards when it opens one, and nothing reaching a private address. The capture's own visit and each pinned
+ * visit (src/ab-pin-visit.ts) get one.
+ */
+export async function captureContext(browser: Browser, vp: ViewportName, opts: CaptureOptions, held?: HeldCart): Promise<{ context: BrowserContext; reports: TestReports }> {
+  const v = VIEWPORTS[vp];
+  const context = await browser.newContext({
+    viewport: { width: v.width, height: v.height },
+    deviceScaleFactor: v.deviceScaleFactor,
+    isMobile: v.isMobile,
+    hasTouch: v.hasTouch,
+    userAgent: v.userAgent,
+    locale: 'en-US',
+    colorScheme: 'light',
+    // With clips the page moves until they are recorded; captureViewportInner turns reduced motion on after.
+    reducedMotion: opts.clips ? 'no-preference' : 'reduce',
+    ignoreHTTPSErrors: true,
+    ...(held ? { storageState: held.state } : {}),
+  });
+  // tsx/esbuild wraps inner functions in a __name() helper that only exists in
+  // Node. Functions we ship into the page via page.evaluate still contain the
+  // call, so define a no-op shim in the page before any script runs.
+  await context.addInitScript('globalThis.__name = globalThis.__name || ((f) => f);');
+  // No capture counts in a store's A/B test: the testing tool's reports of the visit are stopped (src/ab-guard.ts).
+  const reports = await blockTestReports(context);
+  // A filled cart's page never reaches a checkout, and its "viewed cart" never reaches the store's analytics.
+  if (held) await installGuards(context, ANALYTICS_HOSTS());
+  // Last, so it runs first: nothing in the page reaches a private address (src/private-address.ts).
+  await guardContext(context);
+  return { context, reports };
 }
 
 /**
@@ -719,29 +826,10 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
  * out mid-moment), and on a cart page opened with a filled cart's cookies, the cart is emptied and checked.
  */
 async function captureViewport(browser: Browser, url: string, vp: ViewportName, pageDir: string, opts: CaptureOptions, polite: Politeness, job: CartJob = { fill: false }): Promise<ViewportResult & { cart?: HeldCart; empty?: { ok: boolean; rateLimited: boolean } }> {
-  const v = VIEWPORTS[vp];
   const t0 = Date.now();
   let context: BrowserContext;
   try {
-    context = await browser.newContext({
-      viewport: { width: v.width, height: v.height },
-      deviceScaleFactor: v.deviceScaleFactor,
-      isMobile: v.isMobile,
-      hasTouch: v.hasTouch,
-      userAgent: v.userAgent,
-      locale: 'en-US',
-      colorScheme: 'light',
-      // With clips the page moves until they are recorded; captureViewportInner turns reduced motion on after.
-      reducedMotion: opts.clips ? 'no-preference' : 'reduce',
-      ignoreHTTPSErrors: true,
-      ...(job.held ? { storageState: job.held.state } : {}),
-    });
-    // No capture counts in a store's A/B test: the testing tool's reports of the visit are stopped (src/ab-guard.ts).
-    await blockTestReports(context);
-    // A filled cart's page never reaches a checkout, and its "viewed cart" never reaches the store's analytics.
-    if (job.held) await installGuards(context, ANALYTICS_HOSTS());
-    // Last, so it runs first: nothing in the page reaches a private address (src/private-address.ts).
-    await guardContext(context);
+    ({ context } = await captureContext(browser, vp, opts, job.held));
   } catch (e) {
     return { ok: false, status: null, error: `browser: ${(e as Error).message.split('\n')[0]}`, ms: Date.now() - t0 };
   }
@@ -815,8 +903,11 @@ async function attachClips(r: Extract<ViewportResult, { ok: true }>, pageDir: st
   }
 }
 
-/** Capture one page at the requested viewports and write its manifest. Never throws. */
-export async function capturePage(browser: Browser, url: string, opts: CaptureOptions, polite: Politeness): Promise<PageResult> {
+/**
+ * Capture one page at the requested viewports and write its manifest. Never throws. `pin`, with opts.abPin: the tests
+ * to picture by pinning (ab-capture --pin, AB-09), and the run's pinned visits so far.
+ */
+export async function capturePage(browser: Browser, url: string, opts: CaptureOptions, polite: Politeness, pin?: PinAsk): Promise<PageResult> {
   const u = new URL(url);
   const host = opts.host || u.hostname.replace(/^www\./, '');
   const slug = pageSlug(u);
@@ -849,6 +940,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     pageStyles?: Partial<Record<ViewportName, PageStylesC>>;
     capture: CaptureSettings;
     abVersions?: CrawlerAbVersion[];
+    abPages?: CrawlerAbPage[];
   } = { site: { host, origin: u.origin }, page: { url, type, slug, capturedAt: new Date().toISOString() }, viewports: {}, blocks: [], capture: captureSettings(opts) };
   // Present whenever moments were asked for, even if the store did nothing; absent otherwise, as before.
   if (opts.moments.length) manifest.moments = [];
@@ -922,6 +1014,49 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     // Present only when a test's versions were pictured: a page without one has no abVersions key, as before.
     if (r.abVersions?.length) (manifest.abVersions ||= []).push(...r.abVersions);
     if (r.abNotes?.length) result.lines.push(`  ${vp} A/B versions: ${r.abNotes.join('; ')}`);
+    if (r.people && r.people.names + r.people.photos + r.people.frames > 0) result.lines.push(`  ${vp} people: ${blurLine(r.people)}`);
+    // Pinned versions (AB-09, src/ab-pin-visit.ts), only when ab-capture asks for them: now that this width's capture is
+    // done and its browser closed, the page is opened once per version of the test, each in a fresh browser.
+    if (opts.abPin && pin?.tests.length) {
+      const pv = await pinViewport({
+        vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, pageUrl: r.finalUrl, ask: pin,
+        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null,
+        hooks: {
+          newContext: () => captureContext(browser, vp, opts),
+          open: (page, pinned, css) => openAndSettle(page, pinned, vp, opts, polite, { css }),
+          collect: (page) => page.evaluate(collectBlocks, { minHeight: opts.recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: opts.recipe?.cut ?? null }),
+          stills: (page) => stillsOnly(page, opts),
+          // The people on the page blurred as in the capture's own pictures (src/people-blur.ts), unless the run said not to.
+          people: (page, ref) => (opts.blurPeople ? (ref ? blurPeopleIn(page, ref) : blurPeople(page)).catch(() => null) : Promise.resolve(null)),
+        },
+      });
+      if (pv.versions.length) (manifest.abVersions ||= []).push(...pv.versions);
+      if (pv.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pv.visits;
+      if (pv.notes.length) result.lines.push(`  ${vp} A/B pinned versions: ${pv.notes.join('; ')}`);
+    }
+    // A test whose versions are other pages (src/ab-page-versions.ts): each version's page, its first screen, opened by its
+    // own address with the testing tool kept off, at the widths the test runs at.
+    for (const test of opts.abPin ? pin?.pages ?? [] : []) {
+      // On the page as asked for: its own site (www or not, the host the store's home page lands on).
+      const plan = pagePlan(test, host, [u.hostname], u.origin);
+      if (!pinViewports(test).includes(vp)) continue;
+      if ('note' in plan) {
+        result.lines.push(`  ${vp} A/B page versions: ${plan.note}`);
+        continue;
+      }
+      const pg = await pageVersions({
+        vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, test, plan, run: pin!.run,
+        hooks: {
+          newContext: () => captureContext(browser, vp, opts),
+          open: (page, address, css) => openAndSettle(page, address, vp, opts, polite, { css }),
+          stills: (page) => stillsOnly(page, opts),
+          people: (page) => (opts.blurPeople ? blurPeople(page).catch(() => null) : Promise.resolve(null)),
+        },
+      });
+      if (pg.pages.length) (manifest.abPages ||= []).push(...pg.pages);
+      if (pg.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pg.visits;
+      result.lines.push(`  ${vp} A/B page versions: ${pg.notes.join('; ')}`);
+    }
     if (manifest.moments) {
       manifest.moments.push(...r.moments);
       const said = r.moments.map((m) => `${m.kind} ${m.confidence === 'high' ? (m.response ?? 'ok') : m.error}`);

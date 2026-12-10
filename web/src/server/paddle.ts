@@ -3,6 +3,7 @@ import type { Plan } from "@/contracts/api";
 import { database } from "@/server/db";
 import { UUID } from "@/server/blocks";
 import { planForPrice } from "@/server/plans";
+import { fingerprint } from "@/server/account-deletion";
 
 // Paddle Billing (SEC-28). Paddle is the merchant of record: checkout runs in
 // Paddle.js on the account page, and Paddle tells us what happened through
@@ -47,6 +48,12 @@ type Sub = {
   scheduled_change?: { action?: string; effective_at?: string } | null; canceled_at?: string | null;
 };
 
+/** The Paddle customer an event is about: a customer.* event is the customer itself; the others name it as customer_id. */
+function customerOf(event: PaddleEvent): string | null {
+  const id = event.event_type.startsWith("customer.") ? event.data?.id : event.data?.customer_id;
+  return typeof id === "string" && id ? id : null;
+}
+
 export type EventOutcome = "duplicate" | "ignored" | "unmatched" | "stale" | "other_subscription" | "unknown_price" | `applied:${Plan}`;
 
 export async function handlePaddleEvent(event: PaddleEvent): Promise<EventOutcome> {
@@ -60,6 +67,15 @@ export async function handlePaddleEvent(event: PaddleEvent): Promise<EventOutcom
 
     const finish = async (outcome: EventOutcome, userId: string | null = null) => {
       await tx`UPDATE paddle_events SET outcome=${outcome}, user_id=${userId} WHERE event_id=${event.event_id}`;
+      // A notice that arrives after its account was deleted (migration 40) is kept without its body, which can name
+      // the customer. Only when no account took it: someone who deleted and later paid again under the same Paddle
+      // customer keeps their notices whole.
+      const customer = userId ? null : customerOf(event);
+      const print = customer ? fingerprint(customer) : null;
+      if (print) {
+        const [gone] = await tx`SELECT 1 FROM account_deletions WHERE paddle_customer_fingerprint=${print} LIMIT 1`;
+        if (gone) await tx`UPDATE paddle_events SET payload='{"redacted": true}'::jsonb WHERE event_id=${event.event_id}`;
+      }
       return outcome;
     };
     if (!event.event_type.startsWith("subscription.")) return finish("ignored");

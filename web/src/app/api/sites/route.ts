@@ -41,7 +41,7 @@ function inTurn<T>(job: () => Promise<T>): Promise<T> {
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url), sql = database();
-    if (url.searchParams.get("order") === "flow") return await cachedJson(keyOf(url), PUBLIC_CACHE, () => inTurn(() => flowPage(url)), request);
+    if (url.searchParams.get("order") === "flow") return await cachedJson(keyOf(url), PUBLIC_CACHE, () => inTurn(() => flowPage(url)));
     return await cachedJson(keyOf(url), PUBLIC_CACHE, () => inTurn(async () => {
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
     const offset = Math.max(0, Number(url.searchParams.get("cursor")) || 0);
@@ -50,7 +50,7 @@ export async function GET(request: Request) {
     const items = rows.map((r, i) => ({ store: toStore(r, offset + i + 1), pages: pages.get(r.id) ?? [] }));
     const total = rows[0]?.total ?? 0;
     return { body: { items, generatedAt: new Date().toISOString(), nextCursor: offset + items.length < total ? String(offset + items.length) : null, total } };
-    }), request);
+    }));
   } catch (error) { return apiError(error); }
 }
 

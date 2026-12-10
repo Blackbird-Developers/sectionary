@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbExperiment, AbObservation, AbPageRule } from '../web/src/contracts/ab-tests.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, planCaptures, plainUrl, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, nothingHere, notReallyTried, pagesNamed, pinnedVisits, planCaptures, plainUrl, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+import { runsHere } from './ab-versions.js';
 
 const experiment = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => ({
   id, name: `Test ${id}`, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [],
@@ -33,12 +34,17 @@ test('a live test whose versions are classes, never pictured: its store home pag
   assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
 });
 
-test('only tests a capture could picture: never one in preview, a price, shipping or offer test, nor one that needs the tool', () => {
+test('only tests a capture could picture: never one in preview, a price, shipping or offer test, nor, without --pin, one that needs the tool', () => {
   const needsTool = experiment('e4');
   needsTool.variations[1].changes.push({ kind: 'script' });
-  const p = plan([observation('shop.test', experiment('e1', { preview: true }), experiment('e2', { type: 'price' }), experiment('e3', { type: 'shipping' }), needsTool)]);
+  const tests = [experiment('e1', { preview: true }), experiment('e2', { type: 'price' }), experiment('e3', { type: 'shipping' }), needsTool];
+  const p = plan([observation('shop.test', ...tests)]);
   assert.deepEqual(p.asks, []);
   assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
+  // With --pin, the one that needs the tool is pinned; the others still never are.
+  const pinned = plan([observation('shop.test', ...tests)], [], [], { pin: true });
+  assert.deepEqual(urls(pinned.asks), ['https://shop.test/ e4']);
+  assert.equal(pinned.asks[0].tests[0].pinned, true);
   // A store that was not read, or without a tool: nothing.
   assert.deepEqual(plan([{ host: 'x.test', observedAt: DAY, status: 'no-tool', toolsSeen: [] }]).asks, []);
 });
@@ -136,4 +142,185 @@ test('what a capture made: a line per test, and it is kept only when it pictured
     assert.equal(l[0].outcome, outcome, JSON.stringify(done));
     assert.equal(worthKeeping(l), false);
   }
+});
+
+/** A live content test whose second version edits a text: it needs the tool (AB-09). */
+const needsTool = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => {
+  const e = experiment(id, over);
+  e.variations[1].changes = [{ kind: 'text', from: [`Old ${id}`], to: [`New ${id}`] }];
+  return e;
+};
+
+test('with --pin: one pinned test a page, beside the class tests, while the store\'s eight pinned visits a day last', () => {
+  const o = observation('shop.test', experiment('c1'), needsTool('p1'), needsTool('p2', on(path('equals', '/pages/x'))), needsTool('p3'));
+  const p = plan([o], [], [], { pin: true });
+  // p1 takes the home page with c1 (4 visits: two versions, two widths), p2 its own page (4 more); p3 waits.
+  assert.deepEqual(urls(p.asks), ['https://shop.test/ c1,p1', 'https://shop.test/pages/x p2']);
+  assert.deepEqual(p.asks[0].tests.map((t) => [t.experimentId, t.pinned === true]), [['c1', false], ['p1', true]]);
+  assert.equal(p.counts.later, 1);
+  assert.equal(AB_CAPTURE_LIMITS.pinnedVisitsPerStore, 8);
+  // Visits the ledger counts for today come off: two left, too few for any of them.
+  const used: CaptureTry = { ...tried('old', DAY, 'pictured'), visits: 6 };
+  const late = plan([o], [], [used], { pin: true });
+  assert.deepEqual(urls(late.asks), ['https://shop.test/ c1']);
+  assert.equal(late.counts.later, 3);
+  // Yesterday's do not.
+  assert.equal(plan([o], [], [{ ...used, day: '2026-12-06' }], { pin: true }).asks.length, 2);
+  assert.deepEqual([...visitsToday([used, { ...used, host: 'www.shop.test', visits: 1 }, { ...used, day: '2026-12-06' }], DAY)], [['shop.test', 7]]);
+});
+
+test('with --pin: a device rule picks the widths visited; a country or any other rule skips the test, written down', () => {
+  const phone = needsTool('m1', { audience: { countries: [], excludedCountries: [], devices: ['mobile'], rules: [] } });
+  assert.equal(pinnedVisits(phone), 2);
+  assert.equal(pinnedVisits(needsTool('p1')), 4);
+  const geo = needsTool('geo', { audience: { countries: ['IE', 'GB'], excludedCountries: [], devices: [], rules: [] } });
+  const tablet = needsTool('tab', { audience: { countries: [], excludedCountries: [], devices: ['tablet'], rules: [] } });
+  const p = plan([observation('shop.test', phone, geo, tablet)], [], [], { pin: true, at: '2026-12-07T09:30:00.000Z' });
+  assert.deepEqual(urls(p.asks), ['https://shop.test/ m1']);
+  assert.deepEqual(p.skips.map((l) => [l.experimentId, l.outcome, l.reason, l.at]), [
+    ['geo', 'skipped', 'audience: visitors from IE, GB only', '2026-12-07T09:30:00.000Z'],
+    ['tab', 'skipped', 'audience: tablet only, a width the crawler does not take', '2026-12-07T09:30:00.000Z'],
+  ]);
+  // Without --pin they are not looked at at all.
+  assert.deepEqual(plan([observation('shop.test', phone, geo, tablet)]).skips, []);
+  // Skipped twice: given up, like any test tried twice.
+  assert.equal(plan([observation('shop.test', geo)], [], [tried('geo', '2026-12-05', 'skipped'), tried('geo', '2026-12-06', 'skipped')], { pin: true }).skips.length, 0);
+});
+
+test('a pinned test a stopped run never visited gets its try back; one whose own visit stopped it does not', () => {
+  const o = [observation('shop.test', needsTool('p1'))];
+  // As the 9 Dec 2026 run wrote them: the page never visited, and a page whose own pinned visit stopped pinning.
+  const unvisited: CaptureTry = { ...tried('p1', DAY, 'skipped'), reason: 'pinning stopped for this run: preview bar not removed: none of the names the preview bar may go by is on the page' };
+  const visited: CaptureTry = { ...tried('p1', DAY, 'not-pictured'), reason: 'desktop A/B pinned versions: pinning stopped for this run: preview bar not removed', visits: 1 };
+  // A page with a class test too: captured, but its pinned test was never visited.
+  const beside: CaptureTry = { ...tried('p1', DAY, 'not-pictured'), reason: 'desktop A/B pinned versions: pinning stopped for this run: preview bar not removed' };
+  assert.equal(notReallyTried(unvisited), true);
+  assert.equal(notReallyTried(beside), true);
+  assert.equal(notReallyTried(visited), false);
+  // Skipped for any other reason (a country rule, robots.txt) is a try like any other.
+  assert.equal(notReallyTried({ ...tried('p1', DAY, 'skipped'), reason: 'audience: visitors from IE, GB only' }), false);
+  // Asked for again the same day, and the try is not spent.
+  assert.deepEqual(urls(plan(o, [], [unvisited], { pin: true }).asks), ['https://shop.test/ p1']);
+  assert.deepEqual(urls(plan(o, [], [beside], { pin: true }).asks), ['https://shop.test/ p1']);
+  assert.equal(plan(o, [], [visited], { pin: true }).counts.today, 1);
+  const earlier = { ...tried('p1', '2026-12-05', 'failed') };
+  assert.deepEqual(urls(plan(o, [], [earlier, { ...unvisited, day: '2026-12-06' }], { pin: true }).asks), ['https://shop.test/ p1']);
+  assert.equal(plan(o, [], [earlier, { ...visited, day: '2026-12-06' }], { pin: true }).counts.givenUp, 1);
+});
+
+test('a survey: pinned tests only, tried today or given up too, never one pictured; its own lines are never tries', () => {
+  const o = observation('shop.test', experiment('c1'), needsTool('p1'), needsTool('p2', on(path('equals', '/pages/x'))), needsTool('p3'));
+  // p1 tried today, p2 tried twice before, p3 pictured: p1 and p2 are surveyed, p3 and the class test c1 are not. The home
+  // page was visited today already, so it is not one more page of the store's day: p2 still gets its own page.
+  const lines = [tried('p1', DAY, 'not-pictured'), tried('p2', '2026-12-05', 'failed'), tried('p2', '2026-12-06', 'failed'), tried('p3', '2026-12-06', 'pictured')];
+  const s = plan([o], [], lines, { survey: true });
+  assert.deepEqual(urls(s.asks), ['https://shop.test/ p1', 'https://shop.test/pages/x p2']);
+  assert.ok(s.asks.every((a) => a.tests.every((t) => t.pinned)));
+  assert.equal(s.counts.pictured, 1);
+  // Without a survey, as before: p1 waits for tomorrow, p2 is given up.
+  assert.deepEqual(urls(plan([o], [], lines, { pin: true }).asks), ['https://shop.test/ c1']);
+  // A survey's line is never a try: the same day a pinned run still asks for p1. Its visits come off the store's day:
+  // after six, too few are left to pin p1 (four), and the class test goes alone.
+  const surveyed: CaptureTry = { ...tried('p1', DAY, 'not-pictured'), visits: 6, survey: true };
+  const after = plan([o], [], [surveyed], { pin: true });
+  assert.deepEqual(urls(after.asks), ['https://shop.test/ c1']);
+  assert.equal(after.counts.today, 0);
+  assert.deepEqual(urls(plan([o], [], [{ ...surveyed, visits: 2 }], { pin: true }).asks), ['https://shop.test/ c1,p1']);
+  assert.equal(visitsToday([surveyed], DAY).get('shop.test'), 6);
+  // Two pages a store a day hold in a survey too: two other pages visited today leave none.
+  const full = [{ ...tried('x', DAY, 'failed'), url: 'https://shop.test/pages/a' }, { ...tried('y', DAY, 'failed'), url: 'https://shop.test/pages/b' }];
+  assert.deepEqual(plan([o], [], full, { survey: true }).asks, []);
+});
+
+test("with --pin: a pinned test's visits go on its own ledger line", () => {
+  const ask: CaptureAsk = { host: 'shop.test', url: 'https://shop.test/', tests: [{ experimentId: 'c1', name: null, variations: ['a', 'b'] }, { experimentId: 'p1', name: null, variations: ['c', 'd'], pinned: true }] };
+  const lines = judgeCapture(ask, { status: 'captured', reason: null, blocks: 8, notes: ['desktop A/B pinned versions: 4 picture(s) of 2 versions, 1 block(s), 2 visits'], shots: [{ experimentId: 'p1', variationId: 'c' }, { experimentId: 'p1', variationId: 'd' }], visits: 4 }, new Date('2026-12-07T10:00:00.000Z'));
+  assert.deepEqual(lines.map((l) => [l.experimentId, l.outcome, l.visits]), [['c1', 'not-pictured', undefined], ['p1', 'pictured', 4]]);
+  assert.ok(!('visits' in lines[0]));
+});
+
+test('pages a test names: exactly, by the start of a page path (contains, starts-with), or a product by its handle (ends-with)', () => {
+  const named = (...pages: AbPageRule[]) => pagesNamed(experiment('e', { pages }), 'shop.test');
+  // Act+Acre, Walk Fulton, Gruns, Once Upon a Farm and Ilia on 7 Dec 2026.
+  assert.deepEqual(named(path('contains', '/products/apple-stem-cell-serum')), ['https://shop.test/products/apple-stem-cell-serum']);
+  assert.deepEqual(named(path('contains', 'products/stem-cell-peptide-treatment')), ['https://shop.test/products/stem-cell-peptide-treatment']);
+  assert.deepEqual(named(path('contains', '/pages/science')), ['https://shop.test/pages/science']);
+  assert.deepEqual(named(path('starts-with', '/pages/bundle-builder')), ['https://shop.test/pages/bundle-builder']);
+  assert.deepEqual(named(path('ends-with', 'super-serum-skin-tint-spf-40-tinted-moisturizer')), ['https://shop.test/products/super-serum-skin-tint-spf-40-tinted-moisturizer']);
+  assert.deepEqual(named({ on: 'url', match: 'contains', value: 'https://www.shop.test/products/the-house-shoe?x=1' }), ['https://shop.test/products/the-house-shoe']);
+  assert.deepEqual(named(path('equals', '/pages/surprise/'), path('equals', '/pages/surprise')), ['https://shop.test/pages/surprise']);
+  // A path rule given as a whole address (Ilia's shade finder), and the test runs there.
+  const finder = path('equals', 'https://shop.test/pages/foundation-shade-finder');
+  assert.deepEqual(named(finder), ['https://shop.test/pages/foundation-shade-finder']);
+  assert.equal(runsHere([finder], 'https://shop.test/pages/foundation-shade-finder'), true);
+  // A rule that names no one page, leaves pages out, names a private page or another site: none.
+  assert.deepEqual(named(path('contains', '/collections/'), path('contains', '/products/'), path('not-contains', '/products/gift-card'), path('ends-with', '/x/y')), []);
+  assert.deepEqual(named(path('equals', '/account/orders'), path('contains', '/products/a b'), { on: 'url', match: 'equals', value: 'https://other.test/pages/x' }), []);
+});
+
+test("a rule of the tool's own with nothing in it says nothing either way", () => {
+  // Negative Underwear's product page test, 7 Dec 2026.
+  const rules: AbPageRule[] = [path('contains', '/products/'), path('not-contains', '/products/digital-gift-card'), { on: 'other', match: 'equals', value: '' }];
+  assert.equal(runsHere(rules, 'https://shop.test/products/robe'), true);
+  assert.equal(runsHere(rules, 'https://shop.test/'), false);
+  assert.equal(runsHere(rules, 'https://shop.test/products/digital-gift-card'), false);
+  // One with something in it still cannot be told from the address.
+  assert.equal(runsHere([path('contains', '/products/'), { on: 'other', match: 'equals', value: 'x' }], 'https://shop.test/products/robe'), false);
+  assert.equal(runsHere([{ on: 'other', match: 'equals', value: ' ' }], 'https://shop.test/'), true);
+});
+
+test('with --pin: a test on a page its rules name loosely is tried there', () => {
+  const pinned = (id: string, pages: AbPageRule[]) => {
+    const e = experiment(id, { pages });
+    e.variations[1].changes = [{ kind: 'script' }];
+    return e;
+  };
+  const p = plan([observation('shop.test', pinned('e1', [path('contains', '/products/apple-stem-cell-serum')]))], [], [], { pin: true });
+  assert.deepEqual(urls(p.asks), ['https://shop.test/products/apple-stem-cell-serum e1']);
+  // Any product page: one Blimp knows (or found in the catalogue) where the rules certainly hold.
+  const any = pinned('e2', [path('contains', '/products/'), { on: 'other', match: 'equals', value: '' }]);
+  assert.equal(plan([observation('shop.test', any)], [], [], { pin: true }).counts.nowhere, 1);
+  const known: KnownPage = { host: 'shop.test', url: 'https://shop.test/products/robe', shots: [] };
+  assert.deepEqual(urls(plan([observation('shop.test', any)], [known], [], { pin: true }).asks), ['https://shop.test/products/robe e2']);
+});
+
+test('with --pin: a try that found nothing on its page sends the next to another page, and is not one of the tries', () => {
+  const e = experiment('e1');
+  e.variations[1].changes = [{ kind: 'script' }];
+  const o = [observation('shop.test', e)];
+  const known: KnownPage[] = ['collections/all-tops', 'products/robe', 'products/tee'].map((p) => ({ host: 'shop.test', url: `https://shop.test/${p}`, shots: [] }));
+  const empty = (day: string, url: string): CaptureTry => ({ ...tried('e1', day, 'not-pictured'), url, visits: 4, reason: 'desktop A/B pinned versions: a test that changes no block of this page (2 visits); mobile A/B pinned versions: a test that changes no block of this page (2 visits)' });
+  assert.equal(nothingHere(empty(DAY, 'https://shop.test/')), true);
+  assert.equal(nothingHere({ ...tried('e1', DAY, 'not-pictured'), reason: 'desktop A/B versions: a test that changes no block of this page' }), false, 'a class test: not pinned');
+  // Home found nothing, then the collection page: the next product page, though two tries were made.
+  const twice = [empty('2026-12-05', 'https://shop.test/'), empty('2026-12-06', 'https://shop.test/collections/all-tops')];
+  assert.deepEqual(urls(plan(o, known, twice, { pin: true }).asks), ['https://shop.test/products/robe e1']);
+  // A try that found something but no picture still counts: with one such, one more try is left.
+  const failed = { ...tried('e1', '2026-12-04', 'not-pictured'), reason: 'desktop A/B pinned versions: no version looks like the page as captured: left alone' };
+  assert.deepEqual(urls(plan(o, known, [failed, ...twice], { pin: true }).asks), ['https://shop.test/products/robe e1']);
+  assert.equal(plan(o, known, [failed, { ...failed, day: '2026-12-03' }, ...twice], { pin: true }).counts.givenUp, 1);
+  // At most AB_CAPTURE_LIMITS.pagesPerTest pages.
+  const four = [...twice, empty('2026-12-04', 'https://shop.test/products/robe'), empty('2026-12-03', 'https://shop.test/products/tee')];
+  assert.equal(AB_CAPTURE_LIMITS.pagesPerTest, 4);
+  assert.equal(plan(o, known, four, { pin: true }).counts.givenUp, 1);
+  // Every page it runs on found nothing: on no page left.
+  assert.equal(plan(o, known.slice(0, 1), twice, { pin: true }).counts.nowhere, 1);
+});
+
+test('with --pin: a test whose versions are other pages, on the page it runs on; its visits count as pinned visits; never in a survey', () => {
+  const moves = experiment('r1', { type: 'redirect', toolType: 'redirect' });
+  moves.variations[0].changes = [];
+  moves.variations[1].changes = [{ kind: 'redirect', from: 'https://shop.test/pages/old', to: 'https://shop.test/pages/new' }];
+  const o = [observation('shop.test', moves)];
+  assert.deepEqual(plan(o).asks, [], 'not without --pin');
+  const p = plan(o, [], [], { pin: true });
+  assert.deepEqual(urls(p.asks), ['https://shop.test/pages/old r1']);
+  assert.equal(p.asks[0].tests[0].pages, true);
+  assert.equal(p.asks[0].tests[0].pinned, undefined);
+  assert.deepEqual(plan(o, [], [], { survey: true }).asks, []);
+  // Four visits (two versions, two widths) of the store's eight: none left after two such days' worth.
+  assert.equal(plan(o, [], [{ ...tried('x', DAY, 'pictured'), visits: 6 }], { pin: true }).asks.length, 0);
+  // Pictured by an earlier capture of its page: not asked for again.
+  const shot: KnownPage = { host: 'shop.test', url: 'https://shop.test/pages/old', shots: [{ experimentId: 'r1', variationId: 'r1-a' }, { experimentId: 'r1', variationId: 'r1-b' }] };
+  assert.equal(plan(o, [shot], [], { pin: true }).counts.pictured, 1);
 });

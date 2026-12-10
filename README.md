@@ -44,6 +44,8 @@ src/ab-versions.ts    during a capture, our own picture of each version of a tes
 src/ab-guard.ts       in every capture, a testing tool's reports of the visit are blocked (npm run ab-versions-check)
 src/ab-capture.ts     after the pass, captures once a page where a new test runs, so its versions are pictured (npm run ab-capture)
 src/ab-capture-plan.ts  which pages for which tests, and what came of a capture; the ledger's lines
+src/ab-pin.ts         with ab-capture --pin, which tests may be pinned and which blocks a version changes (docs/AB-PINNING.md)
+src/ab-pin-visit.ts   the pinned visits: each version opened with the tool's preview link, checked, pictured (npm run ab-pin-check)
 src/harvest.ts        seed harvester: finds and ranks the stores to capture
 src/build-index.ts    folds manifests into data/index.js for the local viewer
 scripts/serve.js      local viewer server (npm run viewer -> http://localhost:4321)
@@ -85,7 +87,8 @@ in `%LOCALAPPDATA%\ms-playwright`. Secrets go in `.env` (git-ignored):
 | `npm run sample-seeds -- --n 50` | Picks a varied set of stores for a pilot run into `seeds/pilot-50.csv`: Shopify capped at half, every other platform represented, industries rotated, clear store evidence first. Same input, same output. |
 | `npm run review-sheets` | Contact sheets of a crawl in `data/_review/`: the top of each store's home, product and collection page, desktop and mobile. The fast way to spot consent dialogs, popups, bot walls and geo-blocks. |
 | `npm run ab-pass -- --seed data/ab-tests/library.csv` | The A/B tests pass: for each store, its home page and, when that page loads a testing tool we can read (Intelligems), the tool's configuration. Two requests per store, at most once a day, through `src/polite.ts`. Writes `data/ab-tests/<day>.jsonl`; a store already in today's file is skipped. `--hosts a.com,b.com` for a few stores, `--limit`, `--parallel 4`. See "The A/B tests pass" below. |
-| `npm run ab-capture` | After the day's tests pass: for each live test whose versions the capture can picture (`src/ab-versions.ts`) and that no capture has pictured yet, captures a page it runs on once, as the crawl does, so no test's versions are missed between two crawls. Two pages a store a day, forty a run; a test is tried twice at most and never again once pictured (`data/ab-captures.jsonl`). A capture that pictured nothing is thrown away; one that did replaces the page's last capture, which moves to `data-archive/`. Takes the crawl's lock. Ends with the `image-process` and `import` commands for the pages it kept. `-- --dry-run` shows the plan and visits nothing; `--pass`, `--hosts`, `--limit`, and the crawl's `--styles`/`--clips` flags. |
+| `npm run ab-capture` | After the day's tests pass: for each live test whose versions the capture can picture (`src/ab-versions.ts`) and that no capture has pictured yet, captures a page it runs on once, as the crawl does, so no test's versions are missed between two crawls. Two pages a store a day, forty a run; a test is tried twice at most and never again once pictured (`data/ab-captures.jsonl`). A capture that pictured nothing is thrown away; one that did replaces the page's last capture, which moves to `data-archive/`. Takes the crawl's lock. Ends with the `image-process` and `import` commands for the pages it kept. `-- --dry-run` shows the plan and visits nothing; `--pass`, `--hosts`, `--limit`, and the crawl's `--styles`/`--clips` flags. `--pin` also pictures tests whose versions need the testing tool: after each width is captured, the page is opened once per version with the tool's preview link, marked as a preview so the store's results leave it out (one such test a page, at most eight pinned visits a store a day, counted in the ledger's `visits`; a test with a country or other audience rule is skipped, the rule written as the reason; a test is tried on the page its rules name, also loosely ("contains /products/<handle>"), or on product and collection pages from the store's catalogue, and a try that found nothing on its page sends the next to another page, four pages at most; one failed safety check stops pinning for the rest of the run, and a test it stopped before any visit gets its try back). A preview bar that could not be removed is flagged at the end of the run, with what on the page may be the bar; `--preview-bar "<selector>"` names it for the next run. `--survey` runs every check of every pinned visit without stopping at a failed one and ends with a table of them all, with each test's versions compared picture by picture (whether the test changes something on screen the reading of the blocks misses); it keeps nothing and spends no try. The crawl never pins. See `docs/AB-PINNING.md`. |
+| `npm run ab-pin-check` | Checks pinned versions (`src/ab-pin-visit.ts`) end to end through the capture, on a local store with a fake Intelligems script and no network: both versions pictured with the preview widget hidden, the preview mark read from each kind of report, a script that ignores `ig-preview` stops pinning for the run, a script without the parameters gets no pinned visit, a version that opens another page or a test for phones only, another test dealt again, a preview bar by an unknown name flagged and then hidden once named, no bar at all pictured as clean beside the store's own `ig-feed`, a named bar that will not hide flagged, a bar that arrives late caught just before the pictures, consent and tracking reports with no preview field beside marked page views pictured, a page view with no preview mark stopping pinning with every report listed, a reviewer's name and photo blurred in a pinned picture as in the capture's own, both parameters on every pinned page, and nothing leaving the browser (a local proxy that refuses everything but the fake store). |
 | `npm run ab-versions-check` | Checks the capture's A/B versions step (`src/ab-versions.ts`) on local pages in Chromium, with no network: both versions pictured, the page put back, no request made, a late popup kept out of the pictures, and the tests it must leave alone. Also that a testing tool's reports of the visit never leave the browser (`src/ab-guard.ts`): as the page loads, once it is up, and as it navigates away, measured at a local proxy that refuses everything. |
 | `npm run viewer` | Serves the local viewer at http://localhost:4321. |
 | `node scripts/export-sample.mjs myzoobox.com` | Copies captured blocks into `web/public/sample` for the web app. |
@@ -269,7 +272,7 @@ page's Following tab, a dot on the nav, and an email weekly or daily
 ```
 cd platform && npm run ab-library && cd ..             # data/ab-tests/library.csv: library stores, less block list and take-downs
 npm run ab-pass -- --seed data/ab-tests/library.csv    # data/ab-tests/<day>.jsonl, one line per store
-npm run ab-capture                                     # a page of each new test captured once; prints the steps for what it kept
+npm run ab-capture -- --pin                            # a page of each new test captured once, pinned versions too; prints the steps for what it kept
 npm run image-process -- data/<store>/<page>           # each page ab-capture kept: its pictures, as after a crawl
 cd platform && npm run ab-import && npm run ab-report  # into the database, then the numbers
 npm run ab-describe                                    # (still in platform/) what each new version does, in plain words (Claude)
@@ -302,8 +305,32 @@ swaps, such as Sisterly's headline test), the capture shows each version in
 its own browser after the block pictures, pictures each block that changes,
 and puts the page back. No second visit, no request and nothing pressed, so the
 store's test is not touched. The panel shows the pictures under each version.
-A test whose versions need the tool's own code is left alone, as are other
-tools for now. `--no-ab-versions` on `capture` or `crawl` turns it off.
+A test whose versions need the tool's own code is left alone there, as are
+other tools for now. `--no-ab-versions` on `capture` or `crawl` turns it off.
+
+Those tests are pictured only by `npm run ab-capture -- --pin` (AB-09, the
+owner's yes of 9 December 2026). After each width of the capture, the page is
+opened once per version with Intelligems' preview link, in a fresh browser
+whose reports of the visit are blocked as in every capture, and the tool marks
+the visit as a preview, so the store's results leave it out. Only the blocks
+the test changes are pictured, at most two (by how they read, or by their
+pictures when the reading sees no change), and the test is left alone when
+that cannot be told. A test whose versions are other pages (a redirect, the
+home page's template, a theme) is pictured whole: each version's page, opened
+by its own address with the tool kept off, its first screen into `abPages`. One such test a page, at most eight pinned visits a store
+a day; a test meant only for some countries is skipped, never got round. The
+tool's script is checked before each test, and every visit is checked as it
+runs (its reports marked as a preview, `igTg` gone or the reports marked, no preview bar left; a page
+with no bar at all is clean): one failure stops pinning for the rest of the
+run, and the tests it stops before their visit keep their try. A preview bar
+it could not remove is flagged at the end of the run, with what on the page may
+be the bar, so its selector can be given to the next run (`--preview-bar`).
+Reports that do not show a preview are flagged the same way, each listed with
+why: every page view must say preview; consent and tracking reports, which never
+carry the mark, may go without it. `ab-capture --survey` runs every check of
+every pinned visit without stopping and lists them all at the end, keeping
+nothing and spending no try, so one run shows every problem at once. Why and
+how: `docs/AB-PINNING.md`.
 
 A test can start and end between two crawls of its store, so the day's run
 does not wait for the crawl: after the pass, `npm run ab-capture` captures a

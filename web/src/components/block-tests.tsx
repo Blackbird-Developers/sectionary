@@ -290,8 +290,8 @@ export function TestVersions({ test, side = false }: { test: Pick<TestLike, "var
       {pictured && (
         <p className="text-[11px] text-muted-foreground text-pretty">
           {test.picturedAt
-            ? <>Pictured by Blimp on {day(test.picturedAt)}, while the test was live: we showed each version in our own browser, on the page we captured that day. Nothing was asked of the store.</>
-            : "Pictured by Blimp: we showed each version in our own browser, on the page we captured. Nothing was asked of the store."}
+            ? <>Pictured by Blimp on {day(test.picturedAt)}, while the test was live: we showed each version in our own browser, on the page we captured that day or opened once per version with the testing tool&apos;s preview link. Our visits were never reported to the test.</>
+            : "Pictured by Blimp: we showed each version in our own browser, on the page we captured or opened once per version with the testing tool's preview link. Our visits were never reported to the test."}
         </p>
       )}
       {described && (

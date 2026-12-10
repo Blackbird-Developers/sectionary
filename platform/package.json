@@ -9,6 +9,7 @@
     "import": "tsx src/import.ts",
     "tag-blocks": "tsx src/tagger.ts",
     "rule-tag": "tsx src/rule-tagger.ts",
+    "scrub-people": "tsx src/scrub-people.ts",
     "hide-blocks": "tsx src/hide-blocks.ts",
     "retakes": "tsx src/retakes.ts",
     "retake-run": "tsx src/retake-run.ts",

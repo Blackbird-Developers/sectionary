@@ -6,6 +6,8 @@ import { designFields } from "@/lib/design-rating";
 import { assetUrl } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { clip, MAX_TEXT } from "@/server/mcp/shape";
+import { peopleKind, shownDescription, shownHeadline, shownText } from "@/lib/people-data";
+import { wordlessOutline } from "@/server/blocks";
 import { DESIGN_NOTE } from "@/server/design";
 import { ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, INDUSTRIES, PAGE_ROLES, PROMPT_VERSION, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import type { Taxonomy } from "@/contracts/api";
@@ -85,7 +87,9 @@ function toMcpBlock(r: Record<string, unknown>, origin: string, full: boolean): 
     viewport: String(r.viewport), position: Number(r.block_index),
     block_type: (r.block_type as string | null) ?? null, type_hint: String(r.type_hint),
     page_role: (r.page_role as string | null) ?? null, style_tags: (r.style_tags as string[] | null) ?? [],
-    description: (r.ai_description as string | null) ?? null, headline: clip(r.headline as string | null, 120),
+    // Reviews, testimonials and customer galleries: no person's words or name reaches an agent (lib/people-data.ts).
+    description: shownDescription(r.block_type as string | null, String(r.type_hint), r.ai_description as string | null),
+    headline: clip(shownHeadline(r.block_type as string | null, String(r.type_hint), r.headline as string | null, String(r.host)), 120),
     size: { width: w, height: h }, counts: { buttons: Number(r.buttons), images: Number(r.images), videos: Number(r.videos) },
     has_price: (r.has_price as boolean | null) ?? null, has_reviews: (r.has_reviews as boolean | null) ?? null,
     background: (r.background as string | null) ?? null, thumbnail_url: thumb,
@@ -96,9 +100,10 @@ function toMcpBlock(r: Record<string, unknown>, origin: string, full: boolean): 
   };
   if (!full) return block;
   return {
-    ...block, image_url: image, text: clip(r.text as string | null, MAX_TEXT), patterns: (r.patterns as string[] | null) ?? [],
+    ...block, image_url: image, text: clip(shownText(r.block_type as string | null, String(r.type_hint), r.text as string | null) || null, MAX_TEXT),
+    patterns: (r.patterns as string[] | null) ?? [],
     theme: (r.theme_name as string | null) ?? null, apps: (r.apps as string[] | null) ?? [],
-    outline: (r.outline as unknown[] | null) ?? null, style: (r.style as Record<string, unknown> | null) ?? null,
+    outline: peopleKind(r.block_type as string | null, String(r.type_hint)) ? wordlessOutline(r.outline as never) : ((r.outline as unknown[] | null) ?? null), style: (r.style as Record<string, unknown> | null) ?? null,
     ...(r.style ? {} : { style_note: STYLE_NOTE }),
   };
 }

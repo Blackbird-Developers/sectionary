@@ -1,63 +1,109 @@
-// npm test (web): cached answers go out compressed to a browser that takes it, and plain otherwise. No database.
+// npm test (web): cached answers are built once, kept, and go out as plain JSON for the Next.js server to compress. No database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { brotliDecompressSync, gunzipSync } from "node:zlib";
-import { cachedJson, encodingFor } from "./response-cache.ts";
+import { cachedJson, setContentVersion } from "./response-cache.ts";
 
 const HEADERS = { "Cache-Control": "public, max-age=120" };
 /** A body the size of a real answer: repetitive JSON, as a page of sites is. */
 const big = { items: Array.from({ length: 400 }, (_, n) => ({ host: `store-${n}.example`, pages: ["home", "collection", "product", "cart"] })) };
-const asking = (accept?: string) => new Request("http://localhost/api/sites?limit=200", accept ? { headers: { "accept-encoding": accept } } : undefined);
-const bytes = async (response: Response) => Buffer.from(await response.arrayBuffer());
 
-test("a browser that takes Brotli gets Brotli, and the same JSON inside", async () => {
+test("an answer goes out as plain JSON: compressing it is the Next.js server's job", async () => {
+  const response = await cachedJson("test:plain", HEADERS, async () => ({ body: big }));
+  assert.equal(response.headers.get("content-type"), "application/json");
+  assert.equal(response.headers.get("cache-control"), HEADERS["Cache-Control"]);
+  assert.equal(response.headers.get("x-cache"), "miss");
+  // Next.js drops a route handler's own Content-Encoding (16.4.5 on) and gzips its answer (16.4.6 on):
+  // a body compressed here would reach the browser compressed twice.
+  assert.equal(response.headers.get("content-encoding"), null);
+  assert.deepEqual(await response.json(), big);
+});
+
+test("asked again, the answer comes from the cache: built once, the same JSON", async () => {
   let builds = 0;
   const make = async () => ({ body: (builds += 1) && big });
-  const response = await cachedJson("test:br", HEADERS, make, asking("gzip, deflate, br, zstd"));
-  assert.equal(response.headers.get("content-encoding"), "br");
-  assert.equal(response.headers.get("vary"), "Accept-Encoding");
-  assert.equal(response.headers.get("x-cache"), "miss");
-  assert.equal(response.headers.get("cache-control"), HEADERS["Cache-Control"]);
-  const sent = await bytes(response);
-  assert.equal(response.headers.get("content-length"), String(sent.length));
-  assert.deepEqual(JSON.parse(brotliDecompressSync(sent).toString()), big);
-  assert.ok(sent.length < JSON.stringify(big).length / 4, "a quarter of the plain size at most");
-
-  // Asked again: from the cache, not built again, byte for byte the same.
-  const again = await cachedJson("test:br", HEADERS, make, asking("br"));
+  const first = await cachedJson("test:again", HEADERS, make);
+  const again = await cachedJson("test:again", HEADERS, make);
   assert.equal(again.headers.get("x-cache"), "hit");
   assert.equal(builds, 1);
-  assert.deepEqual(await bytes(again), sent);
+  assert.equal(await again.text(), await first.text());
 });
 
-test("gzip for a client without Brotli, plain for one that takes neither", async () => {
-  const make = async () => ({ body: big });
-  const gzip = await cachedJson("test:gzip", HEADERS, make, asking("gzip, deflate"));
-  assert.equal(gzip.headers.get("content-encoding"), "gzip");
-  assert.deepEqual(JSON.parse(gunzipSync(await bytes(gzip)).toString()), big);
-
-  const plain = await cachedJson("test:gzip", HEADERS, make, asking());
-  assert.equal(plain.headers.get("content-encoding"), null);
-  assert.equal(plain.headers.get("vary"), "Accept-Encoding");
-  assert.deepEqual(await plain.json(), big);
+test("the status and headers an answer was built with are kept with it", async () => {
+  const make = async () => ({ body: { error: "Site not found" }, status: 404, headers: { "x-reason": "unknown host" } });
+  for (const state of ["miss", "hit"]) {
+    const response = await cachedJson("test:status", HEADERS, make);
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.get("x-cache"), state);
+    assert.equal(response.headers.get("x-reason"), "unknown host");
+    assert.deepEqual(await response.json(), { error: "Site not found" });
+  }
 });
 
-test("without the request, and for a short answer, the body is plain", async () => {
-  const noRequest = await cachedJson("test:plain", HEADERS, async () => ({ body: big }));
-  assert.equal(noRequest.headers.get("content-encoding"), null);
-  assert.deepEqual(await noRequest.json(), big);
-
-  const short = await cachedJson("test:short", HEADERS, async () => ({ body: { error: "Site not found" }, status: 404 }), asking("br, gzip"));
-  assert.equal(short.status, 404);
-  assert.equal(short.headers.get("content-encoding"), null);
-  assert.deepEqual(await short.json(), { error: "Site not found" });
+// Content changes (migration 0041, server/content-version.ts). In order: the count starts unread.
+test("the first reading of the content count keeps what was built before it", async () => {
+  let builds = 0;
+  const make = async () => ({ body: { builds: (builds += 1) } });
+  await cachedJson("test:warm", HEADERS, make);
+  assert.equal(setContentVersion(7), false, "a first reading is not a change");
+  const again = await cachedJson("test:warm", HEADERS, make);
+  assert.equal(again.headers.get("x-cache"), "hit");
+  assert.equal(builds, 1);
+  assert.equal(setContentVersion(7), false, "the same count again is no change");
 });
 
-test("Accept-Encoding is read as the browser means it", () => {
-  assert.equal(encodingFor("gzip, deflate, br, zstd"), "br");
-  assert.equal(encodingFor("gzip, deflate"), "gzip");
-  assert.equal(encodingFor("br;q=0, gzip;q=0.5"), "gzip");
-  assert.equal(encodingFor("GZIP"), "gzip");
-  assert.equal(encodingFor("identity"), null);
-  assert.equal(encodingFor(null), null);
+test("when the content count moves, a cached answer is built again before it goes out: an approval shows at once", async () => {
+  let shown = "old capture";
+  const make = async () => ({ body: { review: shown } });
+  assert.deepEqual(await (await cachedJson("test:approve", HEADERS, make)).json(), { review: "old capture" });
+  shown = "new capture";
+  // Still the old answer until the count moves: nothing told this server.
+  assert.equal((await cachedJson("test:approve", HEADERS, make)).headers.get("x-cache"), "hit");
+  assert.equal(setContentVersion(8), true);
+  const after = await cachedJson("test:approve", HEADERS, make);
+  assert.equal(after.headers.get("x-cache"), "miss");
+  assert.deepEqual(await after.json(), { review: "new capture" });
+  const next = await cachedJson("test:approve", HEADERS, make);
+  assert.equal(next.headers.get("x-cache"), "hit", "and kept again");
+});
+
+test("if that rebuild fails, the older answer goes out, marked stale, not an error", async () => {
+  let fail = false;
+  const make = async () => {
+    if (fail) throw new Error("pool busy");
+    return { body: { review: "old capture" } };
+  };
+  await cachedJson("test:fallback", HEADERS, make);
+  fail = true;
+  setContentVersion(9);
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const response = await cachedJson("test:fallback", HEADERS, make);
+    assert.equal(response.headers.get("x-cache"), "stale");
+    assert.deepEqual(await response.json(), { review: "old capture" });
+  } finally {
+    console.error = quiet;
+  }
+  fail = false;
+  const fixed = await cachedJson("test:fallback", HEADERS, make);
+  assert.equal(fixed.headers.get("x-cache"), "miss", "the next request tries again");
+});
+
+test("a build started before the count moved is not handed to a request made after it", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((done) => (release = done));
+  let shown = "old capture";
+  const slow = async () => {
+    const seen = shown;
+    await gate;
+    return { body: { review: seen } };
+  };
+  const before = cachedJson("test:inflight", HEADERS, slow);
+  shown = "new capture";
+  setContentVersion(10);
+  const after = cachedJson("test:inflight", HEADERS, slow);
+  release();
+  assert.deepEqual(await (await before).json(), { review: "old capture" });
+  assert.deepEqual(await (await after).json(), { review: "new capture" });
+  assert.equal((await cachedJson("test:inflight", HEADERS, slow)).headers.get("x-cache"), "hit");
 });
