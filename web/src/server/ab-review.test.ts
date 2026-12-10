@@ -84,18 +84,33 @@ test("an answer: can needs a web page, cannot needs a reason, the note is trimme
   bad({ testId: id, verdict: "later", note: "x".repeat(1001) }, /longer than 1000/);
 });
 
-test("the piles: To decide holds the unanswered and the skipped; a price test is in All only", () => {
+test("the piles: To decide holds the unanswered and the skipped; a price test is in All live only; a finished test in Finished only", () => {
   const answer = (verdict: "can" | "cannot" | "later") => ({ id: "a", verdict, reason: null, pageUrl: null, note: null, by: "ben", at: "" });
   const tests = [
-    { never: null, answer: null },
-    { never: null, answer: answer("later") },
-    { never: null, answer: answer("can") },
-    { never: null, answer: answer("cannot") },
-    { never: "never", answer: null },
+    { never: null, answer: null, live: true },
+    { never: null, answer: answer("later"), live: true },
+    { never: null, answer: answer("can"), live: true },
+    { never: null, answer: answer("cannot"), live: true },
+    { never: "never", answer: null, live: true },
+    { never: null, answer: answer("cannot"), live: false },
+    { never: null, answer: null, live: false },
   ];
-  assert.deepEqual(countsOf(tests), { open: 2, can: 1, cannot: 1, all: 5 });
+  assert.deepEqual(countsOf(tests), { open: 2, can: 1, cannot: 1, all: 5, archive: 2 });
   assert.equal(inPile(tests[4], "open"), false);
   assert.equal(inPile(tests[4], "all"), true);
+  assert.deepEqual(["open", "can", "cannot", "all"].map((pile) => inPile(tests[5], pile as "open")), [false, false, false, false], "a finished test is in no live pile");
+  assert.equal(inPile(tests[6], "archive"), true);
+});
+
+test("a finished test keeps its answer and pictures, and has no links", () => {
+  const t = reviewTest({ id: "e1", host: "shop.test", origin: "https://www.shop.test", tool: "intelligems", tool_id: "ig-1", type: "content", live: false, last_seen_at: "2026-12-07T16:28:00Z",
+    pages: [{ on: "path", match: "equals", value: "/pages/beef" }], pictured: ["v2"],
+    variations: [{ id: "v1", name: "Control", control: true, share: 50, changes: [] }, { id: "v2", name: "New", control: false, share: 50, changes: [{ kind: "text", from: [], to: ["Limit 5"] }] }] });
+  assert.equal(t.live, false);
+  assert.equal(t.page, null);
+  assert.equal(t.linkNote, null);
+  assert.deepEqual(t.versions.map((v) => [v.link, v.pictured]), [[null, false], [null, true]]);
+  assert.equal(t.lastSeenAt, "2026-12-07T16:28:00Z");
 });
 
 test("the view's rows, store by store, each store's tests in the order they went live, with their answers", () => {
@@ -114,7 +129,7 @@ test("the view's rows, store by store, each store's tests in the order they went
   assert.deepEqual(t.versions.map((x) => x.pictured), [false, true]);
   assert.equal(t.where, "Every page");
   assert.equal(list.stores[1].home, "https://www.b.test/");
-  assert.deepEqual(list.counts, { open: 2, can: 1, cannot: 0, all: 3 });
+  assert.deepEqual(list.counts, { open: 2, can: 1, cannot: 0, all: 3, archive: 0 });
   assert.equal(reviewTest(row("4", "c.test", "2026-12-01", { origin: null })).page?.startsWith("https://c.test/"), true, "no site row: the host's home page");
 });
 

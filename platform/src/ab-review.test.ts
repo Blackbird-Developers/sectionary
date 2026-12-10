@@ -67,7 +67,10 @@ test("the app's role reads every live test of a store not taken down, with the t
   const list = await asApp(() => abReviewListIn(sql));
   assert.deepEqual(list.stores.map((s) => s.host), ["dogs.test"], "the taken-down store is left out");
   const tests = list.stores[0].tests;
-  assert.deepEqual(tests.map((t) => t.id).sort(), [ids.content, ids.price].sort(), "the ended test, and the one the newest read missed, are left out");
+  assert.deepEqual(tests.filter((t) => t.live).map((t) => t.id).sort(), [ids.content, ids.price].sort(), "live: the ones the newest read found");
+  // Ben, 10 Dec 2026: finished tests stay, under Finished, with no links (never a preview link of a test not live).
+  assert.deepEqual(tests.filter((t) => !t.live).map((t) => t.id).sort(), [ids.ended, ids.missed].sort(), "the ended test, and the one the newest read missed, are kept as finished");
+  for (const f of tests.filter((x) => !x.live)) assert.deepEqual([f.page, ...f.versions.map((v) => v.link)], [null, null, null], "a finished test has no links");
   const t = tests.find((x) => x.id === ids.content)!;
   assert.equal(t.name, "Beef page limit");
   assert.equal(t.idea, "The buy box says shoppers may buy at most five jars.");
@@ -80,13 +83,14 @@ test("the app's role reads every live test of a store not taken down, with the t
   const p = tests.find((x) => x.id === ids.price)!;
   assert.ok(p.never, "a price test is never pictured");
   assert.deepEqual(p.versions.map((v) => v.link), [null, null], "and has no links");
-  assert.deepEqual(list.counts, { open: 1, can: 0, cannot: 0, all: 2 });
+  assert.deepEqual(list.counts, { open: 1, can: 0, cannot: 0, all: 2, archive: 2 });
 });
 
 test("an answer is kept with who gave it; the newest one not taken back is the test's answer", async () => {
   await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "can" })), (e: unknown) => e instanceof AbReviewError && e.status === 400, "can needs a page");
   await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot" })), /Say why/);
   await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.ended, verdict: "later" })), (e: unknown) => e instanceof AbReviewError && e.status === 404, "an ended test takes no answer");
+  await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.missed, verdict: "later" })), (e: unknown) => e instanceof AbReviewError && e.status === 404, "nor one the newest read missed");
 
   const first = await tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot", reason: "cart-or-checkout", note: "  only in the cart drawer  " }));
   assert.equal(first.answer.verdict, "cannot");
