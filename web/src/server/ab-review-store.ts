@@ -11,7 +11,7 @@ export type AbReviewer = { id: string | null; label: string };
 
 /** Every live test of the stores we have, with its newest answer not taken back, store by store. */
 export async function abReviewListIn(sql: Sql): Promise<AbReviewList> {
-  const rows = await sql`SELECT t.id, t.host, t.origin, t.tool, t.tool_id, t.name, t.type, t.pages, t.audience, t.first_live_at, t.variations, t.pictured,
+  const rows = await sql`SELECT t.id, t.host, t.origin, t.tool, t.tool_id, t.name, t.type, t.pages, t.audience, t.first_live_at, t.last_seen_at, t.variations, t.pictured,
       r.id AS answer_id, r.verdict, r.reason, r.page_url, r.note, r.reviewer_label, r.created_at AS answered_at
     FROM ab_tests_review t
     LEFT JOIN LATERAL (

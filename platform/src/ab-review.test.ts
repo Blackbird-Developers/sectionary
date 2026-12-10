@@ -21,13 +21,13 @@ const tx = <T>(work: (t: postgres.TransactionSql) => Promise<T>) => asApp(() => 
 
 const ana = { id: randomUUID(), label: "ana@blimp.test" };
 const bob = { id: randomUUID(), label: "bob@blimp.test" };
-const ids = { content: "", price: "", ended: "", takenDown: "" };
+const ids = { content: "", price: "", ended: "", missed: "", takenDown: "" };
 
-async function experiment(host: string, toolId: string, o: { type?: string; status?: string; name?: string; pages?: unknown[]; variations: { id: string; name: string; control?: boolean; changes: unknown[]; described?: unknown }[] }) {
+async function experiment(host: string, toolId: string, o: { type?: string; status?: string; misses?: number; name?: string; pages?: unknown[]; variations: { id: string; name: string; control?: boolean; changes: unknown[]; described?: unknown }[] }) {
   const [site] = await sql`INSERT INTO sites (host, origin) VALUES (${host}, ${`https://www.${host}`}) ON CONFLICT DO NOTHING RETURNING id`;
   const siteId = site?.id ?? (await sql`SELECT id FROM sites WHERE host = ${host}`)[0].id;
-  const [e] = await sql`INSERT INTO ab_experiments (site_id, host, tool, tool_id, name, type, pages, status, first_live_at, last_seen_at, first_noted_at, last_noted_at)
-    VALUES (${siteId}, ${host}, 'intelligems', ${toolId}, ${o.name ?? null}, ${o.type ?? "content"}, ${sql.json((o.pages ?? []) as postgres.JSONValue)}, ${o.status ?? "live"},
+  const [e] = await sql`INSERT INTO ab_experiments (site_id, host, tool, tool_id, name, type, pages, status, misses, first_live_at, last_seen_at, first_noted_at, last_noted_at)
+    VALUES (${siteId}, ${host}, 'intelligems', ${toolId}, ${o.name ?? null}, ${o.type ?? "content"}, ${sql.json((o.pages ?? []) as postgres.JSONValue)}, ${o.status ?? "live"}, ${o.misses ?? 0},
       now() - interval '3 days', '2026-12-10T00:00:00Z', now(), now()) RETURNING id`;
   for (const v of o.variations) {
     await sql`INSERT INTO ab_variations (experiment_id, tool_id, name, control, share, changes, described, first_seen_at, last_seen_at)
@@ -56,6 +56,8 @@ before(async () => {
     variations: [{ id: "ig-p-a", name: "A", control: true, changes: [{ kind: "price" }] }, { id: "ig-p-b", name: "B", changes: [{ kind: "price" }] }],
   });
   ids.ended = await experiment("dogs.test", "ig-test-3", { status: "ended", variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
+  // Still "live", but the newest read did not find it: it has stopped, and is only not yet marked ended (ENDED_AFTER).
+  ids.missed = await experiment("dogs.test", "ig-test-5", { misses: 1, variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
   ids.takenDown = await experiment("gone.test", "ig-test-4", { variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
   await sql`INSERT INTO takedown_requests (email, host, reason) VALUES ('owner@gone.test', 'gone.test', 'please')`;
 });
@@ -65,11 +67,12 @@ test("the app's role reads every live test of a store not taken down, with the t
   const list = await asApp(() => abReviewListIn(sql));
   assert.deepEqual(list.stores.map((s) => s.host), ["dogs.test"], "the taken-down store is left out");
   const tests = list.stores[0].tests;
-  assert.deepEqual(tests.map((t) => t.id).sort(), [ids.content, ids.price].sort(), "the ended test is left out");
+  assert.deepEqual(tests.map((t) => t.id).sort(), [ids.content, ids.price].sort(), "the ended test, and the one the newest read missed, are left out");
   const t = tests.find((x) => x.id === ids.content)!;
   assert.equal(t.name, "Beef page limit");
   assert.equal(t.idea, "The buy box says shoppers may buy at most five jars.");
   assert.equal(t.page, "https://www.dogs.test/pages/beef");
+  assert.equal(t.lastSeenAt, "2026-12-10T00:00:00.000Z", "the newest read that found it live");
   assert.deepEqual(t.versions.map((v) => v.link), [
     "https://www.dogs.test/pages/beef?ig-preview=ig-test-1&igTg=ig-v-a",
     "https://www.dogs.test/pages/beef?ig-preview=ig-test-1&igTg=ig-v-b",
