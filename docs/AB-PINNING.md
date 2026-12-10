@@ -272,7 +272,8 @@ pictures only those tests, each on the page its answer gives
   own (holdsHint). Copying a few words that show in the changed part helps most.
 - An answer gets its own tries on its page: two, once a day, counted from when
   it was given, even where guessing had given up. Changing the answer starts
-  afresh. The store's pages and pinned visits for the day are shared with every
+  afresh. A try that a failed safety check cut short is not counted against
+  the answer. The store's pages and pinned visits for the day are shared with every
   other run, and the audience rules are never got round.
 - A failed safety check still stops pinning for the rest of the run; the tests
   it kept from being visited get their try back (notReallyTried).

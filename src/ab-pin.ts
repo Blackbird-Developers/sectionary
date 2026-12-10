@@ -567,6 +567,12 @@ export type BarCandidate = {
   named: boolean; tool: boolean;
   /** At least half as wide as the screen, as a bar across it is. */
   wide: boolean;
+  /**
+   * Laid in the page (absolute) wholly below its first screen: it scrolls with the page, as a video or a picture does,
+   * and a preview bar, which sits on the screen, never does (Act + Acre's YouTube video, 10 Dec 2026). Missing in a
+   * candidate read before 10 Dec 2026.
+   */
+  below?: boolean;
 };
 
 /** Where and why a preview bar was not removed, and what on the page may be it. */
@@ -580,12 +586,21 @@ export type PreviewBarFlag = { host: string; url: string; vp: ViewportName; reas
 export const floats = (c: Pick<BarCandidate, 'position'>): boolean => c.position === 'fixed' || c.position === 'sticky' || c.position === 'absolute';
 
 /**
- * Something on a pinned page taken for the preview bar under a name we do not know: named like the bar, floating, not
- * on the capture's own page, and either named after the tool itself or at least half as wide as the screen. A small
- * button named like a preview is the store's own (Magic Mind's chat bubble, #kodif-chat-widget, 90x90, 9 Dec 2026),
- * and a fixed one outside a block is made transparent in every block picture anyway (page-script.ts hidePinned).
+ * Something on a pinned page taken for the preview bar under a name we do not know: named like the bar, floating on
+ * the screen (not laid far down the page, below), not on the capture's own page (barKey), and either named after
+ * the tool itself or at least half as wide as the screen. A small button named like a preview is the store's own
+ * (Magic Mind's chat bubble, #kodif-chat-widget, 90x90, 9 Dec 2026), and a fixed one outside a block is made
+ * transparent in every block picture anyway (page-script.ts hidePinned).
  */
-export const unknownBar = (c: BarCandidate, own: ReadonlySet<string>): boolean => c.named && floats(c) && (c.tool || c.wide) && !own.has(c.selector);
+export const unknownBar = (c: BarCandidate, own: ReadonlySet<string>): boolean =>
+  c.named && floats(c) && !c.below && (c.tool || c.wide) && ![...own].some((s) => barKey(s) === barKey(c.selector));
+
+/**
+ * A candidate's selector without the numbers in it, to tell it from the capture's own page: a store names some things
+ * afresh on each load (Act + Acre's video, #youtube-7037 on one visit and another number on the next, 10 Dec 2026),
+ * and the same thing under a new number is still the page's own.
+ */
+export const barKey = (selector: string): string => selector.replace(/\d+/g, '0');
 
 /** How many elements a flag lists, the likeliest first. */
 export const BAR_CANDIDATES = 8;
@@ -655,6 +670,7 @@ export function barCandidates(max: number): BarCandidate[] {
       el, z: Number.isFinite(z) ? z : 0,
       c: {
         selector, position: cs.position, z: cs.zIndex, named, tool, wide: r.width >= window.innerWidth / 2,
+        below: cs.position === 'absolute' && r.top + window.scrollY >= window.innerHeight,
         box: `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`,
         text: (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80),
       },
