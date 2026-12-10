@@ -1,0 +1,442 @@
+// The A/B tests review at /review/ab (Ben, 10 Dec 2026), the pure half: no database, no network, client-safe. Runtime
+// imports are relative, so the platform's tests can read this file too (web/src/server/ab-review-store.ts).
+//
+// Pinning a test's versions by itself rarely finds where a change shows, so a person goes through the live tests
+// instead: each test with a short idea of what it changes and a link to see each version, and an answer: it can be
+// pictured (on which page, and where on it, in their words), it cannot (and why), or later. The answers are kept in
+// ab_test_reviews (migration 0043) for the crawler and, later, the learner.
+
+import type { AbChange, AbPageRule } from "../contracts/ab-tests.ts";
+
+export const AB_VERDICTS = ["can", "cannot", "later"] as const;
+export type AbVerdict = (typeof AB_VERDICTS)[number];
+
+/** Why a test cannot be pictured, in the review's words. */
+export const AB_REASONS = {
+  "no-change": "No visible change",
+  "cart-or-checkout": "Only in the cart or checkout",
+  login: "Needs a login",
+  other: "Something else",
+} as const;
+export type AbReason = keyof typeof AB_REASONS;
+
+export const AB_REVIEW_LIMITS = { note: 1000, url: 2000, idea: 280 } as const;
+
+/** The piles of the review: to decide (with the skipped ones last), can, cannot, and every test. */
+export const AB_FILTERS = ["open", "can", "cannot", "all"] as const;
+export type AbFilter = (typeof AB_FILTERS)[number];
+export const AB_FILTER_LABELS: Record<AbFilter, string> = { open: "To decide", can: "Can picture", cannot: "Can’t picture", all: "All" };
+
+/** Where a test stands: never pictured (price, shipping, offer), not answered, or its answer. */
+export type AbStatus = "never" | "open" | AbVerdict;
+
+export type AbReviewVersion = {
+  /** The tool's id of the version. */
+  id: string;
+  name: string;
+  control: boolean;
+  /** Share of visitors, 0 to 100, when the tool says. */
+  share: number | null;
+  /** What this version does, in plain words, when ab-describe wrote it. */
+  idea: string | null;
+  /** Where to see this version: the tool's preview link, or the version's own page. */
+  link: string | null;
+  /** A picture of this version exists. */
+  pictured: boolean;
+};
+
+export type AbReviewAnswer = {
+  id: string;
+  verdict: AbVerdict;
+  reason: AbReason | null;
+  pageUrl: string | null;
+  note: string | null;
+  /** Who answered: the part of their email before the @. */
+  by: string;
+  at: string;
+};
+
+export type AbReviewTest = {
+  /** Our id of the test (ab_experiments.id). */
+  id: string;
+  host: string;
+  tool: string;
+  name: string | null;
+  type: string;
+  /** The kind in a word: Content, Redirect, Theme, Price... */
+  kind: string;
+  /** Why it is never pictured; null when it may be. */
+  never: string | null;
+  /** A short idea of what it changes. */
+  idea: string;
+  /** Where it runs, in words. */
+  where: string;
+  /** Who sees it, when the tool limits it. */
+  audience: string | null;
+  /** The page to open it on. */
+  page: string | null;
+  /** Why there are no version links, when there are none. */
+  linkNote: string | null;
+  versions: AbReviewVersion[];
+  firstLiveAt: string | null;
+  answer: AbReviewAnswer | null;
+};
+
+export type AbReviewStore = { host: string; home: string; tests: AbReviewTest[] };
+export type AbReviewCounts = Record<AbFilter, number>;
+export type AbReviewList = { stores: AbReviewStore[]; counts: AbReviewCounts };
+
+/** A request the review cannot take, with the status the route answers. */
+export class AbReviewError extends Error {
+  status: number;
+  code: string;
+  constructor(message: string, status = 400, code = "BAD_REQUEST") {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+// ---- Reading the view's rows ----
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+const iso = (v: unknown): string | null => (v instanceof Date ? v.toISOString() : typeof v === "string" && v ? v : null);
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+
+const KINDS: Record<string, string> = { content: "Content", redirect: "Redirect", theme: "Theme", price: "Price", shipping: "Shipping", offer: "Offer", unknown: "Unknown" };
+const NEVER_KINDS = new Set(["price", "shipping", "offer"]);
+
+/** The store's home page: where its site is, else its host. */
+export function homeOf(origin: unknown, host: string): string {
+  const o = str(origin);
+  try {
+    if (o) return new URL("/", o).href;
+  } catch { /* the host instead */ }
+  return `https://${host}/`;
+}
+
+/** An address a test names: a whole address, or a path of the store's own. Null for anything else ("rmktest"). */
+export function addressOf(value: string | null | undefined, home: string): string | null {
+  const v = (value ?? "").trim();
+  if (!v) return null;
+  try {
+    if (/^https?:\/\//i.test(v)) return new URL(v).href;
+    if (v.startsWith("/") || /^(?:pages|products|collections|blogs)\//i.test(v)) return new URL(v.startsWith("/") ? v : `/${v}`, home).href;
+  } catch { /* not an address */ }
+  return null;
+}
+
+const NEGATIVE = /^not|^doesNot/i;
+
+/**
+ * The page to open a test on, from its page rules: the page a rule names (equals, or a path it starts with or
+ * contains), else the home page. Product rules name no page: the home page, and a note to open a product.
+ */
+export function pageOf(rules: AbPageRule[], home: string): { url: string; note: string | null } {
+  const positive = rules.filter((r) => !NEGATIVE.test(r.match) && r.value.trim());
+  let under: string | null = null;
+  for (const r of positive) {
+    if (r.on !== "path" && r.on !== "url") continue;
+    if (r.match === "equals") {
+      const url = addressOf(r.value, home);
+      if (url) return { url, note: null };
+    }
+    if (r.match === "starts-with" || r.match === "contains") {
+      const url = r.value.trim().startsWith("/") || /^https?:/i.test(r.value) ? addressOf(r.value, home) : null;
+      // A whole page (/pages/science), not a section of the store (/products/), which is no page of its own.
+      if (url && /^\/[^/]+\/[^/]+/.test(new URL(url).pathname)) return { url, note: null };
+      under ??= r.value.trim();
+    }
+  }
+  if (under) return { url: home, note: `It runs on pages under ${clip(under, 60)}: open one of them.` };
+  if (positive.some((r) => r.on === "product")) return { url: home, note: "It runs on product pages: open one of the store’s products." };
+  return { url: home, note: null };
+}
+
+/** Where a test runs, in plain words, in the words of the store page's tab (lib/ab-tests.ts, pagesShown). */
+export function whereOf(rules: AbPageRule[]): string {
+  if (!rules.length) return "Every page";
+  const words = (r: AbPageRule): string => {
+    if (r.on === "product") return "Chosen products";
+    if (r.on === "query") return "Pages opened from certain links";
+    if (r.on !== "path" && r.on !== "url") return "Some pages";
+    const value = clip(r.value.trim(), 80);
+    const path = clip(value.replace(/^https?:\/\/[^/]+/i, "").replace(/[?#].*$/, "").replace(/(.)\/+$/, "$1") || "/", 80);
+    switch (r.match) {
+      case "equals": return path === "/" ? "Home page" : path;
+      case "not-equals": return `Every page but ${path === "/" ? "the home page" : path}`;
+      case "starts-with": return `Pages under ${path}`;
+      case "ends-with": return `Pages ending in “${value}”`;
+      case "contains": return `Pages with “${value}” in the address`;
+      case "not-contains": return `Pages without “${value}” in the address`;
+      default: return NEGATIVE.test(r.match) ? `Pages not matching “${value}”` : "Pages matching a pattern";
+    }
+  };
+  return [...new Set(rules.filter((r) => !(r.on === "other" && !r.value.trim())).map(words))].slice(0, 5).join("; ") || "Every page";
+}
+
+const changesOf = (v: unknown): AbChange[] => (Array.isArray(v) ? v.filter((c): c is AbChange => isObj(c) && typeof c.kind === "string") : []);
+
+type Version = { id: string; name: string; control: boolean; share: number | null; changes: AbChange[]; summary: string | null };
+
+function versionsOf(v: unknown): Version[] {
+  return (Array.isArray(v) ? v : []).filter(isObj).map((x) => ({
+    id: String(x.id ?? ""),
+    name: str(x.name) ?? "Version",
+    control: x.control === true,
+    share: typeof x.share === "number" && Number.isFinite(x.share) ? Math.round(x.share * 10) / 10 : null,
+    changes: changesOf(x.changes),
+    summary: plainSummary(x.summary),
+  })).filter((x) => x.id);
+}
+
+/** A description that says something: never ab-describe's "could not tell". */
+function plainSummary(v: unknown): string | null {
+  const s = str(v);
+  if (!s || /could not tell|cannot tell|can't tell/i.test(s)) return null;
+  return clip(s.replace(/\s+/g, " "), AB_REVIEW_LIMITS.idea);
+}
+
+/** A change in a few words of ours, for a test nobody described. */
+function changeWords(c: AbChange, home: string): string | null {
+  switch (c.kind) {
+    case "text": {
+      const to = strs(c.to).map((s) => s.replace(/\s+/g, " ").trim()).find(Boolean);
+      if (!to) return "Changes a text";
+      return /^\{\{.*\}\}$/.test(to) ? `Changes a text the store fills in (${clip(to, 40)})` : `Changes a text to “${clip(to, 80)}”`;
+    }
+    case "image": return "Swaps an image";
+    case "hide": return "Hides part of the page";
+    case "style": return "Restyles part of the page";
+    case "class": return "Adds a style to the page";
+    case "script": return "Runs its own code on the page";
+    case "redirect": {
+      const to = addressOf(c.to, home);
+      return to ? `Sends visitors to ${pathWords(to)}` : "Sends visitors to another page";
+    }
+    case "theme": return "Shows another theme of the store";
+    case "template": return "Shows another page template";
+    case "price": return "Tests prices";
+    case "shipping": return "Tests shipping";
+    case "offer": return "Tests an offer";
+    case "other": return str(c.note) ? clip(c.note, 80) : null;
+  }
+  return null;
+}
+
+const pathWords = (url: string) => {
+  try {
+    const u = new URL(url);
+    return u.pathname === "/" ? "the home page" : clip(u.pathname, 70);
+  } catch {
+    return url;
+  }
+};
+
+/** A short idea of what a test changes: a description of a version, else its changes in our words, else its name. */
+export function ideaOf(versions: { control: boolean; changes: AbChange[]; summary: string | null }[], name: string | null, home: string): string {
+  const others = versions.filter((v) => !v.control);
+  const described = others.map((v) => plainSummary(v.summary)).find(Boolean);
+  if (described) return described;
+  const words = [...new Set(others.flatMap((v) => v.changes.map((c) => changeWords(c, home))).filter((w): w is string => !!w))];
+  if (words.length) return clip(words.slice(0, 3).join("; "), AB_REVIEW_LIMITS.idea);
+  return name ? `No change recorded: the test is called “${clip(name, 80)}”` : "No change recorded";
+}
+
+/** Who sees a test, when the tool limits it. */
+export function audienceOf(a: unknown): string | null {
+  if (!isObj(a)) return null;
+  const parts = [
+    strs(a.countries).length ? `visitors from ${strs(a.countries).join(", ")} only` : "",
+    strs(a.excludedCountries).length ? `not visitors from ${strs(a.excludedCountries).join(", ")}` : "",
+    strs(a.devices).length ? `${strs(a.devices).join(" and ")} only` : "",
+    ...strs(a.rules),
+  ].filter(Boolean);
+  return parts.length ? clip(parts.join("; "), 200) : null;
+}
+
+const PREVIEW = "ig-preview";
+const VERSION = "igTg";
+
+/** The tool's preview link of one version: the page with the version switched on, marked as a preview. */
+export function previewLink(page: string, testId: string, versionId: string): string {
+  const u = new URL(page);
+  u.hash = "";
+  u.searchParams.set(PREVIEW, testId);
+  u.searchParams.set(VERSION, versionId);
+  return u.href;
+}
+
+/**
+ * The page a test runs on and where to see each version: a redirect's pages, a theme's preview, the home page's
+ * template, or, for a change on the page, the tool's preview link. Null links, and a note, where none can be made.
+ */
+export function linksOf(t: { tool: string; toolId: string; versions: Version[]; rules: AbPageRule[]; home: string }): { page: string | null; links: (string | null)[]; note: string | null } {
+  const all = t.versions.flatMap((v) => v.changes);
+  const none = (page: string | null, note: string) => ({ page, links: t.versions.map(() => null), note });
+  if (all.some((c) => NEVER_KINDS.has(c.kind))) return none(null, "Price, shipping and offer tests are never pictured.");
+  const redirects = (v: Version) => v.changes.filter((c): c is Extract<AbChange, { kind: "redirect" }> => c.kind === "redirect");
+  if (all.some((c) => c.kind === "redirect")) {
+    const from = t.versions.flatMap(redirects).map((c) => addressOf(c.from, t.home)).find((u): u is string => !!u);
+    if (!from) return none(null, "The redirect starts from no address that can be told.");
+    return { page: from, links: t.versions.map((v) => (redirects(v).length ? addressOf(redirects(v)[0].to, t.home) : from)), note: null };
+  }
+  if (all.some((c) => c.kind === "theme")) {
+    return {
+      page: t.home,
+      links: t.versions.map((v) => {
+        const theme = v.changes.find((c): c is Extract<AbChange, { kind: "theme" }> => c.kind === "theme")?.theme ?? null;
+        return v.control || !theme ? t.home : `${t.home}?preview_theme_id=${encodeURIComponent(theme)}`;
+      }),
+      note: null,
+    };
+  }
+  if (all.some((c) => c.kind === "template")) {
+    const shows = (v: Version) => v.changes.find((c): c is Extract<AbChange, { kind: "template" }> => c.kind === "template");
+    if (t.versions.some((v) => shows(v) && shows(v)!.template !== "index")) return none(t.home, "A template on the pages that use it: find one of those pages.");
+    return { page: t.home, links: t.versions.map((v) => (shows(v)?.view ? `${t.home}?view=${encodeURIComponent(shows(v)!.view!)}` : t.home)), note: null };
+  }
+  const { url, note } = pageOf(t.rules, t.home);
+  if (t.tool !== "intelligems") return none(url, "Open the page: the tool picks the version.");
+  return { page: url, links: t.versions.map((v) => previewLink(url, t.toolId, v.id)), note };
+}
+
+const rulesOf = (v: unknown): AbPageRule[] =>
+  (Array.isArray(v) ? v : []).filter(isObj).map((p) => ({
+    on: (typeof p.on === "string" ? p.on : "other") as AbPageRule["on"],
+    match: typeof p.match === "string" ? p.match : "equals",
+    value: typeof p.value === "string" ? p.value : "",
+  }));
+
+const isVerdict = (v: unknown): v is AbVerdict => typeof v === "string" && (AB_VERDICTS as readonly string[]).includes(v);
+const isReason = (v: unknown): v is AbReason => typeof v === "string" && v in AB_REASONS;
+
+/** A test's answer, from the columns the store reads (answer_id, verdict, reason, page_url, note, reviewer_label, answered_at). */
+export function answerOf(row: Record<string, unknown>): AbReviewAnswer | null {
+  if (!row.answer_id || !isVerdict(row.verdict)) return null;
+  return {
+    id: String(row.answer_id),
+    verdict: row.verdict,
+    reason: isReason(row.reason) ? row.reason : null,
+    pageUrl: str(row.page_url),
+    note: str(row.note),
+    by: (str(row.reviewer_label) ?? "someone").split("@")[0],
+    at: iso(row.answered_at) ?? "",
+  };
+}
+
+/** One test of the view (ab_tests_review), with its answer. */
+export function reviewTest(row: Record<string, unknown>): AbReviewTest {
+  const host = String(row.host ?? "");
+  const home = homeOf(row.origin, host);
+  const versions = versionsOf(row.variations);
+  const rules = rulesOf(row.pages);
+  const type = str(row.type) ?? "unknown";
+  const tool = str(row.tool) ?? "";
+  const pictured = new Set(strs(row.pictured));
+  const all = versions.flatMap((v) => v.changes);
+  const never = NEVER_KINDS.has(type) || all.some((c) => NEVER_KINDS.has(c.kind)) ? "Price, shipping and offer tests are never pictured." : null;
+  const links = linksOf({ tool, toolId: String(row.tool_id ?? ""), versions, rules, home });
+  return {
+    id: String(row.id),
+    host,
+    tool,
+    name: str(row.name),
+    type,
+    kind: KINDS[type] ?? "Unknown",
+    never,
+    idea: ideaOf(versions, str(row.name), home),
+    where: whereOf(rules),
+    audience: audienceOf(row.audience),
+    page: never ? null : links.page,
+    linkNote: links.note,
+    versions: versions.map((v, i) => ({ id: v.id, name: v.name, control: v.control, share: v.share, idea: v.summary, link: never ? null : links.links[i], pictured: pictured.has(v.id) })),
+    firstLiveAt: iso(row.first_live_at),
+    answer: answerOf(row),
+  };
+}
+
+/** Where a test stands. */
+export const statusOf = (t: Pick<AbReviewTest, "never" | "answer">): AbStatus => (t.never ? "never" : t.answer ? t.answer.verdict : "open");
+
+/** Whether a test is in a pile: To decide holds the unanswered and the skipped; All holds every test. */
+export function inPile(t: Pick<AbReviewTest, "never" | "answer">, pile: AbFilter): boolean {
+  const s = statusOf(t);
+  if (pile === "all") return true;
+  if (pile === "open") return s === "open" || s === "later";
+  return s === pile;
+}
+
+export function countsOf(tests: Pick<AbReviewTest, "never" | "answer">[]): AbReviewCounts {
+  const counts: AbReviewCounts = { open: 0, can: 0, cannot: 0, all: tests.length };
+  for (const t of tests) for (const pile of ["open", "can", "cannot"] as const) if (inPile(t, pile)) counts[pile]++;
+  return counts;
+}
+
+/** The view's rows, store by store (by host), each store's tests in the order they went live. */
+export function reviewList(rows: Record<string, unknown>[]): AbReviewList {
+  const by = new Map<string, AbReviewStore>();
+  for (const row of rows) {
+    const t = reviewTest(row);
+    const store = by.get(t.host) ?? { host: t.host, home: homeOf(row.origin, t.host), tests: [] };
+    store.tests.push(t);
+    by.set(t.host, store);
+  }
+  const stores = [...by.values()].sort((a, b) => a.host.localeCompare(b.host));
+  for (const s of stores) s.tests.sort((a, b) => (a.firstLiveAt ?? "").localeCompare(b.firstLiveAt ?? "") || a.id.localeCompare(b.id));
+  return { stores, counts: countsOf(stores.flatMap((s) => s.tests)) };
+}
+
+// ---- An answer, as the route receives it ----
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
+
+export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null };
+
+/**
+ * An answer as it may be kept, or AbReviewError: the test's id, a verdict, a reason for "cannot" and only for it, a
+ * web address for "can" (the page to picture), and a note of at most AB_REVIEW_LIMITS.note characters.
+ */
+export function cleanAnswer(input: Record<string, unknown>): CleanAnswer {
+  if (!isUuid(input.testId)) throw new AbReviewError("testId must be the test's id.");
+  if (!isVerdict(input.verdict)) throw new AbReviewError("verdict must be can, cannot or later.");
+  const verdict = input.verdict;
+  const note = typeof input.note === "string" ? input.note.replace(/\r\n?/g, "\n").trim() : "";
+  if (note.length > AB_REVIEW_LIMITS.note) throw new AbReviewError(`The note is longer than ${AB_REVIEW_LIMITS.note} characters.`);
+  let reason: AbReason | null = null;
+  if (verdict === "cannot") {
+    if (!isReason(input.reason)) throw new AbReviewError("Say why it cannot be pictured.");
+    reason = input.reason;
+  }
+  let pageUrl: string | null = null;
+  if (verdict === "can") {
+    const raw = typeof input.pageUrl === "string" ? input.pageUrl.trim() : "";
+    let url: URL | null = null;
+    try { url = raw ? new URL(raw) : null; } catch { url = null; }
+    if (!url || !/^https?:$/.test(url.protocol)) throw new AbReviewError("Give the page to picture, as a web address.");
+    if (url.href.length > AB_REVIEW_LIMITS.url) throw new AbReviewError("The page address is too long.");
+    pageUrl = url.href;
+  }
+  return { testId: input.testId, verdict, reason, pageUrl, note: note || null };
+}
+
+// ---- The page's calls to /api/reviews/ab (staff only) ----
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, { cache: "no-store", ...init, headers: { ...(init?.body ? { "content-type": "application/json" } : {}), ...init?.headers } });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error ?? `The server answered ${res.status}.`);
+  return body as T;
+}
+
+const post = <T>(body: Record<string, unknown>) => call<T>("/api/reviews/ab", { method: "POST", body: JSON.stringify(body) });
+
+export const abReviewApi = {
+  list: () => call<AbReviewList>("/api/reviews/ab"),
+  counts: () => call<{ counts: AbReviewCounts }>("/api/reviews/ab?counts=1").then((r) => r.counts),
+  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
+  undo: (id: string) => post<{ answer: AbReviewAnswer | null }>({ action: "undo", id }),
+};

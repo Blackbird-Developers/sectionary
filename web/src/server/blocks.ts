@@ -207,7 +207,23 @@ export const LIVE = (sql: Sql) => sql`c.id=p.live_capture_id`;
  * approvals and tagging (platform/src/wall.ts, server/wall.ts). Worked out per request it
  * took the production database 7 to 26 s on 23 Nov 2026.
  */
-const SHOWN = (sql: Sql) => sql`b.id IN (SELECT id FROM wall_shown)`;
+const SHOWN = (sql: Sql) => sql`b.id IN (SELECT id FROM wall_shown w WHERE ${NO_CARTS(sql)})`;
+
+/**
+ * Block types that are a cart, whatever page they were captured on. Kept off
+ * the wall with every cart page's blocks (NO_CARTS); lib/blocks.ts isCartBlock
+ * is the same rule for the sample.
+ */
+export const CART_BLOCK_TYPES = ["cart-page", "cart-drawer", "empty-cart"];
+
+/**
+ * Carts are off the wall for now (9 Dec 2026): the crawler never adds products
+ * to other stores' carts, so every cart is empty, and we do not show filled
+ * ones. Over `wall_shown w`. Site pages and flows read their pages elsewhere
+ * (/api/sites), so a store's cart step is not affected.
+ */
+export const NO_CARTS = (sql: Sql) =>
+  sql`w.page_type IS DISTINCT FROM 'cart' AND coalesce(w.block, '') <> ALL(${pgArray(CART_BLOCK_TYPES)}::text[])`;
 
 /**
  * The WHERE clause for a BlocksQuery over blockJoins: one block per section of
@@ -225,7 +241,7 @@ export function blockWhere(sql: Sql, f: BlockFilters) {
  */
 export function wallWhere(sql: Sql, f: BlockFilters) {
   return FILTER_KEYS.map((key) => condition(sql, f, key, "wall"))
-    .reduce((where, next) => (next ? sql`${where} AND ${next}` : where), sql`true`);
+    .reduce((where, next) => (next ? sql`${where} AND ${next}` : where), NO_CARTS(sql));
 }
 
 // The colour filter buckets Block.bg in lib/colour.ts. Postgres cannot run
@@ -292,7 +308,7 @@ export async function facetCounts(sql: Sql, f: BlockFilters, ids?: string[]): Pr
   const rows = await limited(sql`WITH r AS MATERIALIZED (
       SELECT ${columns} FROM wall_shown w
       LEFT JOIN unnest(${pgArray(ab.ids)}::uuid[], ${pgArray(ab.states)}::text[]) AS ab(id, state) ON ab.id = w.id
-      ${ids ? sql`WHERE w.id=ANY(${pgArray(ids)}::uuid[])` : sql``}
+      WHERE ${NO_CARTS(sql)} ${ids ? sql`AND w.id=ANY(${pgArray(ids)}::uuid[])` : sql``}
     ) ${parts.reduce((all, next) => sql`${all} UNION ALL ${next}`)}`);
 
   const tallies = new Map<string, Map<string, number>>();

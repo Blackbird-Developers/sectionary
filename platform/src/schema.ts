@@ -311,6 +311,17 @@ export const abVersionShots = pgTable("ab_version_shots", {
   index("ab_version_shots_test_idx").on(t.host, t.tool, t.experimentToolId),
 ]);
 
+// A person's answer about one live test at /review/ab (migration 0043): can it be pictured, where, or why not. The newest
+// answer not taken back (undone_at) is the test's answer. The web app reads the tests through the view ab_tests_review.
+export const abTestReviews = pgTable("ab_test_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").references(() => abExperiments.id, { onDelete: "set null" }),
+  host: text("host").notNull(), tool: text("tool").notNull(), experimentToolId: text("experiment_tool_id").notNull(),
+  // 'can' | 'cannot' | 'later'; reason (only for 'cannot'): 'no-change' | 'cart-or-checkout' | 'login' | 'other'
+  verdict: text("verdict").notNull(), reason: text("reason"), pageUrl: text("page_url"), note: text("note"),
+  reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
+  undoneAt: timestamp("undone_at", { withTimezone: true }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId)]);
+
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {
   industry: text("industry").notNull(), pageType: text("page_type").notNull(), viewport: text("viewport").notNull(), metric: text("metric").notNull(),
