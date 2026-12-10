@@ -379,6 +379,9 @@ test('asked: once a day, two tries an answer, counted from the answer; pictured 
   assert.equal(given.counts.givenUp, 1);
   assert.match(given.notes.join(' '), /change the answer/);
   assert.equal(planAsk([o], [answer('p1')], [tried('p1', '2026-12-01', 'pictured')]).counts.pictured, 1);
+  // Act + Acre, 10 Dec 2026: today's try was cut short by the bar check: not the answer's, so it is tried again today.
+  const cut: CaptureTry = { ...there(DAY), visits: 1, reason: 'mobile A/B pinned versions: pinning stopped for this run: preview bar not removed: 1 element(s)' };
+  assert.equal(planAsk([o], [answer('p1')], [cut]).asks.length, 1);
   // The store's pinned visits for the day: six used, four needed.
   assert.equal(planAsk([o], [answer('p1')], [{ ...tried('old', DAY, 'pictured'), visits: 6 }]).counts.later, 1);
   // A country rule is never got round: skipped and written down.

@@ -446,7 +446,8 @@ export function noteHints(note: string | null): string[] {
  * The plan for an asked run (ab-capture --asked): each answered test of the day's pass on the page its answer gives,
  * pinned where its versions need the tool, captured plainly where the capture pictures them unpinned. Answered tests
  * are tried even where guessing gave up; an answer gets its own tries (AB_CAPTURE_LIMITS.tries on its page, once a
- * day), counted from when it was given, so a changed answer is tried afresh. The store's pages and pinned visits for
+ * day), counted from when it was given, so a changed answer is tried afresh. A try a failed safety check cut short
+ * is not counted against the answer. The store's pages and pinned visits for
  * the day are shared with every other run, and the test's audience is never got round, as in planCaptures.
  */
 export function planAsked(input: {
@@ -507,7 +508,9 @@ export function planAsked(input: {
       counts.pictured++;
       continue;
     }
-    const mine = tried.filter((t) => plainUrl(t.url) === plainUrl(url) && (!a.at || t.at >= a.at));
+    // A try that a failed safety check cut short (PIN_STOPPED) says nothing of the person's page: it is not the
+    // answer's, and the answer is tried again on the next run (Ben, 10 Dec 2026). The store's visits it made still count.
+    const mine = tried.filter((t) => plainUrl(t.url) === plainUrl(url) && (!a.at || t.at >= a.at) && !(t.reason ?? '').includes(`${PIN_STOPPED}:`));
     if (mine.some((t) => t.day === input.day)) {
       counts.today++;
       continue;
