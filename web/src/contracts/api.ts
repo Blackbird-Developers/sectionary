@@ -101,6 +101,11 @@ export type BlockHistory = {
     block: Block | null;
     /** Block counts that changed against the previous capture (both viewports), when the importer recorded a diff. */
     diff: { added: number; removed: number; changed: number } | null;
+    /**
+     * Additive (migration 0045): a capture a newer approval replaced. Its date and diff stay; `block` and `fullPage`
+     * are null, because a replaced picture is not shown to users (staff see it).
+     */
+    withheld?: true;
   }[];
 };
 

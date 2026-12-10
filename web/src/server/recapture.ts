@@ -286,8 +286,12 @@ export type Approved = {
   was: string;
   /** It is the capture users see now: its page had none, or an older one. False for a capture older than the live one (history only). */
   live: boolean;
-  /** The capture it replaced as the live one, when there was one. */
+  /** The capture it replaced as the live one, when there was one: of its page, or of the same page under another address (migration 0045). */
   replaced: string | null;
+  /** That capture's page address, when it was another one than this capture's (a locale prefix, a query string): that page is shown no more. */
+  replacedUrl: string | null;
+  /** Board items that moved from the replaced capture's blocks to the blocks now in their place (follow_board_items). */
+  boards: number;
   carried: Carried;
   /** Rule flags and rule hides of the replaced capture that were withdrawn. */
   withdrawn: number;
@@ -338,11 +342,18 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
   if (!first) return null;
   // One decision at a time per page: two approvals of the same page must not both carry from the same capture.
   await tx`SELECT pg_advisory_xact_lock(hashtext(${first.page_id as string}::text))`;
-  const [c] = await tx`SELECT c.id, c.page_id, c.captured_at, c.review_status, p.live_capture_id, p.url, s.host
-    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE c.id = ${captureId}`;
+  // The same page under other addresses (pages.match_key, migration 0045) is decided one at a time too.
+  await tx`SELECT pg_advisory_xact_lock(hashtext(p.site_id::text || ' ' || p.match_key)) FROM pages p WHERE p.id = ${first.page_id as string}`;
+  // What users see of the page now: its live capture, or the live capture of the same page under another address,
+  // which an approval of a newer capture replaces as well (refresh_live_capture keeps one live per match_key).
+  const [c] = await tx`SELECT c.id, c.page_id, c.captured_at, c.review_status, p.url, s.host, g.live_capture_id, g.url AS live_url
+    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+    LEFT JOIN LATERAL (SELECT o.live_capture_id, o.url FROM pages o WHERE o.site_id = p.site_id AND o.match_key = p.match_key AND o.live_capture_id IS NOT NULL
+      ORDER BY (o.id = p.id) DESC LIMIT 1) g ON true
+    WHERE c.id = ${captureId}`;
   if (!c) return null;
   const before = (c.live_capture_id as string | null) ?? null;
-  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
+  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, replacedUrl: null, boards: 0, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
   if (c.review_status === "approved") return out;
   await tx`SELECT set_capture_status(${captureId}::uuid, 'approved', ${by.label}::text, ${by.id ?? null}::uuid, ${note ?? null}::text)`;
   out.retakes = await settleRetakes(tx, captureId, "approved");
@@ -352,9 +363,13 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
   if (out.live && before && before !== c.id) {
     const capturedOn = new Date(c.captured_at as string | Date).toISOString().slice(0, 10);
     out.replaced = before;
+    out.replacedUrl = c.live_url && c.live_url !== c.url ? (c.live_url as string) : null;
     out.withdrawn = await withdrawRuleFlags(tx, before, capturedOn);
     out.carried = await carryReviews(tx, { from: before, to: captureId, capturedOn });
     await settleRuleFlags(tx, captureId);
   }
+  // Boards saved on the blocks it replaced now hold the blocks in their place (migration 0045): saved state on the wall
+  // and the board agree, and nothing on a board shows a replaced picture.
+  if (out.live) out.boards = Number((await tx`SELECT follow_board_items(${c.page_id as string}::uuid) AS n`)[0].n);
   return out;
 }

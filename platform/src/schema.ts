@@ -32,8 +32,11 @@ export const pages = pgTable("pages", {
   description: text("description"), canonical: text("canonical"), ogImage: text("og_image"), lang: text("lang"), h1: text("h1"),
   // The capture users see: the page's newest approved one, or null (migration 0026). Kept by a database trigger
   // (refresh_live_capture); nothing in the code writes it. No .references(): captures points back at pages.
-  liveCaptureId: uuid("live_capture_id"), ...timestamps,
-}, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type)]);
+  liveCaptureId: uuid("live_capture_id"),
+  // The address as one page (migration 0045): no locale prefix, query string or trailing slash. Pages of a store with the same key
+  // are one page under different addresses, and only the one with the newest approved capture has a live capture.
+  matchKey: text("match_key").generatedAlwaysAs(sql`page_match_key(url)`), ...timestamps,
+}, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type), index("pages_match_idx").on(t.siteId, t.matchKey)]);
 
 export const captures = pgTable("captures", {
   id: uuid("id").primaryKey().defaultRandom(), pageId: uuid("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
