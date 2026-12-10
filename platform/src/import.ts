@@ -14,6 +14,7 @@ import { refreshWall } from "./wall.js";
 import { addOutcome, flagCapture, NOTHING_DONE, outcomeLine } from "./rule-flags.js";
 import { captureRoot } from "../../src/capture-root.js";
 import { scrubManifest } from "./people-scrub.js";
+import { brandOf } from "../../web/src/lib/brand.ts";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -272,7 +273,7 @@ try {
     await db.transaction(async (tx) => {
       const tf = themeFields(manifest.site.theme);
       const [site] = await tx.insert(sites).values({
-        host: manifest.site.host.toLowerCase(), origin: manifest.site.origin, brand: manifest.site.host.split(".")[0],
+        host: manifest.site.host.toLowerCase(), origin: manifest.site.origin, brand: brandOf(manifest.site.host, [manifest.page.title]),
         title: manifest.page.type === "home" ? manifest.page.title ?? null : null, platform: manifest.site.platform ?? null,
         builder: manifest.site.builder ?? null, theme: manifest.site.theme ?? null, ...tf,
         apps: manifest.site.apps ?? [], currency: manifest.site.currency ?? null, locale: manifest.site.locale ?? null,
