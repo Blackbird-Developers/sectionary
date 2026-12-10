@@ -23,7 +23,9 @@ export const sites = pgTable("sites", {
   designTier: integer("design_tier"), designStrengths: text("design_strengths").array().notNull().default([]),
   designRatedAt: timestamp("design_rated_at", { withTimezone: true }), designRaters: integer("design_raters").notNull().default(0),
   designSettle: boolean("design_settle").notNull().default(false), designCheckAgainAt: timestamp("design_check_again_at", { withTimezone: true }),
-  designAnchor: boolean("design_anchor").notNull().default(false), ...timestamps,
+  designAnchor: boolean("design_anchor").notNull().default(false),
+  // When the store was blocked (migration 0043): kept by the database from blocked_hosts. A blocked store has no live capture and no reader shows it.
+  blockedAt: timestamp("blocked_at", { withTimezone: true }), ...timestamps,
 }, (t) => [uniqueIndex("sites_host_uidx").on(t.host), index("sites_platform_idx").on(t.platform), index("sites_theme_idx").on(t.themeName), index("sites_industry_idx").on(t.industry), index("sites_country_idx").on(t.country), index("sites_rank_idx").on(t.rank), index("sites_apps_gin_idx").using("gin", t.apps)]);
 
 export const pages = pgTable("pages", {
@@ -149,7 +151,28 @@ export const accountDeleteCodes = pgTable("account_delete_codes", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), attempts: integer("attempts").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
-export const takedownRequests = pgTable("takedown_requests", { id: uuid("id").primaryKey().defaultRandom(), requesterUserId: uuid("requester_user_id").references(() => users.id, { onDelete: "set null" }), email: text("email").notNull(), host: text("host").notNull(), reason: text("reason").notNull(), status: text("status").notNull().default("pending"), resolvedAt: timestamp("resolved_at", { withTimezone: true }), ...timestamps }, (t) => [index("takedown_user_idx").on(t.requesterUserId), index("takedown_host_idx").on(t.host), index("takedown_status_idx").on(t.status)]);
+// Removal requests (migration 1, the form and staff queue columns migration 43). A pending, verified or resolved request of scope
+// 'store' blocks its host through a trigger (blocked_hosts).
+export const takedownRequests = pgTable("takedown_requests", {
+  id: uuid("id").primaryKey().defaultRandom(), requesterUserId: uuid("requester_user_id").references(() => users.id, { onDelete: "set null" }),
+  email: text("email").notNull(), host: text("host").notNull(), reason: text("reason").notNull(), status: text("status").notNull().default("pending"),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  source: text("source").notNull().default("email"), scope: text("scope").notNull().default("store"), submissionId: uuid("submission_id"),
+  verifyToken: text("verify_token"), emailToken: text("email_token"), emailConfirmedAt: timestamp("email_confirmed_at", { withTimezone: true }),
+  verifiedVia: text("verified_via"), verifiedAt: timestamp("verified_at", { withTimezone: true }),
+  verifiedBy: uuid("verified_by").references(() => users.id, { onDelete: "set null" }), staffNote: text("staff_note"), ...timestamps,
+}, (t) => [index("takedown_user_idx").on(t.requesterUserId), index("takedown_host_idx").on(t.host), index("takedown_status_idx").on(t.status),
+  index("takedown_host_key_idx").on(sql`host_key(${t.host})`), index("takedown_submission_idx").on(t.submissionId).where(sql`${t.submissionId} IS NOT NULL`),
+  check("takedown_requests_source_check", sql`${t.source} IN ('form', 'email', 'staff')`), check("takedown_requests_scope_check", sql`${t.scope} IN ('store', 'ab')`),
+  check("takedown_requests_status_check", sql`${t.status} IN ('pending', 'verified', 'resolved', 'rejected')`)]);
+// The block list (migration 43): one row per host, covering its subdomains; lifted_at set means it no longer blocks. Written by
+// the takedown_requests trigger (source 'request'), by staff, or seeded from config/blocklist.txt ('file').
+export const blockedHosts = pgTable("blocked_hosts", {
+  host: text("host").primaryKey(), source: text("source").notNull(),
+  requestId: uuid("request_id").references(() => takedownRequests.id, { onDelete: "set null" }), note: text("note"),
+  addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }), liftedAt: timestamp("lifted_at", { withTimezone: true }),
+  liftedBy: uuid("lifted_by").references(() => users.id, { onDelete: "set null" }), liftNote: text("lift_note"), ...timestamps,
+}, (t) => [check("blocked_hosts_source_check", sql`${t.source} IN ('request', 'staff', 'file')`)]);
 export const waitlist = pgTable("waitlist", { id: uuid("id").primaryKey().defaultRandom(), email: text("email").notNull(), source: text("source").notNull().default("landing"), referrer: text("referrer"), userAgent: text("user_agent"), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow() }, (t) => [uniqueIndex("waitlist_email_uidx").on(sql`lower(${t.email})`), index("waitlist_created_idx").on(t.createdAt)]);
 
 export const captureDiffs = pgTable("capture_diffs", {

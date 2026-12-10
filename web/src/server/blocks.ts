@@ -40,13 +40,17 @@ export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
  * The joins every public reader starts from. They reach approved captures only, so a block of a
  * capture still waiting in /review/incoming cannot come back from the wall, search, a board, a share
  * link, the time machine or the MCP, whatever the rest of the query says. Staff screens that work on
- * waiting captures use anyBlockJoins.
+ * waiting captures use anyBlockJoins. Nor can a block of a store under a removal request or on the block list
+ * (sites.blocked_at, migration 0043): its older approved captures too, which the time machine and share links reach.
  */
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
 /** blockJoins without the approval gate: every capture, waiting and rejected ones too. For staff review code only, behind staffFor(). */
 export const anyBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
-/** blockJoins behind the wall's shown set (`w`, migration 0018): filter and order on `w` with wallWhere, select blockColumns. */
-export const wallJoins = (sql: Sql) => sql`wall_shown w JOIN blocks b ON b.id=w.id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+/**
+ * blockJoins behind the wall's shown set (`w`, migration 0018): filter and order on `w` with wallWhere, select blockColumns.
+ * A blocked store is left out at once, before the set is rebuilt without it.
+ */
+export const wallJoins = (sql: Sql) => sql`wall_shown w JOIN blocks b ON b.id=w.id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
 
 /** blocks.image_slices (migration 0005) as the importer stores it: the files of a screenshot taller than WebP allows, top to bottom. */
 type StoredSlice = { index: number; src: string; top: number; width: number; height: number };

@@ -14,6 +14,7 @@ import { refreshWall } from "./wall.js";
 import { addOutcome, flagCapture, NOTHING_DONE, outcomeLine } from "./rule-flags.js";
 import { captureRoot } from "../../src/capture-root.js";
 import { scrubManifest } from "./people-scrub.js";
+import { blockedHosts, readBlocklistFile } from "./blocked-hosts.js";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -220,6 +221,9 @@ function detectBlockChanges(oldBlocks: ManifestBlock[], newBlocks: ManifestBlock
 // profiles and benchmarks (npm run approve rebuilds them; they read approved captures only).
 //   --run <label>  the harvest run these captures belong to, which the incoming screen groups by.
 //                  Without it: the minute the import started and the folder's name.
+// A manifest for a blocked store (blocked_hosts, migration 0043, or config/blocklist.txt) is refused: a removal
+// request may arrive while its capture is in flight. The list is read again for each manifest, so a request made
+// during a long import is honoured from the next one on.
 // The capture rules (rule-flags.ts) look at every new capture and flag what they suspect; a flag hides nothing.
 //   --no-rules     leaves them out
 //   --rule-hides   lets the two rules measured to be safe (blank, sliver) hide what they find from the wall instead of
@@ -243,6 +247,8 @@ let retakesClosed = 0;
 let waiting = 0;
 let superseded = 0;
 const failed: string[] = [];
+const refused: string[] = [];
+const blocklistFile = await readBlocklistFile();
 // Captures wait for approval from migration 0026 on, and this importer writes them that way: it does not run against an older database.
 const [{ gate }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
   WHERE table_schema = 'public' AND table_name = 'captures' AND column_name = 'review_status') AS gate`;
@@ -261,6 +267,11 @@ const ruleFlags = NOTHING_DONE();
 try {
   for (const manifestPath of manifestPaths) try {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"), withoutNul) as Manifest;
+    if ((await blockedHosts(client, blocklistFile))(manifest.site.host)) {
+      refused.push(manifest.site.host.toLowerCase());
+      console.log(`refused ${manifest.site.host} ${manifest.page.slug}: the store is on the block list`);
+      continue;
+    }
     // Shoppers' personal data (docs/SHOPPER-DATA.md, PD-02): reviews, testimonials and customer galleries are
     // stored as a structural note, never as what the people in them wrote. Before anything reads the blocks, so
     // the stored rows, the recapture diff and the A/B version pictures all see the same scrubbed text.
@@ -493,7 +504,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${peopleScrubbed ? `, ${peopleScrubbed} review or customer block(s) stored as a layout note` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${peopleScrubbed ? `, ${peopleScrubbed} review or customer block(s) stored as a layout note` : ""}${refused.length ? `, ${refused.length} refused for blocked store(s) ${[...new Set(refused)].join(", ")}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.
