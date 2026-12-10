@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { incomingApi, type IncomingSummary } from "@/lib/incoming";
 import { reviewApi, siteReviewApi, type QueueAges, type QueueCounts, type SiteQueueCounts } from "@/lib/reviews";
 import { designReviewApi, type DesignQueueCounts } from "@/lib/design-review";
+import { abReviewApi, type AbReviewCounts } from "@/lib/ab-review";
 import { isActive } from "@/lib/retake-progress";
 import {
   AREAS, fixCard, incomingCard, learnedCard, retakesCard, STEP_ORDER, STEPS, type BlockStep, type ReviewArea, type StepCard,
@@ -33,6 +34,8 @@ export type ReviewNumbers = {
   ages: QueueAges | null;
   sites: SiteQueueCounts | null;
   design: DesignQueueCounts | null;
+  /** The A/B tests review: tests to decide, and every live test. */
+  ab: AbReviewCounts | null;
   mine: number | null;
   /** Retake jobs on their way in AWS now; null before the watcher's first answer. */
   running: number | null;
@@ -42,14 +45,15 @@ export type ReviewNumbers = {
 
 /**
  * The numbers the step cards and the Review home show: on arrival, a moment after each decision (pokeReviewSteps),
- * when the tab comes back to the front, and when a retake starts or ends. `all` adds Sites, Rate design and My
- * reviews (the home's tiles). A failure keeps the numbers already shown.
+ * when the tab comes back to the front, and when a retake starts or ends. `all` adds Sites, A/B tests, Rate design
+ * and My reviews (the home's tiles). A failure keeps the numbers already shown.
  */
 export function useReviewNumbers(all = false): ReviewNumbers {
   const [incoming, setIncoming] = useState<IncomingSummary | null>(null);
   const [counts, setCounts] = useState<{ counts: QueueCounts; ages: QueueAges | null } | null>(null);
   const [sites, setSites] = useState<SiteQueueCounts | null>(null);
   const [design, setDesign] = useState<DesignQueueCounts | null>(null);
+  const [ab, setAb] = useState<AbReviewCounts | null>(null);
   const [mine, setMine] = useState<number | null>(null);
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const status = useRetakeStatus();
@@ -75,6 +79,10 @@ export function useReviewNumbers(all = false): ReviewNumbers {
       setDesign(c);
       ok("design");
     }, fail("design"));
+    abReviewApi.counts().then((c) => {
+      setAb(c);
+      ok("ab");
+    }, fail("ab"));
     reviewApi.mine().then((r) => {
       setMine(r.total);
       ok("mine");
@@ -109,7 +117,7 @@ export function useReviewNumbers(all = false): ReviewNumbers {
     lastRunning.current = running;
   }, [running, load]);
 
-  return { incoming, counts: counts?.counts ?? null, ages: counts?.ages ?? null, sites, design, mine, running, failed };
+  return { incoming, counts: counts?.counts ?? null, ages: counts?.ages ?? null, sites, design, ab, mine, running, failed };
 }
 
 const COULD_NOT: StepCard = { count: null, sub: "The number could not be loaded.", next: "", act: false };

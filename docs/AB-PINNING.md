@@ -228,6 +228,34 @@ width is captured as usual.
 `npm run ab-pin-check` checks all of this end to end, on a local store with a
 fake Intelligems script, with no network.
 
+### Reviewing tests by hand (/review/ab)
+
+On 10 December 2026 the first real pinning run pictured 12 of 74 live tests.
+Most of the rest failed because the crawler could not tell where the change
+shows: a cart drawer, a text the store fills in later, styles only, another
+page. Ben chose a simpler way: a person looks first.
+
+Review → **A/B tests** (`/review/ab`, staff only) lists every live test of the
+stores we have, store by store. Each test says in short what it changes (the
+version's description, else its changes in our words), where it runs, and links
+to see each version: the tool's preview link on the test's page, a redirect's
+own pages, a theme's preview or the home page's template. Price, shipping and
+offer tests show greyed out and are never pictured. The reviewer answers **Can
+picture** (the page, and where on it in their own words), **Can't picture** (no
+visible change, only in the cart or checkout, needs a login, something else) or
+**Skip**.
+
+Answers are kept in `ab_test_reviews` (migration 0043), every one with who and
+when; the newest not taken back is the test's answer. The page reads the tests
+through the view `ab_tests_review`, which, unlike `ab_tests_shown`, carries the
+tool's ids (the preview links need them) and the tests' names: only the staff
+page and its route read it. Code: `web/src/lib/ab-review.ts` (links, wording,
+checks), `web/src/server/ab-review-store.ts` (reads and writes),
+`web/src/app/api/reviews/ab/route.ts`, `web/src/components/ab-review-board.tsx`.
+
+Next: the crawler pictures the "Can picture" answers on the page named, and the
+learner reads the answers and their words.
+
 ## Our ordinary captures
 
 Intelligems' script has its own bot check, and it knows only Google's crawlers

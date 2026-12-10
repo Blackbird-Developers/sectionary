@@ -15,7 +15,7 @@ test("the steps are numbered 1 to 4 in the order they are worked, and each says 
   assert.ok(STEPS.incoming.flows.some((f) => f.what === "Retake" && f.goes === "Step 3"));
   assert.ok(STEPS.blocks.flows.some((f) => f.what === "Retake page" && f.goes === "Step 3"));
   assert.ok(STEPS.retakes.flows.some((f) => f.goes === "Back to step 1"));
-  assert.deepEqual(AREA_ORDER, ["blocks", "sites", "design", "mine"]);
+  assert.deepEqual(AREA_ORDER, ["blocks", "sites", "ab", "design", "mine"]);
   assert.equal(AREAS.blocks.href, STEPS.incoming.href);
 });
 

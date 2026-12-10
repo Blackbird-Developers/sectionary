@@ -11,7 +11,7 @@ import { StoreIcon } from "@/components/store-icon";
 import { rankStores } from "@/lib/store-match";
 
 /** The trigger's rotating hint: one of each thing the palette finds. */
-const TICKER = ["Search hero sections", "Search a store, like nike.com", "Search “free shipping”", "Search cart drawers"];
+const TICKER = ["Search hero sections", "Search a store, like nike.com", "Search “free shipping”", "Search product pages"];
 
 /** How many of each kind to offer: enough to choose from, short enough to scan. */
 const PER_GROUP = 6;

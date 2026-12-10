@@ -5,10 +5,10 @@ import { ChevronRight } from "lucide-react";
 import { RetakeWatcher } from "@/components/retake-watcher";
 import { stepCards, useReviewNumbers } from "@/components/review-frame";
 import { cn } from "@/lib/utils";
-import { AREA_ORDER, AREAS, blocksTile, designTile, mineTile, sitesTile, STEP_ORDER, type ReviewArea, type StepCard } from "@/lib/review-steps";
+import { abTile, AREA_ORDER, AREAS, blocksTile, designTile, mineTile, sitesTile, STEP_ORDER, type ReviewArea, type StepCard } from "@/lib/review-steps";
 
 /**
- * /review: pick what to review (lib/review-steps.ts). Four tiles, each with how much waits in it and what to do
+ * /review: pick what to review (lib/review-steps.ts). Five tiles, each with how much waits in it and what to do
  * next. Blocks opens on its first step, Incoming; the others open their own screen. Every screen behind a tile has
  * a way back here.
  */
@@ -19,6 +19,7 @@ export function ReviewHome() {
   const tiles: Record<ReviewArea, StepCard> = {
     blocks: blocksTile(STEP_ORDER.map((k) => steps[k])),
     sites: failedTile("sites", sitesTile(numbers.sites ? { open: numbers.sites.open, retakes: numbers.sites.retakes } : null)),
+    ab: failedTile("ab", abTile(numbers.ab ? { open: numbers.ab.open, all: numbers.ab.all } : null)),
     design: failedTile("design", designTile(numbers.design ? { rate: numbers.design.rate, second: numbers.design.second, settle: numbers.design.settle } : null)),
     mine: failedTile("mine", mineTile(numbers.mine)),
   };

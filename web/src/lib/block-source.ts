@@ -16,7 +16,7 @@ import type { BlocksQuery, BlocksResponse } from "@/contracts/api";
 // Relative, not "@/lib/colour": this is a value import, so Node cannot strip
 // it the way it strips the type imports above, and it does not know the alias.
 import { bucketFor } from "./colour.ts";
-import { shownBlocks, typeOf } from "./blocks.ts";
+import { isCartBlock, shownBlocks, typeOf } from "./blocks.ts";
 
 /**
  * BlocksQuery as SEC-16 needs it. Three gaps against contract v1, all of them
@@ -65,7 +65,7 @@ export type WallResponse = BlocksResponse & { nearMiss?: Record<string, number> 
 export type BlockIndex = { blocks: Block[]; wall: Block[]; storeByHost: Map<string, Store> };
 
 export function buildIndex(blocks: Block[], stores: Store[]): BlockIndex {
-  return { blocks, wall: shownBlocks(blocks), storeByHost: new Map(stores.map((s) => [s.host, s])) };
+  return { blocks, wall: shownBlocks(blocks).filter((b) => !isCartBlock(b)), storeByHost: new Map(stores.map((s) => [s.host, s])) };
 }
 
 /** "shopify,woocommerce" -> ["shopify", "woocommerce"]; empty means no filter. */
