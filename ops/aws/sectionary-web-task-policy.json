@@ -7,6 +7,24 @@
       "Action": "ses:SendEmail",
       "Resource": "arn:aws:ses:eu-west-1:944851228389:identity/getblimp.ai",
       "Condition": { "StringLike": { "ses:FromAddress": "*@getblimp.ai" } }
+    },
+    {
+      "Sid": "StoreRemovalListImages",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::sectionary-blocks-eu"
+    },
+    {
+      "Sid": "StoreRemovalDeleteImages",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": "arn:aws:s3:::sectionary-blocks-eu/*"
+    },
+    {
+      "Sid": "StoreRemovalForgetImages",
+      "Effect": "Allow",
+      "Action": "cloudfront:CreateInvalidation",
+      "Resource": "arn:aws:cloudfront::944851228389:distribution/E2GU7OCV7AC7N4"
     }
   ]
 }

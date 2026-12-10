@@ -12,7 +12,13 @@
 //  3. confirming from an address at the store's own domain verifies the request; from another address it only
 //     confirms the address; a wrong token changes nothing;
 //  4. an A/B-only request hides nothing;
-//  5. rejecting the request shows the store again everywhere.
+//  5. rejecting the request shows the store again everywhere;
+//  6. remove-store (migration 44), as the app's role: a failed file delete stops it with the rows kept; then every
+//     file goes but one shared with another store, the CDN is told, every table is searched for the host and finds
+//     it only on the block list and in the requests and record, boards still open and say what went, the requester
+//     is told, and a second run changes nothing;
+//  7. the queue: the clock warns once at 24 hours and closes requests unverified after 14 days; staff verify,
+//     close, block and lift; the robots.txt check refuses private addresses.
 // Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
@@ -154,6 +160,121 @@ try {
   await asApp(() => q("UPDATE takedown_requests SET status = 'rejected' WHERE host_key(host) = host_key($1)", [host]));
   const back = await shows();
   check("rejecting every request for the store shows it again everywhere", everywhere(back).length === 0, `missing from ${everywhere(back).join(", ")}`);
+
+  // ------------------------------------------------------------ 6. remove-store (migration 44)
+  const { removeStore, previewRemoval, keyOfUrl } = await import("@/server/store-removal");
+  const { removalQueue, verifyRequest, rejectRequest, blockHost, liftBlock, privateAddress } = await import("@/server/removal-queue");
+  const { removalTick } = await import("@/server/removal-daily");
+  const BASE = "https://cdn.blimp.test";
+
+  // The bucket, in memory: every file the rows point at, files only under the store's folder, another store's files,
+  // and one key the store shares with another store (written before keys carried the host, 3 Dec 2026).
+  const bucket = new Set<string>();
+  const invalidated: string[][] = [];
+  let failDelete = false;
+  globalThis.blimpRemovalStorage = {
+    publicBase: BASE,
+    async list(prefix) { return [...bucket].filter((k) => k.startsWith(prefix)); },
+    async remove(keys) {
+      if (failDelete) return { deleted: 0, errors: keys.slice(0, 1).map((key) => ({ key, message: "AccessDenied" })) };
+      let deleted = 0;
+      for (const k of keys) if (bucket.delete(k)) deleted++;
+      return { deleted, errors: [] };
+    },
+    async invalidate(paths) { invalidated.push(paths); return `I${invalidated.length}`; },
+  };
+  const keyOf = (u: string) => keyOfUrl(u, BASE)!;
+  const [other2] = await q<{ host: string; block: string }>(`SELECT s.host, b.id AS block FROM sites s JOIN pages p ON p.site_id = s.id JOIN blocks b ON b.capture_id = p.live_capture_id
+    WHERE s.host NOT IN ($1, $2) ORDER BY s.host, b.id LIMIT 1`, [host, other]);
+  await q(`UPDATE blocks SET image_key = $1 || '/' || ltrim(image_key, '/'), thumbnail_key = $1 || '/' || ltrim(thumbnail_key, '/') WHERE image_key NOT LIKE 'http%'`, [BASE]);
+  await q(`UPDATE blocks SET image_key = $1 WHERE id = $2`, [`${BASE}/home/blocks/d-00-hero.webp`, blockId]);
+  await q(`UPDATE blocks SET image_key = $1 WHERE id = $2`, [`${BASE}/home/blocks/d-00-hero.webp`, other2.block]);
+  for (const r of await q<{ url: string }>("SELECT image_key AS url FROM blocks WHERE image_key IS NOT NULL UNION SELECT thumbnail_key FROM blocks WHERE thumbnail_key IS NOT NULL")) bucket.add(keyOf(r.url));
+  for (const extra of [`${host}/home/images.json`, `${host}/home/20261208T105250406Z/full-desktop_0.webp`, `www.${host}/old/clip.mp4`]) bucket.add(extra);
+  const otherKeys = [...bucket].filter((k) => k.startsWith(`${other2.host}/`));
+  check("the bucket holds the store's files, its folder's extras and other stores' files", [...bucket].some((k) => k.startsWith(`${host}/`)) && otherKeys.length > 0);
+
+  // Something in every table that can hold the store.
+  const [{ id: anaLibrary }] = await q<{ id: string }>("INSERT INTO boards (kind, name, share_slug, owner_id, created_by) VALUES ('library', 'Saved', 's-lib', $1, $1) RETURNING id", [userId]);
+  await q("INSERT INTO board_items (board_id, block_id, added_by) SELECT $1, b.id, $2 FROM blocks b JOIN pages p ON p.live_capture_id = b.capture_id JOIN sites s ON s.id = p.site_id WHERE s.host = $3 LIMIT 1", [anaLibrary, userId, host]);
+  await q("INSERT INTO store_follows (user_id, site_id) SELECT $1, id FROM sites WHERE host = $2", [userId, host]);
+  await q("INSERT INTO block_views (viewer, day, block_id) VALUES ('u:x', current_date, $1)", [blockId]);
+  await q(`INSERT INTO block_reviews (block_id, capture_key, reviewer_kind, reviewer_label, action, issue) VALUES ($1, $2, 'person', 'staff', 'hide', 'blank')`,
+    [blockId, JSON.stringify({ host, url: `https://${host}/`, viewport: "desktop", index: 0, top: 0, height: 10, type: "hero" })]);
+  await q("INSERT INTO site_reviews (site_id, host, reviewer_kind, reviewer_label, verdict) SELECT id, host, 'person', 'staff', 'valuable' FROM sites WHERE host = $1", [host]);
+  await q("INSERT INTO design_ratings (subject, site_id, host, reviewer_kind, reviewer_label, tier) SELECT 'site', id, host, 'person', 'staff', 3 FROM sites WHERE host = $1", [host]);
+  await q("INSERT INTO capture_recipes (host, recipe, source, made_by) VALUES ($1, '{}', 'person', 'staff')", [host]);
+  await q("INSERT INTO retake_jobs (host, url) VALUES ($1, $2)", [host, `https://${host}/`]);
+  await q(`INSERT INTO ab_observations (host, observed_at, status, run) VALUES ($1, now(), 'no-tool', 'r1')`, [host]);
+  await q(`INSERT INTO ab_experiments (host, tool, tool_id, status, first_noted_at, last_noted_at) VALUES ($1, 'intelligems', 'exp-1', 'live', now(), now())`, [host]);
+
+  // The request, from the form, then removed from the queue as the app's role.
+  await asApp(() => submitRemoval({ email: `owner@${host}`, host, others: [], reason: "remove us", scope: "store" }, origin));
+  const preview = await previewRemoval(host);
+  check("the preview counts what would go and the shared file", preview.rows.blocks > 0 && preview.rows.board_items === 2 && preview.shared === 1, JSON.stringify(preview));
+
+  failDelete = true;
+  let refused = "";
+  await asApp(() => removeStore(host, { kind: "staff", userId })).catch((e: Error) => { refused = e.message; });
+  failDelete = false;
+  check("a file that fails to delete stops the run: rows kept, store still hidden", /failed to delete/.test(refused)
+    && (await q("SELECT 1 FROM sites WHERE host = $1 AND blocked_at IS NOT NULL", [host])).length === 1
+    && (await q("SELECT 1 FROM store_removals WHERE host = $1 AND outcome = 'failed'", [host])).length === 1, refused);
+
+  const told = sent.length;
+  const removed = await asApp(() => removeStore(host, { kind: "staff", userId }));
+  check("remove-store deletes every file of the store and keeps the shared one",
+    removed.outcome === "done" && ![...bucket].some((k) => k.startsWith(`${host}/`) || k.startsWith(`www.${host}/`))
+    && bucket.has("home/blocks/d-00-hero.webp") && removed.objectsKept === 1 && otherKeys.every((k) => bucket.has(k)),
+    JSON.stringify({ ...removed, rows: undefined }));
+  check("the CDN is told to forget the store's folders", (invalidated.at(-1) ?? []).includes(`/${host}/*`) && removed.cdn === `I${invalidated.length}`);
+  check("its rows are counted in the record", removed.rows.sites === 1 && removed.rows.blocks > 0 && removed.rows.board_items === 2 && removed.rows.block_reviews >= 1
+    && removed.rows.ab_observations === 1 && removed.rows.ab_experiments === 1, JSON.stringify(removed.rows));
+
+  const leftovers: string[] = [];
+  for (const c of await q<{ table_name: string; column_name: string }>(`SELECT table_name, column_name FROM information_schema.columns c
+      JOIN information_schema.tables t USING (table_schema, table_name)
+      WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.data_type IN ('text', 'jsonb', 'json', 'ARRAY', 'character varying')`)) {
+    const [hit] = await q<{ n: number }>(`SELECT count(*)::int AS n FROM "${c.table_name}" WHERE "${c.column_name}"::text ILIKE $1`, [`%${host}%`]);
+    if (hit.n > 0) leftovers.push(`${c.table_name}.${c.column_name}`);
+  }
+  const allowed = new Set(["blocked_hosts.host", "takedown_requests.host", "takedown_requests.email", "takedown_requests.reason", "store_removals.host", "store_removals.note", "blocked_hosts.note"]);
+  check("a search of every table finds the host only on the block list and in the requests and record",
+    leftovers.every((l) => allowed.has(l)) && leftovers.includes("blocked_hosts.host"), leftovers.join(", "));
+  check("its image addresses are gone from storage", !bucket.has(keyOf((await q<{ url: string }>("SELECT $1::text AS url", [`${BASE}/${host}/home/images.json`]))[0].url)));
+  check("its requests are resolved and the requester told",
+    (await q("SELECT 1 FROM takedown_requests WHERE host_key(host) = $1 AND status = 'resolved' AND resolved_at IS NOT NULL", [host])).length >= 1
+    && sent.slice(told).some((e) => e.to === `owner@${host}` && e.subject === `${host} is removed from Blimp`));
+  check("the store stays blocked for good", (await q("SELECT 1 FROM blocked_hosts WHERE host = $1 AND lifted_at IS NULL", [host])).length === 1);
+  const library = await getBoard(anaLibrary, { token: "", user: await userById(userId) });
+  const mood = await getBoard(boardId, { token: "", user: await userById(userId) });
+  check("a board that held the store still opens, and says what went", library.items.length === 0 && library.removedItems === 1 && mood.removedItems === 1);
+  check("its follows are gone", (await q("SELECT 1 FROM store_follows WHERE user_id = $1", [userId])).length === 0);
+
+  const again = await asApp(() => removeStore(host, { kind: "cli" }));
+  check("running it twice gives the same result and no error", again.outcome === "done" && again.objectsFound === 0 && again.rows.sites === 0);
+
+  // ------------------------------------------------------------ 7. the queue and its clock
+  const [{ id: oldId }] = await q<{ id: string }>(`INSERT INTO takedown_requests (email, host, reason, source, created_at) VALUES ('x@gmail.test', $1, '', 'form', now() - interval '25 hours') RETURNING id`, [other]);
+  await q(`INSERT INTO takedown_requests (email, host, reason, source, created_at) VALUES ('y@gmail.test', $1, '', 'form', now() - interval '15 days')`, [other2.host]);
+  process.env.REMOVAL_ALERTS_TO = "ops@blimp.test";
+  const queue = await removalQueue();
+  check("the queue's clock shows the oldest open request and the warning", queue.clock.late && (queue.clock.oldestHours ?? 0) >= 24 * 15);
+  const tick = await removalTick();
+  check("a request open 24 hours raises the warning, once", tick.warned.includes(other) && sent.some((e) => e.to === "ops@blimp.test" && e.text.includes(other))
+    && (await removalTick()).warned.length === 0);
+  check("a request unverified after 14 days is closed and the store shown again", tick.closed.includes(other2.host)
+    && (await getStore(other2.host, origin)) !== null);
+  await verifyRequest(oldId, "staff", userId, "spoke to them");
+  check("staff verify a request", (await q("SELECT 1 FROM takedown_requests WHERE id = $1 AND status = 'verified' AND verified_via = 'staff'", [oldId])).length === 1);
+  await rejectRequest(oldId, userId, "not theirs");
+  check("closing it shows the store again", (await getStore(other, origin)) !== null);
+  await blockHost(other, userId, "abuse");
+  check("a block by hand hides a store", (await getStore(other, origin)) === null);
+  await liftBlock(other, userId, null);
+  check("lifting it shows the store again", (await getStore(other, origin)) !== null);
+  check("the robots.txt check never fetches a private address",
+    ["10.0.0.1", "127.0.0.1", "169.254.169.254", "192.168.1.1", "172.16.0.1", "::1", "fd00::1", "::ffff:10.0.0.1"].every(privateAddress) && !privateAddress("23.227.38.65"));
 } catch (error) {
   console.error(error);
   failed++;

@@ -71,6 +71,8 @@ export type Board = {
   createdAt: string;
   updatedAt: string;
   items: BoardItem[];
+  /** Saves taken off this board because their store asked to be removed (docs/STORE-REMOVAL.md). Absent or 0: none. */
+  removedItems?: number;
 };
 /** POST /api/boards body. The response is BoardCreated (201). `kind: "library"` returns the account's Saved list, made if it has none. */
 export type BoardCreate = { name: string; description?: string | null; kind?: "folder" | "library" };

@@ -50,6 +50,7 @@ test("every migration applies on a fresh Postgres 17, in order", () => {
     "0036_app_transaction_timeout.sql", "0037_ab_described.sql", "0038_functions_closed.sql", "0039_people_text.sql", "0040_account_deletion.sql", "0041_content_changes.sql",
     "0042_account_delete_codes.sql",
     "0043_store_blocks.sql",
+    "0044_store_removals.sql",
   ]);
 });
 

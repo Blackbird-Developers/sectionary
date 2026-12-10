@@ -77,6 +77,64 @@ The importer (`platform/src/import.ts`) refuses any manifest for a blocked
 host. It reads the list again for each manifest, which catches a capture that
 was already in flight when the request arrived.
 
+## Removing a store
+
+`removeStore` (`web/src/server/store-removal.ts`) runs from the staff queue's
+**Remove the store** button, or from a terminal:
+
+```bash
+npm run remove-store -- yourstore.com            # from web/: what would go
+npm run remove-store -- yourstore.com --apply    # remove it
+```
+
+In order:
+
+1. The host goes on the block list (`source = 'staff'`) if it isn't there yet.
+2. **Files.** Every key the store's rows point at (`store_object_urls()`,
+   migration 0044), and everything under its folders in the bucket
+   (`<host>/` and `www.<host>/`), are listed and deleted. A key another
+   store's rows also point at is kept: keys written before 3 Dec 2026 could
+   lack the host and be shared (`src/capture-root.ts`). If any file fails to
+   delete, the run stops there with the rows kept, so running it again finds
+   the rest.
+3. **Rows**, in one transaction (`remove_store_rows()`): the store and its
+   subdomains, pages, captures, blocks (text, headline, AI description, search
+   vectors), change records, technology, A/B records, block, site and design
+   reviews, retakes, capture recipes, board items, follows, block views.
+   Boards keep a count, `boards.removed_items`, and say "N saves were removed
+   at the store's request".
+4. **CDN**: an invalidation of the store's folders on the images distribution.
+5. **Record**: a `store_removals` row with files found, deleted and kept, rows
+   per table, the invalidation and the outcome. The store's requests become
+   `resolved`.
+6. **Email**: each requester is told it is done.
+
+Running it twice gives the same result: the second run finds nothing and
+records zeros. Afterwards, a search of every table for the host finds it only
+in `blocked_hosts`, `takedown_requests` and `store_removals`
+(`npm run removal:acceptance` checks this).
+
+## The staff queue
+
+`/review/removals` (linked from Review): open requests with their age,
+whether the address is confirmed and at the store's domain, the robots.txt
+line, and what the store still holds. Actions: **Check robots.txt**,
+**Verify** (staff judgement), **Remove the store** (type its address to
+confirm), and **Close, show the store again**. Requests that come by email are
+entered here and hide the store at once. Hosts can be blocked and lifted by
+hand.
+
+## The clock
+
+The promise is 48 hours. The queue shows how many requests are open and the
+age of the oldest, red from 24 hours. Every 15 minutes each web server
+(`web/src/server/removal-daily.ts`, started by `instrumentation.ts`):
+
+- warns once per request at 24 hours: in the log, and by email to
+  `REMOVAL_ALERTS_TO` when set;
+- closes a request still `pending` after 14 days as `rejected`, with a note,
+  which shows the store again.
+
 ## Settings
 
 - `NEXT_PUBLIC_CONTACT_EMAIL` (GitHub Actions variable): the address the bot
@@ -84,6 +142,16 @@ was already in flight when the request arrived.
 - `EMAIL_SENDING=ses`: the reply and the confirm link go out through SES, like
   the account emails. Without it the request is still saved and the store
   hidden, but no reply is sent.
+- `IMAGES_BUCKET` (`sectionary-blocks-eu`), `IMAGES_DISTRIBUTION_ID`
+  (`E2GU7OCV7AC7N4`, the images distribution, not the site's),
+  `S3_PUBLIC_BASE_URL` (`https://d1jstas0718wp8.cloudfront.net`) and
+  `AWS_REGION`: where files are deleted. Without the first two, removal
+  refuses and deletes nothing. The web task's role needs `s3:ListBucket` and
+  `s3:DeleteObject` on the bucket and `cloudfront:CreateInvalidation` on the
+  distribution.
+- `REMOVAL_ALERTS_TO`: comma-separated addresses for the 24-hour warning.
+  Unset, the warning is only logged.
+- `REMOVAL_CLOCK=off` stops the clock on a server.
 
 ## Limits
 
@@ -95,4 +163,8 @@ was already in flight when the request arrived.
 
 Search engines and social sites may hold cached copies of pictures, and
 database backups keep rows until they expire. The reply and the bot page say
-so, and neither claims instant erasure everywhere.
+so, and neither claims instant erasure everywhere. The old DigitalOcean Spaces
+bucket (`sectionary-blocks`, docs/AWS.md) holds copies from before 3 Nov 2026
+until it is deleted, and staff AI snapshots in `AI_BUCKET` built before a
+removal keep what they held (the brief's question 3). Later snapshots read the
+database, so they leave the store out.

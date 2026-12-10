@@ -90,10 +90,11 @@ async function items(boardId: string): Promise<BoardItem[]> {
 
 async function load(id: string): Promise<Board> {
   const sql = database();
-  const [b] = await sql`SELECT id, kind, name, description, share_slug, shared, created_at, updated_at FROM boards WHERE id=${id}`;
+  const [b] = await sql`SELECT id, kind, name, description, share_slug, shared, created_at, updated_at, removed_items FROM boards WHERE id=${id}`;
   if (!b) throw new BoardError("Board not found", 404, "NOT_FOUND");
   return { id: b.id, kind: b.kind === "library" ? "library" : "folder", name: b.name, description: b.description, shareSlug: b.share_slug, shared: b.shared,
-    createdAt: iso(b.created_at), updatedAt: iso(b.updated_at), items: await items(b.id) };
+    createdAt: iso(b.created_at), updatedAt: iso(b.updated_at), items: await items(b.id),
+    ...(Number(b.removed_items) > 0 ? { removedItems: Number(b.removed_items) } : {}) };
 }
 
 /** Throws 404 for an unknown board and 403 for someone else's; token hashes are compared in constant time. */
