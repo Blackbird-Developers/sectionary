@@ -93,7 +93,10 @@ test('a crawl forgets blocked stores: queue rows, capture folders anywhere in th
     for (const f of ['melula.com/home/manifest.json', 'rr-2026-11-18/run-3/melula.com/home/manifest.json', 'queue.sqlite']) assert.equal(await exists(path.join(out, f)), true, f);
     assert.equal(forgotten.abLines, 1);
     const ab = await readFile(path.join(out, 'ab-tests', '2026-12-09.jsonl'), 'utf8');
-    assert.ok(!ab.includes('anker.com') && ab.includes('melula.com') && ab.includes('cut sh'));
+    const lines = ab.split('\n').filter(Boolean);
+    const hosts = lines.flatMap((l) => { try { return [JSON.parse(l).host as string]; } catch { return []; } });
+    assert.deepEqual(hosts, ['melula.com'], 'the blocked store\'s line is gone, the other stays');
+    assert.ok(lines.some((l) => l.endsWith('cut sh')), 'a cut-off line is kept as it was');
 
     const again = await forgetBlocked({ out, blocked: (h) => polite.isBlocked(h), queue: { hosts: () => [], forget: () => 0 } });
     assert.deepEqual([again.queue.length, again.folders.length, again.abLines], [0, 0, 0], 'a second run finds nothing');
