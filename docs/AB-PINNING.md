@@ -228,6 +228,60 @@ width is captured as usual.
 `npm run ab-pin-check` checks all of this end to end, on a local store with a
 fake Intelligems script, with no network.
 
+### Reviewing tests by hand (/review/ab)
+
+On 10 December 2026 the first real pinning run pictured 12 of 74 live tests.
+Most of the rest failed because the crawler could not tell where the change
+shows: a cart drawer, a text the store fills in later, styles only, another
+page. Ben chose a simpler way: a person looks first.
+
+Review → **A/B tests** (`/review/ab`, staff only) lists every live test of the
+stores we have, store by store. Each test says in short what it changes (the
+version's description, else its changes in our words), where it runs, and links
+to see each version: the tool's preview link on the test's page, a redirect's
+own pages, a theme's preview or the home page's template. Price, shipping and
+offer tests show greyed out and are never pictured. The reviewer answers **Can
+picture** (the page, and where on it in their own words), **Can't picture** (no
+visible change, only in the cart or checkout, needs a login, something else) or
+**Skip**.
+
+Answers are kept in `ab_test_reviews` (migration 0043), every one with who and
+when; the newest not taken back is the test's answer. The page reads the tests
+through the view `ab_tests_review`, which, unlike `ab_tests_shown`, carries the
+tool's ids (the preview links need them) and the tests' names: only the staff
+page and its route read it. Code: `web/src/lib/ab-review.ts` (links, wording,
+checks), `web/src/server/ab-review-store.ts` (reads and writes),
+`web/src/app/api/reviews/ab/route.ts`, `web/src/components/ab-review-board.tsx`.
+
+Tests that stop are kept under **Finished** with their answers and pictures
+(migration 0045), and never opened with a preview link again.
+
+#### Picturing the "Can picture" answers
+
+`npm run ab-asked -- --out <file>` (platform) writes the newest answer of each
+live test where it is "Can picture", and `npm run ab-capture -- --asked <file>`
+pictures only those tests, each on the page its answer gives
+(`src/ab-capture-plan.ts` planAsked):
+
+- The page is asked for on the store's own host (an answer given on
+  actandacre.co.uk is asked for on actandacre.com, the same store), without the
+  tool's preview parameters.
+- A test whose versions need the tool is pinned as above; one whose versions
+  are classes is captured plainly. The answer's words, a few at a time ("95%
+  would recommend"), are hints to which block is the test's, beside the test's
+  own (holdsHint). Copying a few words that show in the changed part helps most.
+- An answer gets its own tries on its page: two, once a day, counted from when
+  it was given, even where guessing had given up. Changing the answer starts
+  afresh. The store's pages and pinned visits for the day are shared with every
+  other run, and the audience rules are never got round.
+- A failed safety check still stops pinning for the rest of the run; the tests
+  it kept from being visited get their try back (notReallyTried).
+
+In AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json`,
+then the `image-process` and `import` it prints for the pages it kept.
+
+Next: the learner reads the answers and their words.
+
 ## Our ordinary captures
 
 Intelligems' script has its own bot check, and it knows only Google's crawlers
