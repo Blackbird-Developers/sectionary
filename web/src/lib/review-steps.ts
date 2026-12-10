@@ -9,7 +9,7 @@
 //
 // Only words and arithmetic here, so `npm test` checks them without a database or a browser.
 
-export type ReviewArea = "blocks" | "sites" | "design" | "mine";
+export type ReviewArea = "blocks" | "sites" | "ab" | "design" | "mine";
 export type BlockStep = "incoming" | "blocks" | "retakes" | "learned";
 
 export const AREAS: Record<ReviewArea, { title: string; about: string; tile: string; href: string }> = {
@@ -20,10 +20,16 @@ export const AREAS: Record<ReviewArea, { title: string; about: string; tile: str
     href: "/review/incoming",
   },
   sites: { title: "Sites", about: "Whole stores, one at a time.", tile: "Whole stores: is a store worth having, and was it captured right.", href: "/review/sites" },
+  ab: {
+    title: "A/B tests",
+    about: "Every live A/B test of our stores: see each version, then say whether it can be pictured and where.",
+    tile: "Every live A/B test: see each version, and say whether we can picture it and where.",
+    href: "/review/ab",
+  },
   design: { title: "Rate design", about: "How good each store’s design is.", tile: "How good each store’s design is, from 1 Weak to 4 Exceptional.", href: "/review/design" },
   mine: { title: "My reviews", about: "Everything you decided, newest first.", tile: "Everything you decided, newest first, and what happened to it.", href: "/review/mine" },
 };
-export const AREA_ORDER: readonly ReviewArea[] = ["blocks", "sites", "design", "mine"];
+export const AREA_ORDER: readonly ReviewArea[] = ["blocks", "sites", "ab", "design", "mine"];
 
 /** Where a decision in a step sends what was decided. */
 export type Flow = { what: string; goes: string };
@@ -132,6 +138,13 @@ export function designTile(c: { rate: number; second: number; settle: number } |
   if (c.rate) return { count, sub: "", next: `Next: ${n(c.rate)} to rate`, act: true };
   if (c.second + c.settle) return { count, sub: "", next: `Next: ${n(c.second + c.settle)} to settle or second`, act: true };
   return { count, sub: "", next: "All clear", act: false };
+}
+
+/** The A/B tests tile: tests nobody has answered yet (skipped ones included). */
+export function abTile(c: { open: number; all: number } | null): StepCard {
+  if (!c) return LOADING;
+  if (c.open) return { count: c.open, sub: "", next: `Next: ${n(c.open)} to decide`, act: true };
+  return { count: 0, sub: "", next: c.all ? "All answered" : "No live tests", act: false };
 }
 
 export function mineTile(total: number | null): StepCard {
