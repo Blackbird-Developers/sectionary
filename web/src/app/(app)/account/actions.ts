@@ -2,7 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
-import { currentUser, EMAIL_COOKIE, emailAskedHere, endOtherSessions, finishTwoStep, rememberSignIn, safeNext, signInStartedHere, signOut, signOutEverywhere, startSession, takeNext } from "@/server/auth";
+import { currentUser, EMAIL_COOKIE, emailAskedHere, endOtherSessions, finishTwoStep, rememberSignIn, safeNext, sessionsOf, signInStartedHere, signOut, signOutEverywhere, startSession, takeNext } from "@/server/auth";
 import { AuthError, sendMagicLink, userFromAccessToken, verifyCode, verifyTokenHash } from "@/server/supabase-auth";
 import { portalUrl } from "@/server/paddle";
 import { beginSetup, confirmSetup, disable, regenerateRecoveryCodes, TwoStepCodeError } from "@/server/two-step";
@@ -11,7 +11,7 @@ import { revalidatePath } from "next/cache";
 import { clientIp, hit, limitKey, RateLimitError } from "@/server/rate-limit";
 import { configuredOrigin } from "@/server/site-url";
 import { ApiKeyError, createApiKey, revokeApiKey } from "@/server/api-keys";
-import { saveOnboarding } from "@/server/accounts";
+import { endSessionById, NAME_MAX, saveName, saveOnboarding } from "@/server/accounts";
 import { PAGES, ROLES } from "@/lib/sign-in";
 import { INDUSTRY_LABEL } from "@/lib/stores";
 
@@ -183,6 +183,41 @@ export async function signOutEverywhereAction() {
   redirect("/account");
 }
 
+/**
+ * Signs one other device out, from the list on the Security tab. This
+ * browser's own session is not ended here (Sign out does that), so a slip
+ * never signs the person out of the page they are on.
+ */
+export async function signOutSessionAction(form: FormData) {
+  const user = await currentUser();
+  const id = String(form.get("id") ?? "");
+  if (user && /^[\w-]{22}$/.test(id)) {
+    const mine = (await sessionsOf(user.id)).find((s) => s.current)?.id;
+    if (id !== mine) await endSessionById(user.id, id);
+  }
+  revalidatePath("/account");
+}
+
+// ---------------------------------------------------------------- profile
+
+export type ProfileState = { status: "idle" } | { status: "saved"; name: string } | { status: "error"; message: string; name: string };
+
+/** The name shown on the account. Empty is allowed: the email stands in. */
+export async function saveProfileAction(_prev: ProfileState, form: FormData): Promise<ProfileState> {
+  const name = String(form.get("name") ?? "").replace(/\s+/g, " ").trim();
+  const user = await currentUser();
+  if (!user) return { status: "error", message: "Sign in again first.", name };
+  if (name.length > NAME_MAX) return { status: "error", message: `Keep the name under ${NAME_MAX} characters.`, name };
+  try {
+    await hit([{ key: `profile:u:${user.id}`, max: 30, windowSeconds: 60 * MINUTE }], "Too many changes for now. Wait a while, then try again.");
+    await saveName(user.id, name);
+  } catch (error) {
+    return { status: "error", message: message(error), name };
+  }
+  revalidatePath("/account");
+  return { status: "saved", name };
+}
+
 // ---------------------------------------------------------------- two-step sign-in
 
 /** The step after the email link: the code from the authenticator app, or a recovery code. */
@@ -211,9 +246,9 @@ export async function beginTwoStep() {
     await beginSetup(user.id);
   } catch (error) {
     console.error("[two-step]", error);
-    redirect("/account?two_step=unavailable");
+    redirect("/account?tab=security&two_step=unavailable");
   }
-  redirect("/account?two_step=setup");
+  redirect("/account?tab=security&two_step=setup");
 }
 
 /** Setup step 2: a code from the app turns it on and returns the recovery codes. */
@@ -260,13 +295,13 @@ export async function newRecoveryCodes(_prev: TwoStepState, form: FormData): Pro
 export async function openBillingPortal(form: FormData) {
   const user = await currentUser();
   if (!user) redirect("/account");
-  if (!user.paddleCustomerId) redirect("/account?billing=none");
+  if (!user.paddleCustomerId) redirect("/account?tab=plan&billing=none");
   let url: string;
   try {
     url = await portalUrl(user.paddleCustomerId, user.paddleSubscriptionId, form.get("target") === "cancel" ? "cancel" : "overview");
   } catch (error) {
     console.error("[billing]", error);
-    redirect("/account?billing=error");
+    redirect("/account?tab=plan&billing=error");
   }
   redirect(url);
 }

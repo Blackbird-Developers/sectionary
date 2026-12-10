@@ -1,5 +1,5 @@
 import { cookies, headers } from "next/headers";
-import { createSession, endAllSessions, endSession, endSessionsExcept, lookupSession, SESSION_COOKIE, SESSION_DAYS, upsertUser, userById, type SessionUser } from "@/server/accounts";
+import { createSession, endAllSessions, endSession, endSessionsExcept, listSessions, lookupSession, SESSION_COOKIE, SESSION_DAYS, upsertUser, userById, type SessionUser } from "@/server/accounts";
 import { PENDING_MINUTES } from "@/server/accounts";
 import type { VerifiedUser } from "@/server/supabase-auth";
 import { finishSignIn } from "@/server/two-step";
@@ -80,6 +80,11 @@ export async function signOut() {
 /** Every device but this one, which stays signed in. */
 export async function endOtherSessions(userId: string) {
   await endSessionsExcept(userId, (await cookies()).get(SESSION_COOKIE)?.value);
+}
+
+/** The account's signed-in devices, this browser's marked. */
+export async function sessionsOf(userId: string) {
+  return listSessions(userId, (await cookies()).get(SESSION_COOKIE)?.value);
 }
 
 /** Every device, this one included. */

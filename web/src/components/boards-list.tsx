@@ -60,7 +60,7 @@ export function BoardsList() {
           <Lock aria-hidden className="size-3.5 shrink-0" />
           <span>
             {access.signedIn ? "New boards come with Pro. The ones you have stay readable, shareable and editable." : "Sign in to make boards. New accounts get Pro free for 7 days."}{" "}
-            <Link href={access.signedIn ? "/account" : "/account?next=/boards"} className="font-medium text-link underline-offset-4 hover:underline">
+            <Link href={access.signedIn ? "/account?tab=plan" : "/account?next=/boards"} className="font-medium text-link underline-offset-4 hover:underline">
               {access.signedIn ? "See plans" : "Start free trial"}
             </Link>
           </span>
@@ -155,7 +155,7 @@ export function BoardsList() {
 function GateLink({ gate }: { gate: Gate | null }) {
   if (!gate) return null;
   return (
-    <Link href={gate === "SIGN_IN_REQUIRED" ? "/account?next=/boards" : "/account"} className="ml-1 text-link underline-offset-4 hover:underline">
+    <Link href={gate === "SIGN_IN_REQUIRED" ? "/account?next=/boards" : "/account?tab=plan"} className="ml-1 text-link underline-offset-4 hover:underline">
       {gate === "SIGN_IN_REQUIRED" ? "Sign in" : "See plans"}
     </Link>
   );

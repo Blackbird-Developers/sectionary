@@ -11,8 +11,14 @@ One flow for both, as on Pixlpin: a new address simply gets an account.
 
 - **Header:** signed out, a **Log in** button; signed in, a round avatar (the
   Google photo, or the first letter of the name or email) that opens a menu:
-  name, email and plan, then Boards, Account & security, API keys & MCP, Plan &
+  name, email and plan, then Boards, Profile, Security, API keys & MCP, Plan &
   billing, Log out (`components/account-menu.tsx`).
+- **The account page** (`/account`) is five sections, each its own address
+  (`/account?tab=plan`, `security`, `emails`, `api-keys`; Profile is `/account`
+  itself; `lib/account-tabs.ts`). Only the one asked for is read and drawn. The
+  old anchors (`/account#emails`, in emails already sent) move to their tab.
+  Security lists the browsers the account is signed in on
+  (`components/sessions-card.tsx`) and can sign another one out.
 - **The popup** (`components/sign-in-dialog.tsx`) opens over the page from Log
   in, and from any link to `/account` while signed out, so every "Sign in"
   link in the app opens it in place. It has **Continue with Google** and
