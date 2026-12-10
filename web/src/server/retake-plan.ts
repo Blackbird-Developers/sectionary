@@ -15,7 +15,8 @@
 // Shared with the platform's scripts: relative imports with their extension only, no "@/".
 
 import type postgres from "postgres";
-import type { CaptureRecipe } from "../contracts/manifest.ts";
+import type { CaptureRecipe, RetakePlanPage } from "../contracts/manifest.ts";
+import { isRetakeExplore, joinExplore, type RetakeExplore } from "../lib/review-rules.ts";
 import {
   cleanRecipe, COOLING, escalationNote, isEmptyRecipe, recipeFor, RETAKE_RULES,
   type PageToPlan, type RetakePlanResult, type StoreFailures,
@@ -88,7 +89,7 @@ export async function pagesToPlan(q: Q, hosts?: readonly string[]): Promise<Page
   const wanted = hosts ? new Set(hosts) : null;
   const pages = new Map<string, PageToPlan>();
   for (const r of rows) {
-    const key = r.capture_key as { host?: string; url?: string; viewport?: unknown; top?: unknown; height?: unknown };
+    const key = r.capture_key as { host?: string; url?: string; viewport?: unknown; top?: unknown; height?: unknown; explore?: unknown };
     if (!key?.host || !key.url || (wanted && !wanted.has(key.host))) continue;
     const id = `${key.host}\n${key.url}`;
     const page = pages.get(id) ?? { host: key.host, url: key.url, pageType: "other", platform: null, retakes: [], failed: [], strategies: [], store: null };
@@ -136,4 +137,28 @@ export async function recordPlan(sql: postgres.Sql, plan: RetakePlanResult): Pro
     }
     return { planned, escalated };
   }) as Promise<{ planned: number; escalated: number }>;
+}
+
+/**
+ * The planned pages whose retakes also look for new pages (a site retake's reach, lib/review-rules.ts RETAKE_REACH):
+ * each gets what to look for and the store's pages it has already, so the crawler captures only new ones. `pages`
+ * is what pagesToPlan read; the planned pages are changed in place.
+ */
+export async function addExplore(q: Q, pages: readonly PageToPlan[], planned: RetakePlanPage[]): Promise<number> {
+  const asked = new Map<string, RetakeExplore>();
+  for (const p of pages) {
+    let explore: RetakeExplore | null = null;
+    for (const r of p.retakes) if (isRetakeExplore(r.key?.explore)) explore = joinExplore(explore, r.key.explore);
+    if (explore) asked.set(`${p.host}\n${p.url}`, explore);
+  }
+  let n = 0;
+  for (const page of planned) {
+    const explore = asked.get(`${page.host}\n${page.url}`);
+    if (!explore) continue;
+    const known = await q`SELECT p.url FROM pages p JOIN sites s ON s.id = p.site_id WHERE s.host = ${page.host} ORDER BY p.url`;
+    page.explore = explore;
+    page.known = known.map((r) => r.url as string);
+    n += 1;
+  }
+  return n;
 }

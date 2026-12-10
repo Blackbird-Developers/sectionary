@@ -3,7 +3,7 @@ import type { Block } from "@/contracts/block";
 import { typeOf } from "@/lib/blocks";
 import type { Store } from "@/contracts/store";
 import type { SiteProfile } from "@/contracts/api";
-import type { ReviewCheck, ReviewRecord, ReviewRegion, SiteAction, SiteReviewRecord, SiteVerdict } from "@/lib/review-rules";
+import type { RetakeReach, ReviewCheck, ReviewRecord, ReviewRegion, SiteAction, SiteReviewRecord, SiteVerdict } from "@/lib/review-rules";
 
 // Block reviews in the browser (staff only): the shapes /api/reviews answers with, and the calls.
 // Every route answers 404 to anyone who is not staff (server/staff.ts).
@@ -113,9 +113,11 @@ export type SiteQueueCounts = Record<SiteQueueSource, number>;
 /** A block of a site that can show on the wall, as the picker draws it. */
 export type SiteBlock = { id: string; type: string; viewport: string; pageUrl: string; pageType: string; thumb: string | null; src: string | null; w: number; h: number; bg: string };
 /** `action`: "hide" from the wall (every block, or only those in `blocks`), "retake" every page, or "show" to bring a hidden site back. */
-export type NewSiteReview = { host: string; /** A page's URL: the review is about that one page of the site. */ page?: string; verdict?: SiteVerdict; action?: SiteAction | "show"; blocks?: string[]; issue?: string | null; comment?: string };
+export type NewSiteReview = { host: string; /** A page's URL: the review is about that one page of the site. */ page?: string; verdict?: SiteVerdict; action?: SiteAction | "show"; blocks?: string[]; issue?: string | null; comment?: string;
+  /** With a retake of the whole site: how far it reaches (lib/review-rules.ts, RETAKE_REACH). */
+  explore?: RetakeReach };
 export type SiteDecision =
-  | { decision: SiteVerdict | SiteAction | "dismiss" | "needs_person"; issue?: string | null; note?: string; blocks?: string[] }
+  | { decision: SiteVerdict | SiteAction | "dismiss" | "needs_person"; issue?: string | null; note?: string; blocks?: string[]; explore?: RetakeReach }
   | { decision: "detail"; issue?: string | null; comment?: string }
   | { decision: "undo"; to: "open" | "rejected" };
 

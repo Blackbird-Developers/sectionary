@@ -103,3 +103,88 @@ export async function discoverShopify(
   }
   return { shopify, urls, skipped };
 }
+
+// ---- Pages a store does not have yet (a site retake's reach) ---------------------------------------------------
+
+/** What a site retake that looks for new pages asks for (web/src/lib/review-rules.ts, RETAKE_REACH). */
+export type Explore = 'more' | 'landing' | 'whole';
+
+/** How many new pages each reach captures at most. A retake records clips on every page (about 3 minutes each). */
+export const EXPLORE_LIMITS: Record<Explore, { collections: number; products: number; landing: number }> = {
+  more: { collections: 3, products: 3, landing: 0 },
+  landing: { collections: 0, products: 0, landing: 4 },
+  whole: { collections: 3, products: 3, landing: 4 },
+};
+
+/** Page types that are never a new page worth capturing: the cart and checkout, search, accounts, the blog. */
+const NEVER = new Set(['home', 'cart', 'checkout', 'search', 'account', 'blog', 'article']);
+/** Legal and policy pages, wherever the word sits in the path (/pages/privacy-policy, /legal/terms-of-use). */
+const LEGAL = /(^|[/_-])(privacy|terms|cookies?|polic(y|ies)|legal|imprint|impressum|accessibility|gdpr|disclaimer)([/_.-]|$)/i;
+/** Service pages, when a whole segment of the path is one of these (/help, /contact-us/, /pages/faq); not /track-pants. */
+const SERVICE = /(^|\/)(customer_authentication|customers?|auth|oauth|help|support|faqs?|contact|contact-us|customer-service|customer-care|careers|jobs|store-locator|stores|find-a-store|sitemap|login|logout|sign-?in|sign-?up|register|account|my-account|orders?|order-status|track|track-order|tracking|returns?|refunds?|shipping|delivery|gift-?cards?|wishlist|compare|affiliates?|press|investors?|newsroom|unsubscribe|password|membership)(\/|$)/i;
+const FILE = /\.(pdf|jpe?g|png|gif|webp|avif|svg|zip|xml|json|txt|mp4|webm|mov)$/i;
+/** Filter, sort, paging and tracking variants of a page are the same page (as chooseFromLinks). */
+const VARIANT = /(sort|filter|page|utm_|variant|q=)/i;
+
+const bare = (host: string) => host.toLowerCase().replace(/^www\./, '');
+/** One page however it is written: its host without www, its path without a trailing slash, its query. */
+export const pageKey = (u: URL) => `${bare(u.hostname)}${(u.pathname.replace(/\/+$/, '') || '/').toLowerCase()}${u.search}`;
+
+/**
+ * The pages to capture for a site retake that looks for new pages, from the links on its home page (document
+ * order, so the store's own navigation first) and, on Shopify, its catalogue feeds after them. Only the store's own
+ * hosts, never a page it has already (`known`), never a cart, an account, a legal or a service page.
+ *   - shop pages: collections and products. Stores whose addresses say nothing (nike.com's /w/… and /t/…) fill up
+ *     from the other links: one two deep whose last part holds an id (three digits or more: CN8490-002) is taken for
+ *     a product, the rest for collections (nike.com's /w/mens-shoes-nik1zy7ok has digits, but no id).
+ *   - landing pages: /pages/… first, then the other links the shop pages did not take (campaigns, about, lookbooks).
+ * Collections, then products, then landing pages.
+ */
+export function chooseNew(links: readonly string[], o: { hosts: readonly string[]; known: readonly string[]; explore: Explore }): string[] {
+  const hosts = new Set(o.hosts.map(bare));
+  const seen = new Set<string>();
+  for (const k of o.known) {
+    try { seen.add(pageKey(new URL(k))); } catch { /* not an address */ }
+  }
+  const pick = { collection: [] as string[], product: [] as string[], page: [] as string[], numbered: [] as string[], other: [] as string[] };
+  for (const link of links) {
+    let u: URL;
+    try { u = new URL(link); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol) || !hosts.has(bare(u.hostname))) continue;
+    u.hash = '';
+    if (u.search && VARIANT.test(u.search)) continue;
+    const path = u.pathname;
+    if (FILE.test(path) || LEGAL.test(path) || SERVICE.test(path)) continue;
+    const key = pageKey(u);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const t = pageType(u);
+    if (NEVER.has(t)) continue;
+    const url = u.toString();
+    if (t === 'collection' || t === 'collection-list') pick.collection.push(url);
+    else if (t === 'product') pick.product.push(url);
+    else if (t === 'page') pick.page.push(url);
+    else {
+      const parts = path.split('/').filter(Boolean);
+      if (parts.length >= 2 && /\d{3,}/.test(parts[parts.length - 1])) pick.numbered.push(url);
+      else pick.other.push(url);
+    }
+  }
+  const limits = EXPLORE_LIMITS[o.explore];
+  const taken = new Set<string>();
+  const take = (from: string[], n: number) => {
+    const out: string[] = [];
+    for (const url of from) {
+      if (out.length >= n) break;
+      if (!taken.has(url)) { taken.add(url); out.push(url); }
+    }
+    return out;
+  };
+  const collections = take(pick.collection, limits.collections);
+  const products = take(pick.product, limits.products);
+  products.push(...take(pick.numbered, limits.products - products.length));
+  collections.push(...take(pick.other, limits.collections - collections.length));
+  const landing = take(pick.page, limits.landing);
+  landing.push(...take(pick.other, limits.landing - landing.length));
+  return [...collections, ...products, ...landing];
+}

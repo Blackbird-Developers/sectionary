@@ -216,6 +216,14 @@ export type RetakePlanPage = {
   recipe: CaptureRecipe;
   /** The page retakes (block_reviews ids) this try answers. */
   retakes: string[];
+  /**
+   * A home page's retake that also looks for pages the store does not have yet (lib/review-rules.ts, RETAKE_REACH):
+   * the crawler follows the home page's links to shop pages ("more"), landing pages ("landing") or both ("whole"),
+   * and captures those beside it. Absent on an ordinary retake (additive).
+   */
+  explore?: "more" | "landing" | "whole";
+  /** With explore: the pages the store has already, which are not captured again. */
+  known?: string[];
 };
 
 export type RetakePlan = { version: 1; madeAt: string; pages: RetakePlanPage[] };
