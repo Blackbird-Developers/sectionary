@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emailMatchesHost, hostKey, isEmail, parseOtherDomains, removalReceivedEmail, robotsHasLine, robotsLine, storeHost } from "../lib/removal.ts";
 
-test("hostKey matches host_key() in migration 0043", () => {
+test("hostKey matches host_key() in migration 0047", () => {
   assert.equal(hostKey("https://WWW.Anker.com/products/a?b=1"), "anker.com");
   assert.equal(hostKey(" anker.com. "), "anker.com");
   assert.equal(hostKey("anker.com:443"), "anker.com");

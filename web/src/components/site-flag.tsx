@@ -265,9 +265,16 @@ function SiteFlagPanel({
       setComment("");
       return null;
     });
-  const removeFlag = () => waiting && job(async () => (onReview?.((await siteReviewApi.decide(waiting.id, { decision: "dismiss", note: "Flag removed." })).review), null));
+  /** Decide, then tell the list. Not `onReview?.(await …)`: without an `onReview` (a site's own page) that skips the request too. */
+  const decideQuietly = (id: string, body: Parameters<typeof siteReviewApi.decide>[1]) =>
+    job(async () => {
+      const out = await siteReviewApi.decide(id, body);
+      onReview?.(out.review);
+      return null;
+    });
+  const removeFlag = () => waiting && decideQuietly(waiting.id, { decision: "dismiss", note: "Flag removed." });
   const flagAgain = () => job(async () => (await siteReviewApi.create({ host, page: page?.url, issue, comment: note }), null));
-  const undo = () => done && job(async () => (onReview?.((await siteReviewApi.decide(done.reviewId, { decision: "undo", to: done.to })).review), null));
+  const undo = () => done && decideQuietly(done.reviewId, { decision: "undo", to: done.to });
 
   const said = issue ?? waiting?.issue ?? null;
   const needsComment = said === "other" && !note && !waiting?.comment;

@@ -65,10 +65,16 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
             </Button>
           ))}
         </div>
-        <p className="text-[13px] text-pretty text-muted-foreground">
-          Open each version with its link and look for the change. Then say whether we can picture it and where, or why not. Your answers are kept for the
-          crawler and for the learner. The version links open the testing tool’s preview, so your visits stay out of the store’s results.
-        </p>
+        {pile === "archive" ? (
+          <p className="text-[13px] text-pretty text-muted-foreground">
+            Tests that have stopped, kept with their answers and pictures. The testing tool no longer shows their versions, so they have no links.
+          </p>
+        ) : (
+          <p className="text-[13px] text-pretty text-muted-foreground">
+            Open each version with its link and look for the change. Then say whether we can picture it and where, or why not. Your answers are kept for the
+            crawler and for the learner. The version links open the testing tool’s preview, so your visits stay out of the store’s results.
+          </p>
+        )}
       </div>
       {shown.length ? (
         shown.map((s) => (
@@ -77,7 +83,9 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
               <a href={s.home} target="_blank" rel="noreferrer noopener" className="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                 {s.host}
               </a>
-              <span className="text-[12px] font-normal text-muted-foreground">{plural(stores.find((x) => x.host === s.host)?.tests.length ?? s.tests.length, "live test", "live tests")}</span>
+              <span className="text-[12px] font-normal text-muted-foreground">{pile === "archive"
+                  ? plural(s.tests.length, "finished test", "finished tests")
+                  : plural(stores.find((x) => x.host === s.host)?.tests.filter((t) => t.live).length ?? s.tests.length, "live test", "live tests")}</span>
             </h2>
             <ul className="flex flex-col gap-2">
               {s.tests.map((t) => (
@@ -101,14 +109,21 @@ function TestCard({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: Ab
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{test.kind}</span>
         {test.name && <span className="text-[14px] font-semibold text-pretty">{test.name}</span>}
-        {test.firstLiveAt && <span className="text-[12px] text-muted-foreground">live since {day(test.firstLiveAt)}</span>}
+        {test.live
+          ? test.firstLiveAt && <span className="text-[12px] text-muted-foreground">live since {day(test.firstLiveAt)}{test.lastSeenAt && <>, still live on {day(test.lastSeenAt)}</>}</span>
+          : <span className="text-[12px] text-muted-foreground">finished{test.firstLiveAt && <>, live from {day(test.firstLiveAt)}</>}{test.lastSeenAt && <> to {day(test.lastSeenAt)}</>}</span>}
       </div>
       <p className="text-[14px] leading-relaxed text-pretty">{test.idea}</p>
       <p className="text-[12px] text-pretty text-muted-foreground">
         Where: {test.where}
         {test.audience ? ` · Who: ${test.audience}` : ""}
       </p>
-      {test.never ? (
+      {!test.live ? (
+        <>
+          <Versions test={test} />
+          <Said test={test} />
+        </>
+      ) : test.never ? (
         <p className="text-[13px] text-muted-foreground">{test.never}</p>
       ) : (
         <>
@@ -148,6 +163,25 @@ function Versions({ test }: { test: AbReviewTest }) {
       </ul>
       {test.linkNote && <p className="text-[12px] text-pretty text-muted-foreground">{test.linkNote}</p>}
     </div>
+  );
+}
+
+/** A finished test's answer, kept as it was: it can no longer be changed. */
+function Said({ test }: { test: AbReviewTest }) {
+  const a = test.answer;
+  return (
+    <p className="border-t pt-3 text-[13px] text-pretty">
+      {a ? (
+        <>
+          <span className="font-semibold">{a.verdict === "can" ? "Can picture" : a.verdict === "cannot" ? "Can’t picture" : "Skipped"}</span>
+          {a.verdict === "cannot" && a.reason ? `: ${AB_REASONS[a.reason]}` : null}
+          {a.note ? <span className="text-muted-foreground"> · “{a.note}”</span> : null}
+          <span className="text-muted-foreground"> · {a.by}</span>
+        </>
+      ) : (
+        <span className="text-muted-foreground">Not answered before it finished.</span>
+      )}
+    </p>
   );
 }
 

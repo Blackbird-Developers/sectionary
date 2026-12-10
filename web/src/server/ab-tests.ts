@@ -4,7 +4,7 @@
 // ab_version_shots_shown (platform migration 0033), which apply the display rules; lib/ab-tests.ts
 // matches them to blocks and cuts down what each may show. What the store kept once a test ended comes
 // from our first approved capture of its pages after the end (afterBlocks, lib/ab-tests.ts outcomeOf).
-import { anyBlockJoins, APPROVED, blockJoins, hasDatabase, LIVE, shownHeadlineSql, shownTextSql, UUID, type BlockFilters } from "@/server/blocks";
+import { anyBlockJoins, APPROVED, approvedBlockJoins, blockJoins, hasDatabase, LIVE, shownHeadlineSql, shownTextSql, UUID, type BlockFilters } from "@/server/blocks";
 import { database, limited, pgArray } from "@/server/db";
 import { STORE_SHOWN } from "@/server/sites";
 import {
@@ -80,10 +80,11 @@ export async function findSiteTests(host: string): Promise<SiteTests & { tests: 
     WHERE host=${key} ORDER BY (status='live') DESC, last_seen_at DESC LIMIT ${MAX_SITE_TESTS}`;
   const tests = rows.map((r) => shownTest(r)).filter((t): t is ShownTest => t !== null);
   if (!tests.length) return testsForSite(key, [], [], [], new Date());
-  // The pictures, newest capture first: they show when their block does (an approved capture of this store).
+  // The pictures, newest capture first, from every approved capture of this store: a picture Blimp made of a test version is kept
+  // for good, after a newer capture replaced its block's (approvedBlockJoins, server/blocks.ts).
   const shots = (await sql`SELECT x.block_id, b.block_index, ${shownHeadlineSql(sql)} AS block_headline, b.viewport, c.id AS capture_id, c.captured_at, p.url AS page_url, p.type AS page_type,
       x.test_id, x.variation_id, x.captured, x.image_key, x.thumbnail_key, x.image_width, x.image_height
-    FROM ${blockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
+    FROM ${approvedBlockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
     WHERE s.id=${site.id} ORDER BY c.captured_at DESC LIMIT 400`).map((r) => versionShot(r)).filter((s): s is VersionShot => s !== null);
   // A test whose versions were not pictured: the live blocks whose text may be the one it changes, desktop first, in page order.
   const pictured = new Set(shots.map((s) => s.testId));
@@ -179,11 +180,11 @@ export async function libraryRows(sql: Sql, hosts?: string[]): Promise<LibraryRo
 /** Library rows as the page shows them, with their stores' pictures and blocks and what the ended ones kept. */
 export async function showRows(sql: Sql, page: LibraryRow[], now: Date): Promise<LibraryTestShown[]> {
   if (!page.length) return [];
-  // The pictures of these tests' versions, newest capture first: they show when their block does (an approved capture).
+  // The pictures of these tests' versions, newest capture first, from approved captures, replaced ones too (kept for good, as above).
   const shots = new Map<string, VersionShot[]>();
   for (const r of await limited(sql`SELECT s.id AS site_id, x.block_id, b.block_index, ${shownHeadlineSql(sql)} AS block_headline, b.viewport, c.id AS capture_id, c.captured_at,
       p.url AS page_url, p.type AS page_type, x.test_id, x.variation_id, x.captured, x.image_key, x.thumbnail_key, x.image_width, x.image_height
-    FROM ${blockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
+    FROM ${approvedBlockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
     WHERE x.test_id = ANY(${pgArray(page.map((r) => r.test.id))}::uuid[]) ORDER BY c.captured_at DESC LIMIT 2000`)) {
     const shot = versionShot(r);
     if (shot) push(shots, String(r.site_id), shot);

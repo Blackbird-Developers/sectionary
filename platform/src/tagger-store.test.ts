@@ -48,7 +48,8 @@ test("every migration applies on a fresh Postgres 17, in order", () => {
     "0028_design_ratings.sql", "0029_retake_outcome_capture_settings.sql", "0030_capture_recipes.sql",
     "0031_ai_foundation.sql", "0032_design_weak_points.sql", "0033_ab_tests.sql", "0034_store_follows.sql", "0035_retake_jobs.sql",
     "0036_app_transaction_timeout.sql", "0037_ab_described.sql", "0038_functions_closed.sql", "0039_people_text.sql", "0040_account_deletion.sql", "0041_content_changes.sql",
-    "0042_account_delete_codes.sql", "0043_ab_test_reviews.sql", "0043_store_blocks.sql",
+    "0042_account_delete_codes.sql", "0043_ab_test_reviews.sql", "0044_ab_tests_review_live.sql", "0045_ab_tests_review_finished.sql", "0045_live_replaces.sql", "0046_crawl_replaces_type.sql",
+    "0047_store_blocks.sql",
   ]);
 });
 

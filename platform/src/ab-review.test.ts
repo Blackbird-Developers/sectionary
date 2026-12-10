@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
+import { askedIn } from "./ab-asked.js";
 import { abAnswerIn, abReviewListIn, abUndoIn } from "../../web/src/server/ab-review-store.ts";
 import { AbReviewError } from "../../web/src/lib/ab-review.ts";
 
@@ -21,13 +22,13 @@ const tx = <T>(work: (t: postgres.TransactionSql) => Promise<T>) => asApp(() => 
 
 const ana = { id: randomUUID(), label: "ana@blimp.test" };
 const bob = { id: randomUUID(), label: "bob@blimp.test" };
-const ids = { content: "", price: "", ended: "", takenDown: "" };
+const ids = { content: "", price: "", ended: "", missed: "", takenDown: "" };
 
-async function experiment(host: string, toolId: string, o: { type?: string; status?: string; name?: string; pages?: unknown[]; variations: { id: string; name: string; control?: boolean; changes: unknown[]; described?: unknown }[] }) {
+async function experiment(host: string, toolId: string, o: { type?: string; status?: string; misses?: number; name?: string; pages?: unknown[]; variations: { id: string; name: string; control?: boolean; changes: unknown[]; described?: unknown }[] }) {
   const [site] = await sql`INSERT INTO sites (host, origin) VALUES (${host}, ${`https://www.${host}`}) ON CONFLICT DO NOTHING RETURNING id`;
   const siteId = site?.id ?? (await sql`SELECT id FROM sites WHERE host = ${host}`)[0].id;
-  const [e] = await sql`INSERT INTO ab_experiments (site_id, host, tool, tool_id, name, type, pages, status, first_live_at, last_seen_at, first_noted_at, last_noted_at)
-    VALUES (${siteId}, ${host}, 'intelligems', ${toolId}, ${o.name ?? null}, ${o.type ?? "content"}, ${sql.json((o.pages ?? []) as postgres.JSONValue)}, ${o.status ?? "live"},
+  const [e] = await sql`INSERT INTO ab_experiments (site_id, host, tool, tool_id, name, type, pages, status, misses, first_live_at, last_seen_at, first_noted_at, last_noted_at)
+    VALUES (${siteId}, ${host}, 'intelligems', ${toolId}, ${o.name ?? null}, ${o.type ?? "content"}, ${sql.json((o.pages ?? []) as postgres.JSONValue)}, ${o.status ?? "live"}, ${o.misses ?? 0},
       now() - interval '3 days', '2026-12-10T00:00:00Z', now(), now()) RETURNING id`;
   for (const v of o.variations) {
     await sql`INSERT INTO ab_variations (experiment_id, tool_id, name, control, share, changes, described, first_seen_at, last_seen_at)
@@ -56,6 +57,8 @@ before(async () => {
     variations: [{ id: "ig-p-a", name: "A", control: true, changes: [{ kind: "price" }] }, { id: "ig-p-b", name: "B", changes: [{ kind: "price" }] }],
   });
   ids.ended = await experiment("dogs.test", "ig-test-3", { status: "ended", variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
+  // Still "live", but the newest read did not find it: it has stopped, and is only not yet marked ended (ENDED_AFTER).
+  ids.missed = await experiment("dogs.test", "ig-test-5", { misses: 1, variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
   ids.takenDown = await experiment("gone.test", "ig-test-4", { variations: [{ id: "x", name: "A", control: true, changes: [] }, { id: "y", name: "B", changes: [] }] });
   await sql`INSERT INTO takedown_requests (email, host, reason) VALUES ('owner@gone.test', 'gone.test', 'please')`;
 });
@@ -65,11 +68,15 @@ test("the app's role reads every live test of a store not taken down, with the t
   const list = await asApp(() => abReviewListIn(sql));
   assert.deepEqual(list.stores.map((s) => s.host), ["dogs.test"], "the taken-down store is left out");
   const tests = list.stores[0].tests;
-  assert.deepEqual(tests.map((t) => t.id).sort(), [ids.content, ids.price].sort(), "the ended test is left out");
+  assert.deepEqual(tests.filter((t) => t.live).map((t) => t.id).sort(), [ids.content, ids.price].sort(), "live: the ones the newest read found");
+  // Ben, 10 Dec 2026: finished tests stay, under Finished, with no links (never a preview link of a test not live).
+  assert.deepEqual(tests.filter((t) => !t.live).map((t) => t.id).sort(), [ids.ended, ids.missed].sort(), "the ended test, and the one the newest read missed, are kept as finished");
+  for (const f of tests.filter((x) => !x.live)) assert.deepEqual([f.page, ...f.versions.map((v) => v.link)], [null, null, null], "a finished test has no links");
   const t = tests.find((x) => x.id === ids.content)!;
   assert.equal(t.name, "Beef page limit");
   assert.equal(t.idea, "The buy box says shoppers may buy at most five jars.");
   assert.equal(t.page, "https://www.dogs.test/pages/beef");
+  assert.equal(t.lastSeenAt, "2026-12-10T00:00:00.000Z", "the newest read that found it live");
   assert.deepEqual(t.versions.map((v) => v.link), [
     "https://www.dogs.test/pages/beef?ig-preview=ig-test-1&igTg=ig-v-a",
     "https://www.dogs.test/pages/beef?ig-preview=ig-test-1&igTg=ig-v-b",
@@ -77,13 +84,14 @@ test("the app's role reads every live test of a store not taken down, with the t
   const p = tests.find((x) => x.id === ids.price)!;
   assert.ok(p.never, "a price test is never pictured");
   assert.deepEqual(p.versions.map((v) => v.link), [null, null], "and has no links");
-  assert.deepEqual(list.counts, { open: 1, can: 0, cannot: 0, all: 2 });
+  assert.deepEqual(list.counts, { open: 1, can: 0, cannot: 0, all: 2, archive: 2 });
 });
 
 test("an answer is kept with who gave it; the newest one not taken back is the test's answer", async () => {
   await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "can" })), (e: unknown) => e instanceof AbReviewError && e.status === 400, "can needs a page");
   await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot" })), /Say why/);
   await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.ended, verdict: "later" })), (e: unknown) => e instanceof AbReviewError && e.status === 404, "an ended test takes no answer");
+  await assert.rejects(() => tx((t) => abAnswerIn(t, ana, { testId: ids.missed, verdict: "later" })), (e: unknown) => e instanceof AbReviewError && e.status === 404, "nor one the newest read missed");
 
   const first = await tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot", reason: "cart-or-checkout", note: "  only in the cart drawer  " }));
   assert.equal(first.answer.verdict, "cannot");
@@ -116,4 +124,18 @@ test("the database keeps a reason with a cannot and only with it, and the Data A
     has_table_privilege('anon', 'ab_test_reviews', 'SELECT') OR has_table_privilege('authenticated', 'ab_test_reviews', 'SELECT')
       OR has_table_privilege('anon', 'ab_tests_review', 'SELECT') OR has_table_privilege('authenticated', 'ab_tests_review', 'SELECT') AS data_api`;
   assert.deepEqual({ ...g }, { deletes: false, data_api: false });
+});
+
+test("ab-asked hands the crawler the newest answer of each live test, where it is \"Can picture\" with a page", async () => {
+  const add = (experimentId: string, verdict: string, reason: string | null, page: string | null, at: string) =>
+    sql`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, reviewer_id, reviewer_label, created_at)
+      SELECT id, host, tool, tool_id, ${verdict}, ${reason}, ${page}, 'under the price', ${ana.id}, ${ana.label}, ${at} FROM ab_experiments WHERE id = ${experimentId}`;
+  await sql`DELETE FROM ab_test_reviews`;
+  await add(ids.content, "can", null, "https://www.dogs.test/pages/beef", "2026-12-10T10:00:00Z");
+  await add(ids.missed, "can", null, "https://www.dogs.test/pages/x", "2026-12-10T10:01:00Z");
+  assert.deepEqual(await askedIn(sql), [
+    { host: "dogs.test", experimentId: "ig-test-1", url: "https://www.dogs.test/pages/beef", note: "under the price", at: "2026-12-10T10:00:00.000Z" },
+  ], "the test its store's newest read missed is left out");
+  await add(ids.content, "cannot", "no-change", null, "2026-12-10T11:00:00Z");
+  assert.deepEqual(await askedIn(sql), [], "a newer Can't picture wins");
 });

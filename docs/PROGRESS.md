@@ -7,6 +7,85 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-10 (afternoon) · Leke (with Claude)
+
+**A store's newer crawl replaces its older product and collection pages, and a
+store shows one locale (migration 0046). Run the migration before merging.**
+
+0045 went live at 12:32. Leke saw two things it left:
+
+- thesill.com's 9 Dec crawl picked other products (Waxed Amaryllis Bulb, Olive
+  Tree). Approving one added it beside the old product pages (Plant of the
+  Month Club, Gift Card). Leke's call: a newer crawl replaces the store's older
+  pages of that type. Now product and collection pages whose newest approved
+  capture is more than 12 hours older than the store's newest crawl capture of
+  that type stop showing. Retakes and A/B captures are not crawls, so they
+  don't hide anything, and a retaken old page shows again beside the new ones.
+  Home and cart keep 0045's rule.
+- every-foods.com was crawled under `/collections/all-products` and
+  `/de/collections/all-products` minutes apart, and 0045 showed the later
+  English one among German pages. Within one crawl, the address in the store's
+  locale (what most of its newest crawl uses) now wins.
+
+Old block ids and board items follow to the same section of the store's newest
+live page of that type. Approval and takedown notes name the pages that stop or
+start showing. Approvals lock per store.
+
+"The blocks still show the old ones" on thesill.com was the CDN: `/api/blocks`
+is `s-maxage=60, stale-while-revalidate=86400`, so the first load after a
+change can be one stale copy. The next load is fresh.
+
+Preview before running: `docs/0046-preview.sql` (read-only). Copy SQL from
+GitHub's raw file: copying from the chat added non-breaking spaces that
+Supabase rejected.
+
+## 2026-12-10 · Leke (with Claude)
+
+**Approvals replace the page they recapture, everywhere (migration 0045). On
+`leke`, not merged; run the migration before merging.**
+
+After the blurred Moon Juice recapture was approved, the old capture's review
+block (`6b61ae04-…`, shoppers' names readable) still opened. Where old blocks
+still reached users:
+
+- every reader that joined `blockJoins` (direct links `?open=` and
+  `/api/blocks/[id]`, boards and share links, the brief, the MCP's
+  `blimp_get_block` and similar blocks) gated on *approved*, not *live*;
+- the time machine showed every approved capture's block and full page;
+- a recapture under another address (`/en-ie/…`, `?variant=`, a trailing
+  slash) was a separate page, live beside the old one: wall, search, facets,
+  Sites, flows and the MCP all showed both.
+
+The wall, search (full text and semantic), facet counts, `wall_shown` and
+`search_terms` were already live-only.
+
+What changed:
+
+- `pages.match_key` (`page_match_key(url)`: no scheme, host, query, fragment,
+  trailing slash or leading language/market segment) groups a store's
+  addresses of one page. `refresh_live_capture` keeps one live capture per
+  group: the newest approved. A takedown brings the older one back, under its
+  own address. The importer's "one waiting capture per page" covers the group.
+- `blockJoins` reaches live captures only. `approvedBlockJoins` is kept for
+  the A/B version pictures, which are history on purpose.
+- An old block id: `/api/blocks/[id]` 308s to the block in its place
+  (`live_block_for`: same viewport and section, nearest position) or answers
+  410; the wall swaps `?open=` to the new id. Staff still open old blocks.
+- Boards: an approval moves items to the blocks in their place
+  (`follow_board_items`, merging duplicates, keeping notes). The migration does
+  the same once for what was replaced before; reads follow too.
+- Time machine: users see a replaced capture's date and diff, `withheld`, with
+  no picture; staff see everything.
+- Incoming shows a recapture under a new address beside the page it replaces,
+  and the approval note says which address stops showing.
+
+Tests: `web/src/server/live-replaces.test.ts` (npm test) and
+`review:acceptance` section 27 (15 checks). Paste files for Supabase:
+`_tmp/0045_live_replaces.preview.sql` (read-only: which pages stop showing)
+and `_tmp/0045_live_replaces.supabase.sql` (migration + its
+`sectionary_migrations` row). Numbered 0045 because the open store-removal PRs
+(#155–#157) take 0043 and 0044.
+
 ## 2026-12-02 · Leke (with Claude)
 
 **Two fixes from reviewing vollebak.com in the site review. On `leke`, not

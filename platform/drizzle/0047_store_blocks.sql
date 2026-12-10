@@ -1,4 +1,4 @@
--- Migration 43: store removal requests hide the store at once, and the block list lives in the database
+-- Migration 47: store removal requests hide the store at once, and the block list lives in the database
 -- (docs/STORE-REMOVAL.md, RM-03 and RM-05).
 --
 -- The bot page and the terms promise a store owner that, on request, the store is removed within 48 hours and never
@@ -17,9 +17,14 @@
 --                      changes, and set on a new store row whose host is already blocked. Every public reader
 --                      filters on it (web/src/server/blocks.ts, sites.ts), which is cheap where host_blocked()
 --                      per row would not be.
---   refresh_live_capture()  A blocked store's pages have no live capture. Every screen, API answer and MCP answer
+--   live_wanted()      A blocked store's pages have no live capture. Every screen, API answer and MCP answer
 --                      shows a page through its live capture, so the whole store goes at once, and comes back when
---                      the block is lifted: nothing is deleted. Otherwise as migration 28 made it.
+--                      the block is lifted: nothing is deleted. Otherwise as migration 46 made it. THE RULE lives in
+--                      live_wanted alone since migration 46 (refresh_live_capture, live_capture_wanted and
+--                      live_capture_drift all read it), so this is the one place the block enters it. A migration
+--                      that rewrites live_wanted must keep the blocked_at line, or blocked stores come back:
+--                      store-blocks.test.ts checks it after every migration.
+--                      Numbered 47 so it runs after migrations 45 and 46, which rewrote the rule.
 --   takedown_requests  New columns for the form and the staff queue: source ('form', 'email', 'staff'), scope
 --                      ('store', or 'ab' for an opt-out from A/B tracking alone), submission_id (the rows of one form
 --                      send, one per domain), verify_token (for proof through robots.txt, shown to the requester),
@@ -81,36 +86,49 @@ CREATE FUNCTION host_blocked(p_host text) RETURNS boolean LANGUAGE sql STABLE SE
     WHERE b.lifted_at IS NULL AND h.k <> '' AND (h.k = b.host OR right(h.k, length(b.host) + 1) = '.' || b.host));
 $$;
 
--- The rule, as in migration 28, but a blocked store's pages have none.
-CREATE OR REPLACE FUNCTION refresh_live_capture(p_page uuid) RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
-  WITH moved AS (
-    UPDATE pages p SET live_capture_id = l.id
-    FROM (SELECT CASE WHEN EXISTS (SELECT 1 FROM pages bp JOIN sites bs ON bs.id = bp.site_id WHERE bp.id = p_page AND bs.blocked_at IS NOT NULL)
-      THEN NULL
-      ELSE (SELECT c.id FROM captures c WHERE c.page_id = p_page AND c.review_status = 'approved' ORDER BY c.captured_at DESC LIMIT 1)
-    END AS id) l
-    WHERE p.id = p_page AND p.live_capture_id IS DISTINCT FROM l.id
-    RETURNING p.site_id, p.live_capture_id AS live
-  ), listed AS (
-    INSERT INTO design_stale (site_id) SELECT site_id FROM moved ON CONFLICT (site_id) DO NOTHING
-  )
-  UPDATE sites s SET design_check_again_at = now()
-  FROM moved m
-  WHERE s.id = m.site_id AND s.design_tier IS NOT NULL AND s.design_check_again_at IS NULL
-    AND m.live IS NOT NULL AND design_changed(m.live);
-$$;
-
-CREATE OR REPLACE FUNCTION live_capture_drift() RETURNS int
+-- THE RULE as migration 46 wrote it, with one change: a page of a blocked store has no live capture (pg.blocked, and
+-- the last line). Everything else is migration 46's, unchanged.
+CREATE OR REPLACE FUNCTION live_wanted(p_site uuid) RETURNS TABLE (page_id uuid, live uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT count(*)::int FROM pages p JOIN sites s ON s.id = p.site_id
-  WHERE p.live_capture_id IS DISTINCT FROM CASE WHEN s.blocked_at IS NOT NULL THEN NULL ELSE
-    (SELECT c.id FROM captures c WHERE c.page_id = p.id AND c.review_status = 'approved' ORDER BY c.captured_at DESC LIMIT 1) END;
+  WITH pg AS (
+    SELECT p.id, p.site_id, p.type, p.match_key, page_locale(p.url) AS loc, (s.blocked_at IS NOT NULL) AS blocked
+    FROM pages p JOIN sites s ON s.id = p.site_id WHERE p_site IS NULL OR p.site_id = p_site
+  ), appr AS (
+    SELECT c.id, c.page_id, c.captured_at, capture_not_crawl(c.id, c.import_run) AS side
+    FROM captures c JOIN pg ON pg.id = c.page_id WHERE c.review_status = 'approved'
+  ), newest AS (
+    SELECT DISTINCT ON (pg.id) pg.id, pg.site_id, pg.type, pg.match_key, pg.loc, pg.blocked, a.id AS capture_id, a.captured_at
+    FROM pg LEFT JOIN appr a ON a.page_id = pg.id ORDER BY pg.id, a.captured_at DESC NULLS LAST
+  ), crawl AS (
+    SELECT pg.site_id, pg.type, max(a.captured_at) AS n FROM appr a JOIN pg ON pg.id = a.page_id
+    WHERE NOT a.side AND pg.type IN ('product', 'collection') GROUP BY pg.site_id, pg.type
+  ), last_crawl AS (
+    SELECT pg.site_id, max(a.captured_at) AS n FROM appr a JOIN pg ON pg.id = a.page_id WHERE NOT a.side GROUP BY pg.site_id
+  ), store_loc AS (
+    SELECT DISTINCT ON (pg.site_id) pg.site_id, pg.loc
+    FROM appr a JOIN pg ON pg.id = a.page_id JOIN last_crawl l ON l.site_id = pg.site_id
+    WHERE NOT a.side AND pg.match_key <> '/' AND a.captured_at >= l.n - interval '12 hours'
+    GROUP BY pg.site_id, pg.loc ORDER BY pg.site_id, count(*) DESC, max(a.captured_at) DESC
+  ), cur AS (
+    SELECT n.*, sl.loc AS store_loc,
+      (n.capture_id IS NOT NULL AND (k.n IS NULL OR n.captured_at >= k.n - interval '12 hours')) AS current
+    FROM newest n LEFT JOIN crawl k ON k.site_id = n.site_id AND k.type = n.type LEFT JOIN store_loc sl ON sl.site_id = n.site_id
+  ), grouped AS (
+    SELECT cur.*, max(captured_at) FILTER (WHERE current) OVER (PARTITION BY site_id, match_key) AS gmax FROM cur
+  ), ranked AS (
+    SELECT grouped.*, row_number() OVER (PARTITION BY site_id, match_key ORDER BY current DESC,
+      (captured_at >= gmax - interval '12 hours') DESC NULLS LAST, (loc IS NOT DISTINCT FROM store_loc) DESC,
+      captured_at DESC NULLS LAST, id) AS r
+    FROM grouped
+  )
+  -- A blocked store (sites.blocked_at, this migration) shows nothing. Keep this when rewriting the rule.
+  SELECT id, CASE WHEN r = 1 AND current AND NOT blocked THEN capture_id END FROM ranked;
 $$;
 
 -- Bring the stores under a host (subdomains included) in line with the block list: set or clear blocked_at, and move
--- their pages' live captures. Counts a change to what visitors see (migration 41) when a store moved, so every web
--- server drops its cached answers within seconds, whoever changed the list. Returns how many stores moved.
+-- their pages' live captures (refresh_live_capture works on a whole store since migration 46, so once per store).
+-- Counts a change to what visitors see (migration 41) when a store moved, so every web server drops its cached
+-- answers within seconds, whoever changed the list. Returns how many stores moved.
 CREATE FUNCTION apply_host_block(p_host text) RETURNS int
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE
@@ -125,7 +143,7 @@ BEGIN
       AND (s.blocked_at IS NULL) = host_blocked(s.host)
     RETURNING s.id
   LOOP
-    PERFORM refresh_live_capture(p.id) FROM pages p WHERE p.site_id = r.id;
+    PERFORM refresh_live_capture(p.id) FROM (SELECT id FROM pages WHERE site_id = r.id LIMIT 1) p;
     n := n + 1;
   END LOOP;
   IF n > 0 THEN PERFORM nextval('content_changes'); END IF;

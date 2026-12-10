@@ -253,8 +253,35 @@ page and its route read it. Code: `web/src/lib/ab-review.ts` (links, wording,
 checks), `web/src/server/ab-review-store.ts` (reads and writes),
 `web/src/app/api/reviews/ab/route.ts`, `web/src/components/ab-review-board.tsx`.
 
-Next: the crawler pictures the "Can picture" answers on the page named, and the
-learner reads the answers and their words.
+Tests that stop are kept under **Finished** with their answers and pictures
+(migration 0045), and never opened with a preview link again.
+
+#### Picturing the "Can picture" answers
+
+`npm run ab-asked -- --out <file>` (platform) writes the newest answer of each
+live test where it is "Can picture", and `npm run ab-capture -- --asked <file>`
+pictures only those tests, each on the page its answer gives
+(`src/ab-capture-plan.ts` planAsked):
+
+- The page is asked for on the store's own host (an answer given on
+  actandacre.co.uk is asked for on actandacre.com, the same store), without the
+  tool's preview parameters.
+- A test whose versions need the tool is pinned as above; one whose versions
+  are classes is captured plainly. The answer's words, a few at a time ("95%
+  would recommend"), are hints to which block is the test's, beside the test's
+  own (holdsHint). Copying a few words that show in the changed part helps most.
+- An answer gets its own tries on its page: two, once a day, counted from when
+  it was given, even where guessing had given up. Changing the answer starts
+  afresh. A try that a failed safety check cut short is not counted against
+  the answer. The store's pages and pinned visits for the day are shared with every
+  other run, and the audience rules are never got round.
+- A failed safety check still stops pinning for the rest of the run; the tests
+  it kept from being visited get their try back (notReallyTried).
+
+In AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json`,
+then the `image-process` and `import` it prints for the pages it kept.
+
+Next: the learner reads the answers and their words.
 
 ## Our ordinary captures
 

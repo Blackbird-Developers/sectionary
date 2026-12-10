@@ -259,7 +259,7 @@ function Captures({ captures, at, onAt }: { captures: Block[]; at: number; onAt:
 }
 
 /** Platform, theme and apps as chips with library-wide counts; a chip filters the wall to it. */
-function TechStack({ block, counts, onFilter }: { block: Block; counts: TechCounts | null; onFilter?: (key: TechKey, value: string) => void }) {
+export function TechStack({ block, counts, onFilter }: { block: Block; counts: TechCounts | null; onFilter?: (key: TechKey, value: string) => void }) {
   const chips: [TechKey, string, string][] = [
     ...(block.platform ? [["platform", block.platform, platformLabel(block.platform)] as [TechKey, string, string]] : []),
     ...(block.theme ? [["theme", block.theme, block.theme] as [TechKey, string, string]] : []),
