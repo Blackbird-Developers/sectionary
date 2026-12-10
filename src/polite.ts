@@ -5,7 +5,8 @@
 //   * honours robots.txt (per-host cache; unreachable robots = do not crawl)
 //   * paces navigations: at most one per second per host, or the site's
 //     Crawl-delay if it asks for more (capped at 10 s)
-//   * skips hosts on config/blocklist.txt (opt-outs), including subdomains
+//   * skips hosts on the block list, including subdomains: config/blocklist.txt and the database's
+//     blocked_hosts (removal requests and blocks by staff, src/blocked-hosts.ts), read at the start of every run
 //   * relaxes the rules only for config/own-sites.txt: stores we manage
 //     ourselves, where permission is ours to give
 import robotsParserModule from 'robots-parser';
@@ -13,6 +14,7 @@ import { Agent, buildConnector, fetch as undiciFetch } from 'undici';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { hostListed, parseHostList } from './host-list.js';
+import { loadDatabaseLists, type LoadedLists } from './blocked-hosts.js';
 import { socketRefusal } from './private-address.js';
 
 /**
@@ -189,15 +191,22 @@ export class Politeness {
   private readonly rules = new Map<string, Promise<Rule>>();
   private readonly nextAt = new Map<string, number>();
   private readonly blocked: Set<string>;
+  private readonly abOnly: Set<string>;
   private readonly own: Set<string>;
 
-  constructor(opts: { blocklist?: string[]; ownSites?: string[] } = {}) {
-    this.blocked = new Set(opts.blocklist ?? []);
+  /** abOnly: stores that asked only to stop A/B tracking (isAbBlocked); their pages are still captured. */
+  constructor(opts: { blocklist?: string[]; abOnly?: string[]; ownSites?: string[] } = {}) {
+    this.blocked = new Set(parseHostList((opts.blocklist ?? []).join('\n')));
+    this.abOnly = new Set(parseHostList((opts.abOnly ?? []).join('\n')));
     this.own = new Set(opts.ownSites ?? []);
   }
 
-  /** Load config/blocklist.txt and config/own-sites.txt (either may be missing). */
-  static async fromConfig(dir = 'config'): Promise<Politeness> {
+  /**
+   * Load config/blocklist.txt and config/own-sites.txt (either may be missing), and the database's block list
+   * (src/blocked-hosts.ts). Throws BlocklistUnavailable when the database is set but neither it nor the saved
+   * copy can be read: the run must not start. `database: false` skips the database (tests).
+   */
+  static async fromConfig(dir = 'config', o: { database?: false | Parameters<typeof loadDatabaseLists>[0] } = {}): Promise<Politeness> {
     const load = async (name: string) => {
       try {
         return parseHostList(await readFile(path.join(dir, name), 'utf8'));
@@ -205,11 +214,25 @@ export class Politeness {
         return [];
       }
     };
-    return new Politeness({ blocklist: await load('blocklist.txt'), ownSites: await load('own-sites.txt') });
+    const db: LoadedLists = o.database === false
+      ? { blocked: [], abOnly: [], source: 'none', note: null }
+      : await loadDatabaseLists(o.database ?? {});
+    if (db.note) console.warn(`[block list] ${db.note}`);
+    return new Politeness({ blocklist: [...await load('blocklist.txt'), ...db.blocked], abOnly: db.abOnly, ownSites: await load('own-sites.txt') });
   }
 
   isBlocked(host: string): boolean {
     return hostListed(this.blocked, host);
+  }
+
+  /** For the A/B passes: blocked, or the store asked us to stop recording its A/B tests. */
+  isAbBlocked(host: string): boolean {
+    return this.isBlocked(host) || hostListed(this.abOnly, host);
+  }
+
+  /** The blocked hosts, for clearing their local files (src/forget-blocked.ts). */
+  blockedHosts(): string[] {
+    return [...this.blocked];
   }
 
   isOwn(host: string): boolean {

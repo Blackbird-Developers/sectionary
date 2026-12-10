@@ -275,7 +275,7 @@ async function main(): Promise<void> {
     known.push(...more);
     if (more.length) console.log(`Catalogue pages found for ${new Set(more.map((k) => k.host)).size} store(s): ${more.length}.`);
   } else if (o.pin || o.survey) console.log('Dry run: no catalogue pages looked up, so tests that run only on product or collection pages Blimp never captured show as on no page.');
-  const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
+  const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isAbBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
 
   const c = plan.counts;
   console.log(`A/B captures ${day}, from ${passFile}: ${plan.asks.length} page(s) to capture, for ${plan.asks.reduce((n, a) => n + a.tests.length, 0)} test(s).`);

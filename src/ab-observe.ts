@@ -25,7 +25,7 @@ function failure(e: unknown): string {
  */
 export async function observeStore(polite: Politeness, store: Store, now: () => Date = () => new Date()): Promise<AbObservation | null> {
   const host = store.host.trim().toLowerCase().replace(/^www\./, '');
-  if (polite.isBlocked(host)) return null;
+  if (polite.isAbBlocked(host)) return null;
   const base = { host, observedAt: now().toISOString(), toolsSeen: [] as AbObservation['toolsSeen'] };
 
   let page: Response;
@@ -36,7 +36,7 @@ export async function observeStore(polite: Politeness, store: Store, now: () => 
     return { ...base, status: 'error', reason: failure(e) };
   }
   const pageUrl = page.url || `https://${host}/`;
-  if (polite.isBlocked(hostOf(pageUrl))) {
+  if (polite.isAbBlocked(hostOf(pageUrl))) {
     await page.body?.cancel();
     return null;
   }

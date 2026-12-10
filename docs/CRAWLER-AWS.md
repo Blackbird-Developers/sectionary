@@ -203,7 +203,9 @@ are done, which failed and which wait. The captures stay on the computer.
   settings, the bot page, and the hand-over bucket (`CRAWLER_HANDOVER`).
 - **The secret `sectionary/crawler`** holds two values, and a third once
   Claude's key is added:
-  - `DATABASE_URL`: the database that `import`, `retakes` and `recipes` use.
+  - `DATABASE_URL`: the database that `import`, `retakes` and `recipes` use,
+    and that every run reads the block list from (`blocked_hosts`,
+    docs/STORE-REMOVAL.md).
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.

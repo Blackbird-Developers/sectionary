@@ -58,6 +58,7 @@ import type { MomentKind } from '../web/src/contracts/manifest.js';
 import { chooseFromLinks, discoverShopify } from './discover.js';
 import { buildIndex } from './build-index.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
+import { forgetBlocked } from './forget-blocked.js';
 import { readBook, readPlan, recipeFor, recipeWords } from './recipe.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import type { CaptureRecipe, RetakePlanPage } from '../web/src/contracts/manifest.js';
@@ -545,7 +546,21 @@ async function main(): Promise<void> {
   const resumed = q.resetRunning();
   if (resumed) console.log(`Resuming: ${resumed} store(s) were mid-capture when the last run ended.`);
 
-  const polite = await Politeness.fromConfig();
+  // The block list: the file and the database (src/blocked-hosts.ts), read now, at the start of the run. With the
+  // database out of reach and no saved copy, the run stops here rather than risk a blocked store.
+  let polite: Politeness;
+  try {
+    polite = await Politeness.fromConfig('config', { database: { cacheFile: path.join(opts.out, 'blocked-hosts.json') } });
+  } catch (error) {
+    clearInterval(touching);
+    dropLock(lock);
+    throw error;
+  }
+  // A blocked store leaves this machine too: its queue rows, capture folders and A/B lines (src/forget-blocked.ts).
+  const forgotten = await forgetBlocked({ out: opts.out, archive: archiveRoot(opts.out), blocked: (h) => polite.isBlocked(h), queue: q });
+  if (forgotten.queue.length || forgotten.folders.length || forgotten.abLines) {
+    console.log(`Forgot blocked stores: ${forgotten.queue.length} from the queue (${forgotten.queue.join(', ')}), ${forgotten.folders.length} capture folder(s), ${forgotten.abLines} A/B line(s).`);
+  }
   const logFile = path.join(opts.out, 'crawl-log.jsonl');
   const log = (e: Record<string, unknown>) => appendFile(logFile, JSON.stringify({ ts: new Date().toISOString(), ...e }) + '\n');
 
