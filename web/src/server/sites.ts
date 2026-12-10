@@ -1,6 +1,7 @@
 import type { Store } from "@/contracts/store";
 import type { SiteProfile } from "@/contracts/api";
 import { database, limited, pgArray } from "@/server/db";
+import { contentVersion } from "@/server/response-cache";
 import { versioned } from "@/lib/image-version";
 import { flowOrder, type FlowOrder } from "@/lib/flows";
 import { publicTier } from "@/lib/design-rating";
@@ -42,10 +43,11 @@ export const shotOf = (viewport: { image?: { thumbnail?: string | null } | null 
  * captured at all (the ranked list holds stores the crawler has not reached, shown with no pages as
  * before). What it leaves out is a store whose every capture still waits in /review/incoming, or
  * was rejected or taken down (migration 0026): a new store is not announced by an empty card before
- * anyone approved a page of it, and a store taken off the site is off its lists too.
+ * anyone approved a page of it, and a store taken off the site is off its lists too. Never a store
+ * under a removal request or on the block list (sites.blocked_at, migration 0047), captured or not.
  */
-export const STORE_SHOWN = (sql: Sql, alias = "sites") => sql`(EXISTS (SELECT 1 FROM pages vp WHERE vp.site_id=${sql(alias)}.id AND vp.live_capture_id IS NOT NULL)
-  OR NOT EXISTS (SELECT 1 FROM pages vp JOIN captures vc ON vc.page_id=vp.id WHERE vp.site_id=${sql(alias)}.id))`;
+export const STORE_SHOWN = (sql: Sql, alias = "sites") => sql`(${sql(alias)}.blocked_at IS NULL AND (EXISTS (SELECT 1 FROM pages vp WHERE vp.site_id=${sql(alias)}.id AND vp.live_capture_id IS NOT NULL)
+  OR NOT EXISTS (SELECT 1 FROM pages vp JOIN captures vc ON vc.page_id=vp.id WHERE vp.site_id=${sql(alias)}.id)))`;
 
 /** A capture's viewport as the importer stores it, once the image pipeline has run (viewportWithImage in platform/src/import.ts). */
 export type StoredViewport = {
@@ -69,10 +71,13 @@ export function shotsOf(viewport: StoredViewport, captureId?: string): { src: st
 
 declare global {
   // On globalThis: one order for every copy of this module Next.js loads.
-  var sectionaryFlowOrder: { at: number; order: Promise<FlowOrder> } | undefined;
+  var sectionaryFlowOrder: { at: number; version: number | null; order: Promise<FlowOrder> } | undefined;
 }
 
-/** How long one order serves every page of the Flows index: a visitor scrolling down reads pages cut from the same list. */
+/**
+ * How long one order serves every page of the Flows index: a visitor scrolling down reads pages cut from the same list.
+ * Less when what visitors see changes (a removal request, an approval): the content count moves and the order is made again.
+ */
 const FLOW_ORDER_MS = 5 * 60_000;
 
 /**
@@ -83,10 +88,11 @@ const FLOW_ORDER_MS = 5 * 60_000;
  */
 export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
   const kept = globalThis.sectionaryFlowOrder;
-  if (kept && Date.now() - kept.at < FLOW_ORDER_MS) return kept.order;
+  const version = contentVersion();
+  if (kept && Date.now() - kept.at < FLOW_ORDER_MS && kept.version === version) return kept.order;
   const order = (async () => {
     const rows = await sql`SELECT s.id, s.host, s.brand, s.rank, s.design_tier, string_agg(DISTINCT p.type, ',') FILTER (WHERE c.shown) AS shown
-      FROM sites s JOIN pages p ON p.site_id=s.id
+      FROM sites s JOIN pages p ON p.site_id=s.id AND s.blocked_at IS NULL
       JOIN LATERAL (SELECT coalesce(NULLIF(desktop->'image'->>'thumbnail',''), NULLIF(mobile->'image'->>'thumbnail','')) IS NOT NULL AS shown
         FROM captures WHERE id=p.live_capture_id) c ON true
       GROUP BY s.id`;
@@ -96,7 +102,7 @@ export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
       shown: ((r.shown as string | null) ?? "").split(",").filter(Boolean),
     })));
   })();
-  globalThis.sectionaryFlowOrder = { at: Date.now(), order };
+  globalThis.sectionaryFlowOrder = { at: Date.now(), version, order };
   // A failed query is not kept: the next request asks again.
   order.catch(() => {
     if (globalThis.sectionaryFlowOrder?.order === order) globalThis.sectionaryFlowOrder = undefined;

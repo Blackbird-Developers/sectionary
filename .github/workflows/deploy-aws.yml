@@ -66,6 +66,16 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'sectionary-web' }}
     steps:
+      # The bot page, the terms and the removal emails give store owners this address (docs/STORE-REMOVAL.md, RM-01).
+      # It is baked in at build time, so a build without it would ship pages with no way to reach us.
+      - name: Check the contact address is set
+        env:
+          CONTACT: ${{ vars.NEXT_PUBLIC_CONTACT_EMAIL }}
+        run: |
+          if [ -z "$CONTACT" ]; then
+            echo "::error::The NEXT_PUBLIC_CONTACT_EMAIL variable is not set (Settings > Secrets and variables > Actions > Variables). Store owners need it to ask for removal."
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:

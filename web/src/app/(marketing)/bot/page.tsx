@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Check, X } from "lucide-react";
 import { Contact, LegalPage, type LegalSection } from "@/components/legal-page";
 import { CopyButton } from "@/components/copy-button";
+import { RemovalForm } from "@/components/removal-form";
 
 export const metadata: Metadata = {
   title: "SectionaryBot",
@@ -112,10 +113,25 @@ export default function BotPage() {
       id: "removal",
       title: "Opt out or ask for removal",
       body: (
-        <p>
-          Send the store address to <Contact subject="Removal request" />. We add the store to a block list our crawler
-          checks before every run and remove its screenshots, recordings and A/B test records within 48 hours.
-        </p>
+        <>
+          <p>
+            Use this form, or send the store address to <Contact subject="Removal request" />. The moment a request
+            arrives, the store is hidden from Blimp and our crawler stops visiting it, before anyone has looked at it.
+          </p>
+          <p>
+            We then check the request is yours: an email address at the store&apos;s own domain, which you confirm with
+            the link we send, or a line we give you added to the store&apos;s robots.txt. Within 48 hours, once we know
+            it&apos;s yours, we delete the store&apos;s screenshots, recordings, A/B test records and everything else we hold
+            about it, and tell you when it&apos;s done. We keep only its address on our block list, so we never capture it
+            again, and your request as our record.
+          </p>
+          <p>
+            If we can&apos;t tell a request is genuine within 14 days, we close it and show the store again. Search engines
+            and social sites may keep their own copies of pictures for a while, which we can&apos;t remove, and our database
+            backups keep a copy until they expire. You can also ask us only to stop recording a store&apos;s A/B tests.
+          </p>
+          <RemovalForm className="not-prose mt-2" />
+        </>
       ),
     },
     {

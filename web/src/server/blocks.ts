@@ -44,17 +44,24 @@ export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
  * same page (under the same address or another one, pages.match_key) cannot come back from the wall, search, a
  * board, a share link, a direct link or the MCP, whatever the rest of the query says. An old block id is followed
  * to the block now in its place with replacementFor. Staff screens that work on waiting captures use anyBlockJoins.
+ * Nor can a block of a store under a removal request or on the block list (sites.blocked_at, migration 0047). Its
+ * pages have no live capture already; the filter here keeps the store hidden even if a later change to the rule
+ * (live_wanted) lost that.
  */
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id`;
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
 /**
  * Every approved capture, the replaced ones too. Only for records that are history on purpose and show no block
- * picture of a replaced capture: the pictures Blimp made of A/B test versions (server/ab-tests.ts).
+ * picture of a replaced capture: the pictures Blimp made of A/B test versions (server/ab-tests.ts). A blocked store
+ * (migration 0047) is left out here too.
  */
-export const approvedBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+export const approvedBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id AND ${APPROVED(sql)} JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
 /** blockJoins without the approval gate: every capture, waiting and rejected ones too. For staff review code only, behind staffFor(). */
 export const anyBlockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
-/** blockJoins behind the wall's shown set (`w`, migration 0018): filter and order on `w` with wallWhere, select blockColumns. */
-export const wallJoins = (sql: Sql) => sql`wall_shown w JOIN blocks b ON b.id=w.id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id`;
+/**
+ * blockJoins behind the wall's shown set (`w`, migration 0018): filter and order on `w` with wallWhere, select blockColumns.
+ * A blocked store is left out at once, before the set is rebuilt without it.
+ */
+export const wallJoins = (sql: Sql) => sql`wall_shown w JOIN blocks b ON b.id=w.id JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
 
 /** blocks.image_slices (migration 0005) as the importer stores it: the files of a screenshot taller than WebP allows, top to bottom. */
 type StoredSlice = { index: number; src: string; top: number; width: number; height: number };

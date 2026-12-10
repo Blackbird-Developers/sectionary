@@ -68,6 +68,9 @@ export function setContentVersion(version: number): boolean {
   return false;
 }
 
+/** The content count this server last read (setContentVersion), or null before the first reading. For caches kept outside this one. */
+export const contentVersion = (): number | null => store().version ?? null;
+
 /** A cache key for a request: its path and its query, in a fixed order so `?a=1&b=2` and `?b=2&a=1` share an entry. */
 export function keyOf(url: URL): string {
   const params = [...url.searchParams].sort(([a], [b]) => a.localeCompare(b));
