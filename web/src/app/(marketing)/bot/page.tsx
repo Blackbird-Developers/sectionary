@@ -15,7 +15,7 @@ export const metadata: Metadata = {
 const ROBOTS = "User-agent: SectionaryBot\nDisallow: /";
 
 const DOES = [
-  "Visits public pages once, the way a browser does",
+  "Visits public pages the way a browser does: once at each width per capture, and it may capture a store again later",
   "At most a handful of pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs",
   "Desktop and phone width, one page per second at most",
   "Names itself in every request as SectionaryBot/<version>",
@@ -55,14 +55,14 @@ export default function BotPage() {
       body: (
         <>
           <p>
-            It visits public pages of online stores the way a browser does, once, and takes screenshots of those pages,
+            It visits public pages of online stores the way a browser does and takes screenshots of those pages,
             plus short silent screen recordings of the sections that move (slideshows, videos, scrolling text), so
             designers can study how stores are built.
           </p>
           <p>
             It captures at most a handful of pages per store (home, one or two collections, one or two products, and a
-            page where a new A/B test runs) at desktop and phone width, no more than one page per second, and identifies
-            itself in every request as{" "}
+            page where a new A/B test runs) at desktop and phone width, no more than one page per second. A capture loads each page once at each width; we
+            may capture a store again later, to keep the library current. It identifies itself in every request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
           </p>
           <p>
@@ -91,9 +91,10 @@ export default function BotPage() {
         <p>
           It never signs in, never goes to checkout or places an order, never enters any details, never captures account, checkout or
           search pages, never collects personal data, and never copies your code, images or files. Recordings are made
-          by our own browser as it shows the page; your video files are never downloaded. The only things stored are
-          our own screenshots and short screen recordings, plus public facts about the page (its address, the platform
-          it runs on, the apps it loads, the A/B tests it runs) and, for our staff only, the testing tool&rsquo;s
+          by our own browser as it shows the page; your video files are never downloaded. What we store is our own
+          screenshots and short screen recordings, the text the page shows (so a section can be found by its words),
+          and public facts about the page (its address, title and description, the platform it runs on, the apps it
+          loads, the A/B tests it runs) and, for our staff only, the testing tool&rsquo;s
           configuration those tests are read from, with any keys or tokens removed.
         </p>
       ),
@@ -114,7 +115,7 @@ export default function BotPage() {
       body: (
         <p>
           Send the store address to <Contact subject="Removal request" />. We add the store to a block list our crawler
-          checks before every run and remove its screenshots, recordings and A/B test records within 48 hours.
+          checks before every run and remove its screenshots, recordings, stored text and A/B test records within 48 hours.
         </p>
       ),
     },

@@ -60,7 +60,8 @@ const sections: LegalSection[] = [
       <>
         <p>
           The screenshots are ours: captures of public web pages, shown for reference and comparison. We don&apos;t host
-          any store&apos;s code, images or files. Every block names the store and links to the page it came from.
+          any store&apos;s code, images or files. Alongside each screenshot we keep the text that section showed, so it
+          can be searched. Every block names the store and links to the page it came from.
         </p>
         <p>
           The designs, logos, photos and trademarks you see belong to their owners. Brand names identify a store; they
@@ -76,7 +77,7 @@ const sections: LegalSection[] = [
     body: (
       <p>
         If your store is in the library and you&apos;d rather it wasn&apos;t, you can block our crawler or ask for
-        removal, and we remove its screenshots within 48 hours. How, on the{" "}
+        removal, and we remove its screenshots, recordings and stored text within 48 hours. How, on the{" "}
         <Link href="/bot">SectionaryBot page</Link>.
       </p>
     ),
