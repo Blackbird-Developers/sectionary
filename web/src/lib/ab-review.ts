@@ -79,6 +79,8 @@ export type AbReviewTest = {
   linkNote: string | null;
   versions: AbReviewVersion[];
   firstLiveAt: string | null;
+  /** The newest read of the store that found it live: the board lists only tests that read found. */
+  lastSeenAt: string | null;
   answer: AbReviewAnswer | null;
 };
 
@@ -136,7 +138,7 @@ const NEGATIVE = /^not|^doesNot/i;
  */
 export function pageOf(rules: AbPageRule[], home: string): { url: string; note: string | null } {
   const positive = rules.filter((r) => !NEGATIVE.test(r.match) && r.value.trim());
-  let under: string | null = null;
+  let note: string | null = null;
   for (const r of positive) {
     if (r.on !== "path" && r.on !== "url") continue;
     if (r.match === "equals") {
@@ -144,13 +146,15 @@ export function pageOf(rules: AbPageRule[], home: string): { url: string; note: 
       if (url) return { url, note: null };
     }
     if (r.match === "starts-with" || r.match === "contains") {
-      const url = r.value.trim().startsWith("/") || /^https?:/i.test(r.value) ? addressOf(r.value, home) : null;
+      // "products/thick-full-hair-system", with no slash in front, is that product page too (addressOf).
+      const url = addressOf(r.value, home);
       // A whole page (/pages/science), not a section of the store (/products/), which is no page of its own.
       if (url && /^\/[^/]+\/[^/]+/.test(new URL(url).pathname)) return { url, note: null };
-      under ??= r.value.trim();
+      const v = clip(r.value.trim(), 60);
+      note ??= r.match === "starts-with" ? `It runs on pages under ${v}: open one of them.` : `It runs on pages with “${v}” in the address: open one of them.`;
     }
   }
-  if (under) return { url: home, note: `It runs on pages under ${clip(under, 60)}: open one of them.` };
+  if (note) return { url: home, note };
   if (positive.some((r) => r.on === "product")) return { url: home, note: "It runs on product pages: open one of the store’s products." };
   return { url: home, note: null };
 }
@@ -257,6 +261,15 @@ export function audienceOf(a: unknown): string | null {
   return parts.length ? clip(parts.join("; "), 200) : null;
 }
 
+/** A test aimed at one kind of device shows on no other, preview link or not (docs/AB-PINNING.md). */
+export function deviceNote(a: unknown): string | null {
+  const devices = isObj(a) ? strs(a.devices).map((d) => d.toLowerCase()) : [];
+  if (!devices.length || (devices.includes("mobile") && devices.includes("desktop"))) return null;
+  if (devices.every((d) => d === "mobile" || d === "tablet")) return "Phones only: open the links in your browser’s phone view (F12, then the phone icon), or on a phone.";
+  if (devices.every((d) => d === "desktop")) return "Computers only: open the links on a computer, not a phone.";
+  return null;
+}
+
 const PREVIEW = "ig-preview";
 const VERSION = "igTg";
 
@@ -351,9 +364,10 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
     where: whereOf(rules),
     audience: audienceOf(row.audience),
     page: never ? null : links.page,
-    linkNote: links.note,
+    linkNote: never ? null : [deviceNote(row.audience), links.note].filter(Boolean).join(" ") || null,
     versions: versions.map((v, i) => ({ id: v.id, name: v.name, control: v.control, share: v.share, idea: v.summary, link: never ? null : links.links[i], pictured: pictured.has(v.id) })),
     firstLiveAt: iso(row.first_live_at),
+    lastSeenAt: iso(row.last_seen_at),
     answer: answerOf(row),
   };
 }

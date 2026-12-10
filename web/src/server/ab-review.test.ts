@@ -2,7 +2,7 @@
 // like the live ones of 10 Dec 2026 (a redirect, a theme, a text the store fills in, a test with no changes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AbReviewError, audienceOf, cleanAnswer, countsOf, ideaOf, inPile, linksOf, pageOf, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
+import { AbReviewError, audienceOf, cleanAnswer, countsOf, deviceNote, ideaOf, inPile, linksOf, pageOf, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
 import { abTile, AREA_ORDER, AREAS } from "../lib/review-steps.ts";
 import type { AbChange } from "../contracts/ab-tests.ts";
 
@@ -16,6 +16,8 @@ test("the page to open: the page a rule names, else the home page; product rules
   assert.deepEqual(pageOf([{ on: "path", match: "doesNotStartWith", value: "/a/" }], home), { url: home, note: null }, "a rule that leaves pages out names none");
   assert.match(pageOf([{ on: "product", match: "equals", value: "123" }], home).note ?? "", /product pages/);
   assert.deepEqual(pageOf([], home), { url: home, note: null });
+  assert.deepEqual(pageOf([{ on: "path", match: "contains", value: "products/thick-full-hair-system" }], home), { url: `${home}products/thick-full-hair-system`, note: null }, "a product path with no slash in front is that page");
+  assert.deepEqual(pageOf([{ on: "path", match: "contains", value: "hydro" }], home), { url: home, note: "It runs on pages with “hydro” in the address: open one of them." });
   assert.deepEqual(pageOf([{ on: "path", match: "starts-with", value: "/products/" }], home), { url: home, note: "It runs on pages under /products/: open one of them." }, "a section is no page");
 });
 
@@ -52,6 +54,14 @@ test("where a test runs, in words", () => {
   assert.equal(whereOf([{ on: "path", match: "equals", value: "https://shop.test/pages/foundation-shade-finder" }]), "/pages/foundation-shade-finder");
   assert.equal(whereOf([{ on: "path", match: "equals", value: "/" }, { on: "other", match: "equals", value: "" }]), "Home page");
   assert.equal(whereOf([{ on: "path", match: "doesNotStartWith", value: "/a/" }]), "Pages not matching “/a/”");
+});
+
+test("a test for one kind of device says where to open it", () => {
+  assert.match(deviceNote({ devices: ["mobile"] }) ?? "", /^Phones only/);
+  assert.match(deviceNote({ devices: ["desktop"] }) ?? "", /^Computers only/);
+  assert.equal(deviceNote({ devices: ["mobile", "desktop"] }), null);
+  assert.equal(deviceNote({ devices: [] }), null);
+  assert.equal(deviceNote(null), null);
 });
 
 test("who sees a test, in words", () => {

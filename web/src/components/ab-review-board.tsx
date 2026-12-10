@@ -101,7 +101,7 @@ function TestCard({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: Ab
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{test.kind}</span>
         {test.name && <span className="text-[14px] font-semibold text-pretty">{test.name}</span>}
-        {test.firstLiveAt && <span className="text-[12px] text-muted-foreground">live since {day(test.firstLiveAt)}</span>}
+        {test.firstLiveAt && <span className="text-[12px] text-muted-foreground">live since {day(test.firstLiveAt)}{test.lastSeenAt && <>, still live on {day(test.lastSeenAt)}</>}</span>}
       </div>
       <p className="text-[14px] leading-relaxed text-pretty">{test.idea}</p>
       <p className="text-[12px] text-pretty text-muted-foreground">
