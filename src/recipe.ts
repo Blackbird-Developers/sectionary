@@ -94,6 +94,10 @@ export function checkPlan(json: unknown): { madeAt: string; pages: RetakePlanPag
       host: h, url: url.href, pageType: typeof raw.pageType === 'string' ? raw.pageType : 'other', platform: typeof raw.platform === 'string' ? raw.platform : null,
       attempt: typeof raw.attempt === 'number' && raw.attempt >= 1 ? Math.round(raw.attempt) : 1, why: typeof raw.why === 'string' ? raw.why.slice(0, 500) : '',
       recipe: checkRecipe(raw.recipe), retakes: Array.isArray(raw.retakes) ? raw.retakes.filter((id): id is string => typeof id === 'string') : [],
+      // A home page's retake that also looks for new pages (src/discover.ts, chooseNew), with the pages the store has.
+      ...(raw.explore === 'more' || raw.explore === 'landing' || raw.explore === 'whole'
+        ? { explore: raw.explore, known: Array.isArray(raw.known) ? raw.known.filter((k): k is string => typeof k === 'string').slice(0, 5000) : [] }
+        : {}),
     });
   }
   return { madeAt, pages, dropped };

@@ -38,9 +38,9 @@ import postgres from "postgres";
 import type { RetakePlan } from "../../web/src/contracts/manifest.ts";
 import { noteFor } from "../../web/src/lib/learner.ts";
 import { planRetakes, recipeLine, type RetakePlanResult } from "../../web/src/lib/recipes.ts";
-import { markedLines, type CaptureKey } from "../../web/src/lib/review-rules.ts";
+import { EXPLORE_WORDS, markedLines, type CaptureKey } from "../../web/src/lib/review-rules.ts";
 import { latestLessons } from "../../web/src/server/learner-run.ts";
-import { pagesToPlan, recordPlan, storeFailures } from "../../web/src/server/retake-plan.ts";
+import { addExplore, pagesToPlan, recordPlan, storeFailures } from "../../web/src/server/retake-plan.ts";
 
 export interface Retake {
   host: string; url: string; issue: string | null; comment: string | null; askedBy: string; askedAt: string;
@@ -106,7 +106,9 @@ async function main() {
       retakes.push(retake);
     }
     const now = new Date();
-    const plan = planRetakes(await pagesToPlan(sql), await storeFailures(sql, now), now, { ignoreCooling: args.includes("--all") });
+    const toPlan = await pagesToPlan(sql);
+    const plan = planRetakes(toPlan, await storeFailures(sql, now), now, { ignoreCooling: args.includes("--all") });
+    await addExplore(sql, toPlan, plan.pages);
     const words = planWords(plan);
     const coolingUntil = new Map(plan.cooling.map((c) => [c.host, c.until.slice(0, 10)]));
     for (const r of retakes) {
@@ -136,7 +138,7 @@ async function main() {
         console.log(`  ${p.url}\n    ${p.issue ?? "retake"}${p.comment ? `: ${p.comment}` : ""} (${p.askedBy}, ${p.askedAt.slice(0, 10)})`);
         for (const m of p.marked) console.log(`    marked: ${m}`);
         const planPage = byPage.get(`${p.host}\n${p.url}`);
-        if (planPage) console.log(`    ${planPage.why}\n    recipe: ${recipeLine(planPage.recipe)}`);
+        if (planPage) console.log(`    ${planPage.why}\n    recipe: ${recipeLine(planPage.recipe)}${planPage.explore ? `\n    then looks for ${EXPLORE_WORDS[planPage.explore]} it links to (${planPage.known?.length ?? 0} known page(s) left out)` : ""}`);
         else if (p.plan === "person") console.log(`    ${people.get(`${p.host}\n${p.url}`)} tries did not fix it: it goes to a person (the review queue's Retakes), not the crawler${file ? "" : ", with --plan"}`);
       }
     }

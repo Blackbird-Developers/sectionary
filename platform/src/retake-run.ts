@@ -28,7 +28,8 @@ import postgres from "postgres";
 import type { RetakePlan } from "../../web/src/contracts/manifest.ts";
 import { planRetakes, recipeLine, type RetakePlanResult } from "../../web/src/lib/recipes.ts";
 import { captureSeconds, ESTIMATE, pageKey, type RetakeJob } from "../../web/src/lib/retake-progress.ts";
-import { pagesToPlan, recordPlan, storeFailures } from "../../web/src/server/retake-plan.ts";
+import { EXPLORE_WORDS } from "../../web/src/lib/review-rules.ts";
+import { addExplore, pagesToPlan, recordPlan, storeFailures } from "../../web/src/server/retake-plan.ts";
 import {
   captureAt, claimQueued, finishJob, finishRun, heartbeat, openRun, queuedCount, setJobs,
 } from "../../web/src/server/retake-jobs.ts";
@@ -40,7 +41,7 @@ type Sql = postgres.Sql;
 export const RETAKE_CLIPS = ["--clips", "--sliders", "--product", "--play", "--interact"] as const;
 
 /** A page's line in crawl-log.jsonl, as crawl --retakes writes it (src/crawl.ts, retakePage). */
-export type LogLine = { host?: string; url?: string; action?: string; reason?: string | null };
+export type LogLine = { host?: string; url?: string; action?: string; reason?: string | null; explore?: { from?: string; found?: number } };
 
 /** The day's run label in Incoming: every instant retake of a day lands in one group. */
 export const runLabel = (now: Date) => `Retakes ${now.toISOString().slice(0, 10)}`;
@@ -48,6 +49,13 @@ export const runLabel = (now: Date) => `Retakes ${now.toISOString().slice(0, 10)
 /** Where a round's captures go, under the repository: data/retakes/<time>-<run>-<round>. */
 export const roundFolder = (now: Date, runId: string, round: number) =>
   path.join("data", "retakes", `${now.toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${runId.slice(0, 8)}-${round}`);
+
+/** What a home page's retake that looked for new pages found, for its job's note: while it goes, or once it is done. */
+export function exploreNote(e: { found: number; captured: number }, going: boolean): string {
+  if (!e.found) return going ? "Looking for new pages on the home page…" : "Found no page on the home page that the site does not have yet.";
+  const of = `${e.captured} of ${e.found} new page${e.found === 1 ? "" : "s"}`;
+  return going ? `Captured ${of}…` : `Also captured ${of}; ${e.captured === 1 ? "it waits" : "they wait"} in Incoming.`;
+}
 
 /** What a failed or skipped page's log line says, for the job's note. */
 export function failureNote(line: LogLine): string {
@@ -103,8 +111,11 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
   const now = new Date();
   const byKey = new Map(jobs.map((j) => [pageKey(j.host, j.url), j]));
   const hosts = [...new Set(jobs.map((j) => j.host))];
-  const plan = planFor(planRetakes(await pagesToPlan(sql, hosts), await storeFailures(sql, now), now, { ignoreCooling: true }), new Set(byKey.keys()));
+  const toPlan = await pagesToPlan(sql, hosts);
+  const plan = planFor(planRetakes(toPlan, await storeFailures(sql, now), now, { ignoreCooling: true }), new Set(byKey.keys()));
   await recordPlan(sql, plan);
+  // A site retake that looks for new pages (RETAKE_REACH): its home page's try also follows the links (crawl, explorePages).
+  await addExplore(sql, toPlan, plan.pages);
 
   for (const p of plan.people) {
     const job = byKey.get(pageKey(p.host, p.url));
@@ -132,6 +143,8 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
 
   const scripts = readScripts();
   const failed = new Set<string>();
+  // The new pages a home page's retake found and captured, by its job, for the job's note.
+  const explored = new Map<string, { found: number; captured: number }>();
   // Each page's line in the crawl's log moves its job on while the crawl goes.
   let offset = 0;
   const follow = async () => {
@@ -139,10 +152,21 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
     offset = read.offset;
     for (const line of read.lines) {
       if (!line.host || !line.url) continue;
+      if (line.explore?.from) {
+        const from = working.find((x) => pageKey(x.page.host, x.page.url) === pageKey(line.host!, line.explore!.from!));
+        if (!from) continue;
+        const e = explored.get(from.job.id) ?? { found: 0, captured: 0 };
+        if (line.action === "explored") e.found = line.explore.found ?? 0;
+        else if (line.action === "captured" || line.action === "partial") e.captured += 1;
+        explored.set(from.job.id, e);
+        await setJobs(sql, [from.job.id], { note: exploreNote(e, true), etaSeconds: (e.found - e.captured) * ESTIMATE.pageSeconds + ESTIMATE.finishSeconds + ESTIMATE.importSeconds });
+        continue;
+      }
       const w = working.find((x) => pageKey(x.page.host, x.page.url) === pageKey(line.host!, line.url!));
       if (!w) continue;
       if (line.action === "captured" || line.action === "partial") {
-        await setJobs(sql, [w.job.id], { etaSeconds: ESTIMATE.finishSeconds + ESTIMATE.importSeconds + 15, note: line.action === "partial" ? "Captured in part." : null });
+        if (w.page.explore) await setJobs(sql, [w.job.id], { note: `Home page captured${line.action === "partial" ? " in part" : ""}: looking for ${EXPLORE_WORDS[w.page.explore]}…` });
+        else await setJobs(sql, [w.job.id], { etaSeconds: ESTIMATE.finishSeconds + ESTIMATE.importSeconds + 15, note: line.action === "partial" ? "Captured in part." : null });
       } else if (line.action === "failed" || line.action === "skipped") {
         failed.add(w.job.id);
         await finishJob(sql, w.job.id, { state: "failed", note: failureNote(line) });
@@ -174,7 +198,9 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
   for (const job of left()) {
     const at = capturedAtIn(folder, job.host, job.url);
     const captureId = at ? await captureAt(sql, job.host, job.url, at) : null;
-    if (captureId) await finishJob(sql, job.id, { state: "done", captureId, note: null });
+    const e = explored.get(job.id);
+    const asked = working.find((w) => w.job.id === job.id)?.page.explore;
+    if (captureId) await finishJob(sql, job.id, { state: "done", captureId, note: asked ? exploreNote(e ?? { found: 0, captured: 0 }, false) : null });
     else await finishJob(sql, job.id, { state: "failed", note: at ? "The new capture did not reach the database." : "The crawler made no capture of the page." });
   }
 }

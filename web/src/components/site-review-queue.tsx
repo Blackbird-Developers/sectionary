@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { PileCards, type Pile } from "@/components/pile-cards";
 import { PAGE_TYPE_LABEL } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
-import { isSiteIssue, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
+import { isSiteIssue, RETAKE_REACH, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, type RetakeReach, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
 import { setSiteFlagged, siteReviewApi, type SiteQueueCounts, type SiteQueueItem, type SiteQueueSource, type SiteReviewOutcome } from "@/lib/reviews";
 
 /**
@@ -30,6 +30,7 @@ import { setSiteFlagged, siteReviewApi, type SiteQueueCounts, type SiteQueueItem
  *
  *   V of value · P has problems · N not of value · D dismiss the flag
  *   H hide from the wall (B brings a hidden site back) · R retake every page
+ *   E what the retake reaches: the pages it has, more pages, landing pages, or the whole site (RETAKE_REACH)
  *   1 to 8 what is wrong · C comment · arrows move · Z undo the last one
  *
  * Pressing a page's picture opens that page whole, in the window a site's own page opens it in.
@@ -430,6 +431,8 @@ function Verdict({
   const waiting = useMemo(() => entry.reviews.find((r) => r.id === entry.reviewId && (r.status === "open" || r.status === "needs_person")) ?? null, [entry]);
   const [issue, setIssue] = useState<SiteIssue | null>(waiting && isSiteIssue(waiting.issue) ? waiting.issue : null);
   const [comment, setComment] = useState("");
+  /** How far Retake site reaches: the pages it has, or new ones from its home page's links. Not for a flag about one page. */
+  const [reach, setReach] = useState<RetakeReach>("pages");
   const [hint, setHint] = useState<string | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
 
@@ -447,6 +450,7 @@ function Verdict({
       if (waiting?.pageUrl && (kind === "valuable" || kind === "problem" || kind === "not-valuable")) return setHint("This flag is about one page: hide its blocks, retake it, or dismiss the flag.");
       if (kind === "problem" && !issue) return setHint("Say what the problem is first: 1 to 8.");
       if (issue === "other" && !note && !waiting?.comment && kind !== "dismiss" && kind !== "show") return setHint('"Other" needs a comment: press C.');
+      const explore = kind === "retake" && !waiting?.pageUrl && reach !== "pages" ? reach : undefined;
       setBusy(true);
       setHint(null);
       try {
@@ -455,10 +459,10 @@ function Verdict({
           const out = await siteReviewApi.create({ host: entry.store.host, action: "show" });
           onDecided(entryKey, { text: "Brought back to the wall.", reviewId: null, to: "rejected" }, out);
         } else if (waiting) {
-          const out = await siteReviewApi.decide(waiting.id, kind === "dismiss" ? { decision: "dismiss", note } : { decision: kind, issue: issue ?? undefined, note, blocks });
+          const out = await siteReviewApi.decide(waiting.id, kind === "dismiss" ? { decision: "dismiss", note } : { decision: kind, issue: issue ?? undefined, note, blocks, explore });
           onDecided(entryKey, { text: out.review.resolutionNote ?? "Done.", reviewId: waiting.id, to: "open" }, out);
         } else if (kind !== "dismiss") {
-          const out = await siteReviewApi.create(doing ? { host: entry.store.host, action: kind, blocks, issue, comment: note } : { host: entry.store.host, verdict: kind, issue, comment: note });
+          const out = await siteReviewApi.create(doing ? { host: entry.store.host, action: kind, blocks, issue, comment: note, explore } : { host: entry.store.host, verdict: kind, issue, comment: note });
           onDecided(entryKey, { text: out.review.resolutionNote ?? "Done.", reviewId: out.review.id, to: "rejected" }, out);
         }
         if (kind === "retake") pokeRetakes();
@@ -468,7 +472,7 @@ function Verdict({
         setBusy(false);
       }
     },
-    [entry, entryKey, busy, setBusy, issue, waiting, comment, onDecided, chosen],
+    [entry, entryKey, busy, setBusy, issue, waiting, comment, onDecided, chosen, reach],
   );
 
   // The keyboard, but not while typing a comment or a filter.
@@ -496,6 +500,7 @@ function Verdict({
       else if (key === "h") run(() => void act("hide"));
       else if (key === "b") run(() => void act("show"));
       else if (key === "r") run(() => void act("retake"));
+      else if (key === "e") run(() => setReach((r) => RETAKE_REACH[(RETAKE_REACH.findIndex((x) => x.key === r) + 1) % RETAKE_REACH.length].key));
       else if (key === "z") run(onUndo);
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
@@ -674,8 +679,8 @@ function Verdict({
                   <EyeOff /> {flaggedPage ? "Hide this page’s blocks" : "Hide all from wall"} <Kbd>H</Kbd>
                 </Button>
               )}
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")} title={flaggedPage ? "Asks the crawler to capture this page again" : "Asks the crawler to capture every page of the site again"}>
-                <RotateCcw /> {flaggedPage ? "Retake this page" : "Retake site"} <Kbd>R</Kbd>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")} title={flaggedPage ? "Asks the crawler to capture this page again" : RETAKE_REACH.find((r) => r.key === reach)!.hint}>
+                <RotateCcw /> {flaggedPage ? "Retake this page" : RETAKE_BUTTON[reach]} <Kbd>R</Kbd>
               </Button>
               {waiting && (
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => act("dismiss")}>
@@ -683,6 +688,33 @@ function Verdict({
                 </Button>
               )}
             </div>
+            {/* How far Retake site reaches: a site that came through with only a page or two needs new pages, not the same ones again. */}
+            {!flaggedPage && (
+              <div role="radiogroup" aria-label="What Retake site captures" className="flex flex-col gap-1.5">
+                <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                  Retake captures <Kbd>E</Kbd>
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {RETAKE_REACH.map((r) => (
+                    <button
+                      key={r.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={reach === r.key}
+                      title={r.hint}
+                      disabled={busy}
+                      onClick={() => setReach(r.key)}
+                      className={cn(
+                        "h-7 rounded-full border px-2.5 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 touch:h-9",
+                        reach === r.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
+                      )}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </>
         )}
         <Button size="sm" variant="ghost" className="self-start" disabled={busy || !canUndo} onClick={onUndo}>
@@ -692,6 +724,9 @@ function Verdict({
     </aside>
   );
 }
+
+/** The retake button's words for each reach. */
+const RETAKE_BUTTON: Record<RetakeReach, string> = { pages: "Retake site", more: "Find more pages", landing: "Find landing pages", whole: "Capture whole site" };
 
 function Kbd({ children, on }: { children: React.ReactNode; on?: boolean }) {
   return (

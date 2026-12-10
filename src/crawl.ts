@@ -55,7 +55,7 @@ import { capturePage, pageSlug, pageType, DEFAULT_CAPTURE, type CaptureOptions, 
 import { drainPending, emptyPending, waitingCarts, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { parseMomentKinds } from './moment-logic.js';
 import type { MomentKind } from '../web/src/contracts/manifest.js';
-import { chooseFromLinks, discoverShopify } from './discover.js';
+import { chooseFromLinks, chooseNew, discoverShopify, EXPLORE_LIMITS } from './discover.js';
 import { buildIndex } from './build-index.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
 import { readBook, readPlan, recipeFor, recipeWords } from './recipe.js';
@@ -437,9 +437,56 @@ async function retakePage(ctx: Ctx, p: RetakePlanPage, madeAt: string): Promise<
   const done = existsSync(manifest) ? (JSON.parse(await readFile(manifest, 'utf8').catch(() => '{}')) as { page?: { capturedAt?: string }; blocks?: unknown[] }) : null;
   if (done?.page?.capturedAt && done.page.capturedAt > madeAt) return { ...blank, status: 'captured', reason: 'already captured by this plan', blocks: done.blocks?.length ?? 0 };
   await setAsidePage(ctx.opts.out, p.host, blank.slug);
-  const r = await captureResilient(ctx, p.url, { host: p.host, lane: laneFor(p.platform), recipe: p.recipe });
+  const r = await captureResilient(ctx, p.url, { host: p.host, lane: laneFor(p.platform), recipe: p.recipe, wantLinks: Boolean(p.explore) });
   await ctx.log({ host: p.host, url: p.url, action: r.status, retake: { attempt: p.attempt, retakes: p.retakes, recipe: p.recipe }, reason: r.reason, blocks: r.blocks, ms: r.ms });
+  if (p.explore && (r.status === 'captured' || r.status === 'partial') && !ctx.stopping()) await explorePages(ctx, p, r, madeAt);
   return r;
+}
+
+/**
+ * A site retake that looks for pages the store does not have yet (RetakePlanPage.explore): from the home page just
+ * captured, its links (and on Shopify its catalogue feeds) give the new shop pages, landing pages or both
+ * (chooseNew), and each is captured beside it, with no recipe. Each page's line in the log says which page it was
+ * found from (explore.from), as does one line with how many were found, so the retake run can say so on the job.
+ */
+async function explorePages(ctx: Ctx, p: RetakePlanPage, home: PageResult, madeAt: string): Promise<void> {
+  const explore = p.explore!;
+  const origin = new URL(home.finalUrl || p.url).origin;
+  const links = [...home.links];
+  const limits = EXPLORE_LIMITS[explore];
+  if (limits.collections + limits.products > 0 && (home.site?.platform === 'shopify' || /shopify/i.test(p.platform || ''))) {
+    // Shopify often answers the feed 429 right after the home page (seen on myzoobox.com, 10 Dec 2026): one more try after a pause.
+    for (let tryNo = 0; tryNo < 2 && !ctx.stopping(); tryNo++) {
+      if (tryNo) await sleep(20_000);
+      try {
+        const d = await discoverShopify(ctx.polite, origin, { collections: limits.collections * 2, products: limits.products * 2 });
+        if (d.shopify) { links.push(...d.urls); break; }
+      } catch {
+        /* feed refused: try again, then the links are all there is */
+      }
+    }
+  }
+  const hosts = [p.host, new URL(p.url).hostname, new URL(origin).hostname];
+  const found = chooseNew(links, { hosts, known: [...(p.known ?? []), p.url], explore });
+  console.log(`  ${p.host}: looking for ${explore === 'more' ? 'more shop pages' : explore === 'landing' ? 'landing pages' : 'more shop and landing pages'}: ${found.length} new of ${home.links.length} link(s)${found.length ? `: ${found.map((u) => new URL(u).pathname).join(', ')}` : ''}`);
+  await ctx.log({ host: p.host, url: p.url, action: 'explored', explore: { from: p.url, found: found.length, urls: found } });
+  for (const url of found) {
+    if (ctx.stopping()) break;
+    const u = new URL(url);
+    const slug = pageSlug(u);
+    // A stopped run that carries on leaves the pages this plan already captured as they are.
+    const manifest = path.join(ctx.opts.out, p.host, slug, 'manifest.json');
+    const done = existsSync(manifest) ? (JSON.parse(await readFile(manifest, 'utf8').catch(() => '{}')) as { page?: { capturedAt?: string } }) : null;
+    if (done?.page?.capturedAt && done.page.capturedAt > madeAt) continue;
+    let r: PageResult;
+    try {
+      r = await captureResilient(ctx, url, { host: p.host, lane: laneFor(home.site?.platform ?? p.platform) });
+    } catch (e) {
+      r = { url, host: p.host, slug, type: pageType(u), status: 'failed', reason: `worker error: ${(e as Error).message.split('\n')[0]}`, blocks: 0, ms: {}, site: null, links: [], finalUrl: null, emptyText: null, lines: [] };
+    }
+    console.log(`    new ${r.type} ${u.pathname} · ${r.status} · ${r.blocks} blocks${r.reason ? ' · ' + r.reason.slice(0, 120) : ''}`);
+    await ctx.log({ host: p.host, url, action: r.status, explore: { from: p.url }, reason: r.reason, blocks: r.blocks, ms: r.ms });
+  }
 }
 
 // ---- Main ---------------------------------------------------------------------
