@@ -58,6 +58,14 @@ export type TimeMachine = ReturnType<typeof useTimeMachine>;
 
 function Shot({ capture, view, block }: { capture: Capture; view: View; block: Block }) {
   const shot = view === "page" ? capture.fullPage : capture.block ? { src: capture.block.src, w: capture.block.w, h: capture.block.h } : null;
+  if (capture.withheld) {
+    // A newer approved capture replaced this one (migration 0045): its date and what changed stay, its pictures are not shown.
+    return (
+      <div className="grid aspect-[4/3] place-items-center rounded-md border border-dashed p-4 text-center text-[12px] text-muted-foreground">
+        A newer capture of this page replaced this one, so its screenshots are no longer shown.
+      </div>
+    );
+  }
   if (!shot) {
     return (
       <div className="grid aspect-[4/3] place-items-center rounded-md border border-dashed p-4 text-center text-[12px] text-muted-foreground">
@@ -139,7 +147,7 @@ export function TimeMachineStage({ tm, cover }: { tm: TimeMachine; cover?: { src
 /** The side panel: pick two dates, how to compare them, and see what changed on each recapture. */
 export function TimeMachineControls({ tm }: { tm: TimeMachine }) {
   const { status, captures, before, setBefore, after, setAfter, mode, setMode, view, setView, pageOnly } = tm;
-  const options = captures.map((c, i) => ({ value: String(i), label: `${date(c.capturedAt)}${c.block || pageOnly ? "" : " (not on page)"}` }));
+  const options = captures.map((c, i) => ({ value: String(i), label: `${date(c.capturedAt)}${c.withheld ? " (replaced)" : c.block || pageOnly ? "" : " (not on page)"}` }));
 
   return (
     <div className="flex flex-col gap-3 overflow-auto px-4 py-3 text-[13px]">

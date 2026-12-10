@@ -352,7 +352,17 @@ export function Wall() {
     source
       .detail(openId, known, known && ((partial) => alive && setOpened({ id: openId, block: known, detail: partial })))
       .then(
-        ({ block, detail }) => alive && setOpened({ id: openId, block, detail }),
+        ({ block, detail }) => {
+          if (!alive) return;
+          setOpened({ id: openId, block, detail });
+          // An old link to a block a newer capture of its page replaced arrives as the block now in its place
+          // (GET /api/blocks/[id] redirects): the address follows, so it is shared and saved as the new one.
+          if (block && block.id !== openId) {
+            const next = new URL(window.location.href);
+            next.searchParams.set(BLOCK_KEY, block.id);
+            window.history.replaceState(window.history.state, "", next);
+          }
+        },
         () => alive && setOpened({ id: openId, block: known ?? null, detail: NO_DETAIL }),
       );
     return () => {

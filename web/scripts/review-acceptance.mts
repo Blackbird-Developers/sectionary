@@ -298,8 +298,8 @@ try {
   check("the rebuild profiles every store an approval touched, rebuilds the benchmarks and clears the list", staleBefore > 1 && rebuilt?.stores === staleBefore && rebuilt.left === 0 && !rebuilt.busy
     && designNow.styled > 0 && designNow.profiles === designNow.styled && rebuilt.profiles === designNow.styled && (await listedStale()).length === 0 && (await incoming("?summary=1")).designBehind === 0
     && (await designRebuild.rebuildDesign(appDatabase())) === null, JSON.stringify({ staleBefore, rebuilt, designNow }));
-  // The older captures that gave way at import: approved late, they are history (their blocks open, the time machine lists
-  // them) and never what a page shows. The sections below pick blocks from them too, as they did before the gate.
+  // The older captures that gave way at import: approved late, they are history (staff compare them, the time machine lists
+  // their dates) and never what a page shows; since migration 0045 their blocks open for nobody else (section 27).
   const older = await rows<{ id: string }>("SELECT id FROM captures WHERE review_status='rejected' AND reviewed_by='import'");
   const late = [];
   for (const o of older) late.push(await decideCapture(o.id, { decision: "approve" }));
@@ -312,7 +312,7 @@ try {
   const store = (await one<{ host: string; id: string }>(
     "SELECT s.host, s.id FROM sites s JOIN pages p ON p.site_id=s.id GROUP BY s.id ORDER BY count(*) DESC, s.host LIMIT 1"))!;
   const blocks = await rows<{ id: string; url: string; type: string }>(
-    `SELECT b.id, p.url, coalesce(b.block_type, b.type_hint) AS type FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
+    `SELECT b.id, p.url, coalesce(b.block_type, b.type_hint) AS type FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id
      WHERE p.site_id=$1 AND b.viewport='desktop' AND b.height < 600 ORDER BY p.url, b.block_index`, [store.id]);
   // The block the wall shows for one of the store's sections, and four others, all different.
   const wallBlock = (await one<{ id: string }>("SELECT w.id FROM wall_shown w JOIN blocks b ON b.id=w.id WHERE w.store_id=$1 AND b.height < 600 ORDER BY w.id LIMIT 1", [store.id]))!.id;
@@ -1537,6 +1537,148 @@ try {
         back26.review?.attempt === 3 && plan26.version === 1 && page26?.attempt === 3 && /^Blank, try 3 \(2 before did not work\): /.test(page26.why)
         && isDeepStrictEqual(page26.retakes, [third26.id]) && isDeepStrictEqual(page26.recipe, lastResort)
         && row26?.attempt === 3 && isDeepStrictEqual(row26.recipe, lastResort) && planned.includes(fresh26.url), JSON.stringify({ page26, row26, said: planned.split("\n").slice(0, 4) }));
+    }
+  }
+  // ------------------------------------------------------------ 27. an approval replaces the page everywhere (migration 0045)
+  // After the blurred Moon Juice recapture was approved, the old capture's review block still opened by its link, from
+  // boards and through the MCP. A live page is captured again under another address of the same page (a locale prefix,
+  // then a query string as well), and approved: none of the old capture's blocks reach anyone but staff; old links follow
+  // to the block in their place or are gone; boards follow; taking the new capture down brings the old page back.
+  {
+    const historyRoute = await import("@/app/api/blocks/[id]/history/route");
+    const { findBlock } = await import("@/server/blocks");
+    type ManifestLike = { site: { host: string }; page: { url: string; capturedAt: string }; blocks: { viewport: string; index: number; typeHint: string }[] };
+    // A live page of a store the sections above left alone, with blocks enough, and the manifest it was imported from.
+    const candidates27 = await rows<{ host: string; url: string; capture: string; blocks: number }>(
+      `SELECT s.host, p.url, c.id AS capture, (SELECT count(*)::int FROM blocks b WHERE b.capture_id=c.id AND b.viewport='desktop') AS blocks
+       FROM pages p JOIN captures c ON c.id=p.live_capture_id JOIN sites s ON s.id=p.site_id
+       WHERE s.id<>$1 AND p.type IN ('product', 'collection', 'home')
+         AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.capture_key->>'host'=s.host) ORDER BY s.host, p.url`, [store.id]);
+    let picked27: { host: string; url: string; capture: string; manifest: ManifestLike } | null = null;
+    for (const cand of candidates27.filter((x) => x.blocks >= 4)) {
+      for (const file of manifests) {
+        const m = JSON.parse(await readFile(file, "utf8")) as ManifestLike;
+        if (m.site.host.toLowerCase() === cand.host && m.page.url === cand.url) { picked27 = { ...cand, manifest: m }; break; }
+      }
+      if (picked27) break;
+    }
+    if (!picked27) check("a live page with its fixture manifest, for a recapture under another address", false, String(candidates27.length));
+    else {
+      const { host: host27, url: oldUrl, capture: oldCapture, manifest } = picked27;
+      const oldBlocks = await rows<{ id: string; block_index: number; type_hint: string; block_type: string | null }>(
+        "SELECT id, block_index, type_hint, block_type FROM blocks WHERE capture_id=$1 AND viewport='desktop' ORDER BY block_index", [oldCapture]);
+      // X follows to its place; Z is the one section of its kind on the page, renamed in the recapture: it has no place there.
+      const counts = new Map<string, number>();
+      for (const b of oldBlocks) counts.set(b.type_hint, (counts.get(b.type_hint) ?? 0) + 1);
+      const z27 = oldBlocks.find((b) => counts.get(b.type_hint) === 1 && !b.block_type && b.block_index > 0) ?? null;
+      const x27 = oldBlocks.find((b) => b.id !== z27?.id && b.block_index > 0) ?? oldBlocks[0];
+      // A customer saved X before the recapture.
+      const board27 = (await (await boardsRoute.POST(req("/api/boards", { method: "POST", cookie: customer, json: { name: "Saved before the recapture" } }))).json()).board;
+      await itemsRoute.POST(req(`/api/boards/${board27.id}/items`, { method: "POST", cookie: customer, json: { blockId: x27.id, note: "Love this one" } }), ctx({ id: board27.id }));
+
+      // Captured again under the store's Irish address, then once more with a query string: the newer one waits, the first gives way.
+      const at = new URL(oldUrl);
+      at.pathname = `/en-ie${at.pathname}`;
+      const localeUrl = at.toString();
+      const queryUrl = `${localeUrl}?ref=acceptance`;
+      const importAs = async (url: string, minutes: number, folder: string, rename?: { index: number; to: string }) => {
+        const copy = JSON.parse(JSON.stringify(manifest)) as ManifestLike;
+        copy.page.url = url;
+        copy.page.capturedAt = new Date(Date.now() + minutes * 60_000).toISOString();
+        if (rename) for (const b of copy.blocks) if (b.viewport === "desktop" && b.index === rename.index) b.typeHint = rename.to;
+        const where = resolve(dir, "replace27", folder);
+        await mkdir(resolve(where, "page"), { recursive: true });
+        await writeFile(resolve(where, "page", "manifest.json"), JSON.stringify(copy));
+        return (await run("npm", ["run", "-s", "import", "--", where], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
+      };
+      await importAs(localeUrl, 5, "a");
+      const saidB = await importAs(queryUrl, 6, "b", z27 ? { index: z27.block_index, to: "acceptance-replaced-section" } : undefined);
+      const captureAt = async (url: string) => (await one<{ id: string; review_status: string; review_note: string | null }>(
+        "SELECT c.id, c.review_status, c.review_note FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1", [host27, url]))!;
+      const capA = await captureAt(localeUrl), capB = await captureAt(queryUrl);
+      const keys = await rows<{ url: string; match_key: string }>("SELECT p.url, p.match_key FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url = ANY($2::text[])", [host27, [oldUrl, localeUrl, queryUrl]]);
+      check("the three addresses are one page (pages.match_key), and the older waiting capture gave way to the newer one at import",
+        keys.length === 3 && new Set(keys.map((k) => k.match_key)).size === 1 && capA.review_status === "rejected" && /^Superseded before anyone reviewed it/.test(capA.review_note ?? "")
+          && capB.review_status === "pending" && /older waiting capture\(s\) superseded/.test(saidB), JSON.stringify({ keys, capA, capB }));
+      const liveOf = async (url: string) => (await one<{ id: string | null }>("SELECT p.live_capture_id AS id FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2", [host27, url]))!.id;
+      const side27 = await (await incomingOneRoute.GET(req(`/api/reviews/incoming/${capB.id}`, { cookie: staff }), ctx({ id: capB.id }))).json();
+      check("waiting, it changes nothing, and Incoming shows it beside the page it would replace, under the old address",
+        (await liveOf(oldUrl)) === oldCapture && (await liveOf(queryUrl)) === null && side27.page?.live?.id === oldCapture && side27.page?.diff !== undefined, JSON.stringify(side27.page?.live));
+
+      const approved27 = await decideCapture(capB.id, { decision: "approve" });
+      await rebuildWall();
+      forgetFlows();
+      const newBlocks = await rows<{ id: string; block_index: number }>("SELECT id, block_index FROM blocks WHERE capture_id=$1 AND viewport='desktop' ORDER BY block_index", [capB.id]);
+      const y27 = newBlocks.find((b) => b.block_index === x27.block_index)!.id;
+      const oldIds = new Set((await rows<{ id: string }>("SELECT id FROM blocks WHERE capture_id=$1", [oldCapture])).map((b) => b.id));
+      check("approved, it is the page users see; the old address shows nothing any more, and the approval says so",
+        approved27.status === "approved" && approved27.live === true && (await liveOf(queryUrl)) === capB.id && (await liveOf(oldUrl)) === null
+          && approved27.note.includes(`It replaces the capture that was shown under ${oldUrl}, which is not shown any more.`) && /1 board item saved on the replaced blocks now holds the blocks in their place/.test(approved27.note)
+          && (await one<{ n: number }>("SELECT live_capture_drift() AS n"))!.n === 0, JSON.stringify(approved27));
+      check("nothing was deleted: the old capture keeps its blocks", oldIds.size === (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE capture_id=$1", [oldCapture]))!.n && oldIds.has(x27.id));
+
+      // Direct links.
+      const open27 = async (id: string, cookie?: string) => blockRoute.GET(req(`/api/blocks/${id}`, { cookie }), ctx({ id }));
+      const out27 = await open27(x27.id), outC = await open27(x27.id, customer), outS = await open27(x27.id, staff);
+      check("an old block's link redirects to the block in its place in the new capture, signed out and signed in",
+        out27.status === 308 && out27.headers.get("location") === `/api/blocks/${y27}` && outC.status === 308 && outC.headers.get("location") === `/api/blocks/${y27}`,
+        `${out27.status} ${out27.headers.get("location")} ${outC.status}`);
+      check("staff still open the old block as it was, never cached", outS.status === 200 && outS.headers.get("cache-control") === "no-store" && (await outS.json()).id === x27.id, String(outS.status));
+      if (z27) {
+        const gone27 = await open27(z27.id);
+        check("an old block whose section the new capture does not have is gone (410)", gone27.status === 410 && (await gone27.json()).code === "GONE", String(gone27.status));
+      } else check("a section of the old capture that only appears once", false);
+      check("the server's own lookups follow it too (the brief, the MCP's block and similar)",
+        (await findBlock(x27.id, base))?.id === y27 && (await mcpData.getBlock(x27.id, base))?.id === y27 && (await mcpData.similarBlocks(x27.id, 5, base))?.source?.id === y27
+          && (await findBlock(z27?.id ?? x27.id, base))?.id !== z27?.id);
+
+      // Boards.
+      const board27Now = await (await boardRoute.GET(req(`/api/boards/${board27.id}`, { cookie: customer }), ctx({ id: board27.id }))).json();
+      check("a board that saved the old block now holds the block in its place, with its note", board27Now.items?.length === 1 && board27Now.items[0].blockId === y27 && board27Now.items[0].block?.id === y27
+        && board27Now.items[0].note === "Love this one", JSON.stringify(board27Now.items?.[0]).slice(0, 200));
+      const resave = await itemsRoute.POST(req(`/api/boards/${board27.id}/items`, { method: "POST", cookie: customer, json: { blockId: x27.id } }), ctx({ id: board27.id }));
+      check("saving the old id again (a page left open) saves the block in its place, once", resave.status < 300 && (await resave.json()).items?.length === 1, String(resave.status));
+
+      // The wall, search, facet counts, the MCP's lists, the store's page and its flow.
+      const wall27 = await (await blocksRoute.GET(req(afresh(`/api/blocks?host=${host27}&limit=200`)))).json();
+      const wordOld = (await one<{ w: string | null }>("SELECT (regexp_match(string_agg(b.text, ' '), '[A-Za-z]{7,}'))[1] AS w FROM blocks b WHERE b.capture_id=$1", [oldCapture]))?.w ?? "shop";
+      const search27 = await (await blocksRoute.GET(req(afresh(`/api/blocks?host=${host27}&limit=200&q=${encodeURIComponent(wordOld)}`)))).json();
+      const shownHere = (await one<{ n: number; old: number }>(
+        `SELECT count(*) FILTER (WHERE w.page_type IS DISTINCT FROM 'cart')::int AS n, count(*) FILTER (WHERE w.capture_id=$2)::int AS old FROM wall_shown w WHERE w.host=$1`, [host27, oldCapture]))!;
+      const hostFacet = (wall27.facets?.host as { value: string; count: number }[] | undefined)?.find((f) => f.value === host27)?.count;
+      check("the wall, search and facet counts hold none of the old capture's blocks", shownHere.old === 0 && (wall27.items as { id: string }[]).every((b) => !oldIds.has(b.id))
+        && (search27.items as { id: string }[]).every((b) => !oldIds.has(b.id)) && wall27.total === shownHere.n && (hostFacet === undefined || hostFacet === shownHere.n),
+        JSON.stringify({ shownHere, total: wall27.total, hostFacet, search: search27.total }));
+      const mcp27 = await mcpData.findBlocks({ filters: { host: [host27] }, tags: {}, limit: 200, offset: 0, full: false, origin: base });
+      const mcpSearch27 = await mcpData.findBlocks({ query: wordOld, filters: { host: [host27] }, tags: {}, limit: 200, offset: 0, full: false, origin: base });
+      check("the MCP's block lists and its search hold none of them", mcp27.items.length > 0 && mcp27.items.every((b) => !oldIds.has(b.id)) && mcpSearch27.items.every((b) => !oldIds.has(b.id)));
+      const site27 = await (await siteRoute23.GET(req(afresh(`/api/sites/${host27}`)), ctx({ host: host27 }))).json();
+      const sitePages27 = (site27.pages as { url: string }[]).map((p) => p.url);
+      const oldAddress = ((await (await sitePageRoute.GET(req(afresh(`/api/sites/${host27}/page?url=${encodeURIComponent(oldUrl)}`)), ctx({ host: host27 }))).json()).desktop as { id: string }[]).map((b) => b.id);
+      const flow27 = await design.storeFlow(host27, "desktop");
+      const mcpStore27 = await mcpData.getStore(host27, base);
+      check("the store's page lists the new address and not the old one; the old address's page view shows the new capture",
+        sitePages27.includes(queryUrl) && !sitePages27.includes(oldUrl) && oldAddress.length === newBlocks.length && oldAddress.every((id) => !oldIds.has(id))
+          && !JSON.stringify(flow27).includes(oldCapture) && !(mcpStore27?.pages ?? []).some((p) => p.url === oldUrl), JSON.stringify({ sitePages27, old: oldAddress.length }));
+
+      // The time machine: a user sees that the page changed, never the replaced pictures; staff see them.
+      const history27 = await (await historyRoute.GET(req(`/api/blocks/${x27.id}/history`, { cookie: customer }), ctx({ id: x27.id }))).json();
+      const staffHistory = await (await historyRoute.GET(req(`/api/blocks/${x27.id}/history`, { cookie: staff }), ctx({ id: x27.id }))).json();
+      type Cap27 = { block: { id: string } | null; fullPage: unknown; withheld?: boolean };
+      const withheld = (history27.captures as Cap27[]).filter((c) => c.withheld);
+      check("the time machine lists the replaced capture's date for users with no picture of it, and shows it to staff",
+        history27.blockId === y27 && (history27.captures as Cap27[])[0]?.block?.id === y27 && withheld.length >= 1 && withheld.every((c) => c.block === null && c.fullPage === null)
+          && !JSON.stringify(history27).includes(x27.id) && (staffHistory.captures as Cap27[]).some((c) => c.block?.id === x27.id && !c.withheld), JSON.stringify(history27).slice(0, 300));
+
+      // Taken down, the old page comes back, under its own address: the replacement holds in both directions.
+      let down27 = await decideCapture(capB.id, { decision: "reject", note: "Blur missed a name" });
+      if (down27.http === 409) down27 = await decideCapture(capB.id, { decision: "reject", note: "Blur missed a name", confirm: (down27.checks as { code: string }[]).map((k) => k.code) });
+      const back27 = await open27(x27.id);
+      const boardBack = await (await boardRoute.GET(req(`/api/boards/${board27.id}`, { cookie: customer }), ctx({ id: board27.id }))).json();
+      check("taking the new capture down shows the old page again, its blocks open, and the board shows them again",
+        down27.status === "rejected" && down27.note.includes(`again (under ${oldUrl})`) && (await liveOf(oldUrl)) === oldCapture && (await liveOf(queryUrl)) === null
+          && back27.status === 200 && boardBack.items?.[0]?.block?.id === x27.id && (await open27(y27)).status === 404 && (await one<{ n: number }>("SELECT live_capture_drift() AS n"))!.n === 0,
+        JSON.stringify({ down: down27.note, status: back27.status }));
     }
   }
 } catch (error) {
