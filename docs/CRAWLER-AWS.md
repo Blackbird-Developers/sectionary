@@ -31,6 +31,7 @@ does three things:
 | Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
 | The day's A/B tests pass, then a capture of each new test, pinned versions included (`docs/AB-PINNING.md`) | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture --pin` |
+| Picture the tests people answered "Can picture" on /review/ab, on the pages they gave (after the day's pass) | `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json` |
 | What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
 
