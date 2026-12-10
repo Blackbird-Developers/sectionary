@@ -1,7 +1,7 @@
 "use server";
 
 import { currentUser } from "@/server/auth";
-import { dataSummary, deleteAccount, DeletionError, deletionsOf, liveSubscription, userData, userIdByEmail } from "@/server/account-deletion";
+import { dataSummary, deleteAccount, DeletionError, deletionsOf, liveSubscription, tellDeleted, userData, userIdByEmail } from "@/server/account-deletion";
 import { userById } from "@/server/accounts";
 
 // Staff: requests to see or delete an account that come by email (DEL-06, DEL-07). Every action asks for staff on
@@ -71,6 +71,7 @@ export async function deleteByStaff(_prev: LookupState, form: FormData): Promise
     if (!user || user.email.toLowerCase() !== email) return { status: "error", message: "That account has changed. Look it up again.", email };
     const outcome = await deleteAccount(user, { kind: "staff", staffId: staff.id });
     if (outcome === "live_subscription") return { status: "error", message: "This account's plan is still running. It has to be cancelled in Paddle first.", email };
+    await tellDeleted(user.email, "staff");
     return { status: "deleted", email };
   } catch (error) {
     return fail(error, email);

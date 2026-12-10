@@ -1,6 +1,9 @@
 import { createHash, createHmac } from "node:crypto";
 import type { SessionUser } from "@/server/accounts";
 import { authDatabase as database } from "@/server/db";
+import { emailConfigured, maskEmail, sendEmail } from "@/server/email";
+import { accountDeletedEmail } from "@/lib/account-emails";
+import { CONTACT_EMAIL } from "@/lib/site";
 
 // Deleting an account (migration 40, docs/ACCOUNT-DELETION.md). The work is the database's delete_user(), in one
 // transaction. This file computes the fingerprints the deletion log keeps instead of the address and the Paddle
@@ -93,4 +96,17 @@ export function dataSummary(data: Record<string, unknown>): { label: string; cou
     { label: "Billing notices (stay, without their content)", count: n("billing_events") },
     { label: "Waitlist entry", count: data.waitlist ? 1 : 0 },
   ];
+}
+
+/**
+ * The email after a delete ("Your Blimp account is deleted"), when the app sends its own email (email.ts). Never
+ * fails the delete: the account is already gone, so a refused send is logged (address masked) and dropped.
+ */
+export async function tellDeleted(email: string, by: DeletedBy["kind"]): Promise<void> {
+  if (!emailConfigured() || !email) return;
+  try {
+    await sendEmail({ to: email, ...accountDeletedEmail(by, CONTACT_EMAIL) });
+  } catch (error) {
+    console.error("[account deletion] the email after the delete failed", maskEmail(email), error instanceof Error ? error.message : error);
+  }
 }

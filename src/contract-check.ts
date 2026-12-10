@@ -7,8 +7,9 @@ import type { CrawlerMoment } from './moments.js';
 import type { clipAction, RawClip } from './clips.js';
 import type { BlockStyleC, OutlineNodeC, PageStylesC } from './style-script.js';
 import type { CaptureSettings } from './capture-page.js';
-import type { BlockStyle, ManifestAbVersion, ManifestBlock, ManifestCapture, ManifestMoment, ManifestPage, ManifestSite, OutlineNode, PageStyles } from '../web/src/contracts/manifest.js';
+import type { BlockStyle, ManifestAbPage, ManifestAbVersion, ManifestBlock, ManifestCapture, ManifestMoment, ManifestPage, ManifestSite, OutlineNode, PageStyles } from '../web/src/contracts/manifest.js';
 import type { CrawlerAbVersion } from './ab-versions.js';
+import type { CrawlerAbPage } from './ab-page-versions.js';
 import type { observeStore } from './ab-observe.js';
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 
@@ -33,3 +34,5 @@ export const _outline = (o: OutlineNodeC): OutlineNode => o;
 export const _abObservation = (o: Awaited<ReturnType<typeof observeStore>>): AbObservation | null => o;
 // Pictures of each version of an A/B test (src/ab-versions.ts): what the capture writes under the manifest's abVersions.
 export const _abVersion = (v: CrawlerAbVersion): ManifestAbVersion => v;
+// The first screen of each version's page, for a test whose versions are other pages (src/ab-page-versions.ts): abPages.
+export const _abPage = (v: CrawlerAbPage): ManifestAbPage => v;

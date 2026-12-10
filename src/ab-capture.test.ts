@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import type { CaptureAsk } from './ab-capture-plan.js';
-import { archiveRoot, knownPages, nextSteps, settleCapture } from './ab-capture.js';
+import { archiveRoot, catalogPages, knownPages, nextSteps, settleCapture } from './ab-capture.js';
 import type { PageResult } from './capture-page.js';
 
 const HOST = 'shop.test';
@@ -75,6 +75,24 @@ test('a capture that pictured the test takes the page\'s place; the last one mov
   }
 });
 
+test('a survey keeps nothing, not even a capture that pictured the test; its lines say so', async () => {
+  const s = await scratch();
+  try {
+    await page(path.join(s.out, HOST, 'home'), ask.url, 'first');
+    const day = '2026-12-07';
+    await page(path.join(s.staging, HOST, 'home'), ask.url, 'surveyed', [version('a', 'versions/d-01-x-1.jpg'), version('b', 'versions/d-01-x-2.jpg')]);
+    const r = await settleCapture({ out: s.out, staging: s.staging, day, ask, result: result(), error: null, when: new Date(`${day}T10:00:00.000Z`), survey: true });
+    assert.equal(r.kept, false);
+    assert.equal(r.dir, null);
+    assert.deepEqual(r.lines.map((l) => [l.kept, l.survey]), [[false, true]]);
+    assert.equal(await readFile(path.join(s.out, HOST, 'home', 'mark.txt'), 'utf8'), 'first');
+    assert.equal(existsSync(path.join(s.staging, HOST, 'home')), false);
+    assert.equal(existsSync(path.join(archiveRoot(s.out), `replaced-${day}`)), false);
+  } finally {
+    await s.done();
+  }
+});
+
 test('a capture that pictured nothing, failed or never started is thrown away: the page keeps its last capture', async () => {
   const s = await scratch();
   try {
@@ -116,4 +134,18 @@ test('what to run next names the pages kept, from the repository root and from p
     `npm run import -- ../data/${HOST}/pages-summer --run "ab-capture 2026-12-07"`,
     `npm run import -- "../my data/${HOST}/home" --run "ab-capture 2026-12-07"`,
   ]);
+});
+
+test('catalogue pages: none looked up for a store whose product and collection pages Blimp has, or with no pinned test', async () => {
+  const polite = { fetch: () => { throw new Error('looked up'); }, allowed: () => { throw new Error('looked up'); } } as never;
+  const script = { kind: 'script' as const };
+  const e = { id: 'e1', name: null, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [], audience: { countries: [], excludedCountries: [], devices: [], rules: [] },
+    variations: [{ id: 'a', name: 'A', control: true, share: 50, changes: [] }, { id: 'b', name: 'B', control: false, share: 50, changes: [script] }] };
+  const o = { host: 'shop.test', observedAt: '2026-12-09T08:00:00.000Z', status: 'ok' as const, pageUrl: 'https://shop.test/', toolsSeen: ['intelligems'],
+    reading: { tool: 'intelligems' as const, build: null, scriptUrl: 'x', configHash: 'x', config: {}, experiments: [e], traces: [] } };
+  const known = [{ host: 'shop.test', url: 'https://shop.test/products/robe', shots: [] }, { host: 'shop.test', url: 'https://shop.test/collections/tops', shots: [] }];
+  assert.deepEqual(await catalogPages(polite, [o as never], known), []);
+  // No pinned test (its versions are classes only): nothing looked up either.
+  const classes = { ...o, reading: { ...o.reading, experiments: [{ ...e, variations: e.variations.map((v) => ({ ...v, changes: v.control ? [] : [{ kind: 'class' as const, on: 'html' as const, className: 'x' }] })) }] } };
+  assert.deepEqual(await catalogPages(polite, [classes as never], []), []);
 });

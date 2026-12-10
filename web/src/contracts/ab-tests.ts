@@ -113,7 +113,12 @@ export type AbChange =
   | { kind: "redirect"; from: string | null; to: string | null }
   /** Shows another theme, or another template of a page. */
   | { kind: "theme"; theme: string | null }
-  | { kind: "template"; template: string | null }
+  /**
+   * `template` is the kind of page (Shopify's template type: index, page, product). `view` (additive) is the
+   * template the version shows, as Shopify's `?view=` takes it ("biotic-5rw-v2" for page.biotic-5rw-v2.json); null for
+   * the page's usual template, absent on readings written before it existed.
+   */
+  | { kind: "template"; template: string | null; view?: string | null }
   /** Changes prices, shipping or an offer. Recorded only: the brief holds these back from every screen. */
   | { kind: "price" }
   | { kind: "shipping" }

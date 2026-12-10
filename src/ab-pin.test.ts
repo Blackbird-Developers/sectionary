@@ -6,10 +6,11 @@ import assert from 'node:assert/strict';
 import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/src/contracts/ab-tests.js';
 import { pinnableTests } from './ab-capture-plan.js';
 import {
-  audienceRule, chooseChanged, dealtVersion, holdsHint, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, previewBarFlagLines, samePage, testHints, type BlockLook,
+  audienceRule, chooseChanged, dealtVersion, floats, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
+  pinViewports, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
 } from './ab-pin.js';
-import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked } from './ab-tools.js';
+import type { ReportSeen } from './ab-guard.js';
+import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked, previewMarkOf, reportEvents } from './ab-tools.js';
 
 const NOBODY = { countries: [], excludedCountries: [], devices: [], rules: [] };
 /** A live content test of two versions; the second changes what `change` says (a text edit unless told). */
@@ -112,6 +113,143 @@ test("a report of the visit is a preview's only when it says so, every time it s
   assert.equal(previewMarked(null), false);
   assert.equal(previewMarked(''), false);
   assert.equal(previewMarked('\u0000binary'), false);
+});
+
+test('a report that lacks the mark says why: says not a preview, no mark, not readable, no body', () => {
+  assert.equal(previewMarkOf(JSON.stringify({ Detail: { eventType: 'page_view', preview: 'true' } })), 'preview');
+  assert.equal(previewMarkOf(JSON.stringify({ Detail: { eventType: 'page_view', preview: 'false' } })), 'not-preview');
+  assert.equal(previewMarkOf(JSON.stringify([{ preview: 'true' }, { preview: 'false' }])), 'not-preview');
+  assert.equal(previewMarkOf(JSON.stringify({ Detail: { eventType: 'heartbeat' } })), 'no-mark');
+  assert.equal(previewMarkOf('eventType=heartbeat'), 'no-mark');
+  assert.equal(previewMarkOf('eventType=page_view&preview=true'), 'preview');
+  assert.equal(previewMarkOf('\u0000binary'), 'unreadable');
+  assert.equal(previewMarkOf('{"cut off'), 'unreadable');
+  assert.equal(previewMarkOf(null), 'no-body');
+  assert.equal(previewMarkOf('  '), 'no-body');
+  assert.equal(previewMarkOf(null, 'https://api.intelligems.io/v3/track?preview=true'), 'preview', 'the mark in the address');
+  assert.equal(previewMarkOf(null, 'https://api.intelligems.io/v3/track?preview=false'), 'not-preview');
+  // The kinds of event a report names, and nothing else out of it.
+  assert.deepEqual(reportEvents(JSON.stringify({ Detail: { eventType: 'page_view', email: 'a@b.test' } })), ['page_view']);
+  assert.deepEqual(reportEvents(JSON.stringify([{ event: 'a' }, { type: 'b' }, { event_type: 'c' }, { name: 'Jane Doe' }])), ['a', 'b', 'c']);
+  assert.deepEqual(reportEvents(JSON.stringify({ payload: JSON.stringify({ eventType: 'inner' }) })), ['inner']);
+  assert.deepEqual(reportEvents('eventType=heartbeat&preview=true'), ['heartbeat']);
+  assert.deepEqual(reportEvents(JSON.stringify({ eventType: 'has spaces, so not an event name' })), []);
+  assert.deepEqual(reportEvents(null), []);
+});
+
+const seen = (mark: ReportSeen['mark'], events: string[], how: ReportSeen['how'] = 'route'): ReportSeen =>
+  ({ mark, where: 'api.intelligems.io/v3/track', method: 'POST', how, type: 'application/json', bytes: 120, events });
+
+test('a pinned visit is used when every page view says preview; consent and tracking reports may go without the mark', () => {
+  // Gruns, 9 Dec 2026: 3 page views marked, 27 consent and tracking reports with no preview field at all.
+  const gruns = [seen('preview', ['page_view']), seen('no-mark', ['consent']), seen('no-mark', ['custom_event', 'track', 'scrollDepth']), seen('preview', ['page_view'])];
+  assert.equal(reportsCheck(gruns), null);
+  assert.equal(reportStops(gruns[1]), null);
+  // A page view with no mark, one that says it is not a preview, one the guard could not read: each stops it.
+  assert.equal(reportsCheck([...gruns, seen('no-mark', ['page_view'])]), '1 of 5 report(s) of the visit not marked as a preview (1 a page view with no preview mark)');
+  assert.equal(reportsCheck([...gruns, seen('not-preview', ['consent'])]), '1 of 5 report(s) of the visit not marked as a preview (1 says it is not a preview)');
+  assert.equal(reportsCheck([...gruns, seen('unreadable', [])]), '1 of 5 report(s) of the visit not marked as a preview (1 not readable as JSON or a form)');
+  assert.equal(reportsCheck([...gruns, seen('no-body', [])]), '1 of 5 report(s) of the visit not marked as a preview (1 with no body the browser could hand over)');
+  assert.equal(reportsCheck([...gruns, seen('no-mark', [])]), '1 of 5 report(s) of the visit not marked as a preview (1 with no preview mark and no kind of event named)');
+  assert.equal(reportStops(seen('no-mark', ['PageView'])), 'a page view with no preview mark', 'however the page view is spelled');
+  // Nothing marked at all, or nothing to read: stops.
+  assert.equal(reportsCheck([seen('no-mark', ['consent']), seen('no-mark', ['track'])]), 'none of the 2 report(s) of the visit marked as a preview');
+  assert.equal(reportsCheck([]), "no report of the visit to read the preview mark from (the tool's script may have changed)");
+});
+
+test('a visit\'s reports in one line for the survey: marked, another kind with no field, stopping and why', () => {
+  const gruns = [seen('preview', ['page_view']), seen('no-mark', ['consent']), seen('no-mark', ['custom_event', 'track']), seen('preview', ['page_view'])];
+  assert.equal(reportsLine(gruns), 'reports: 4, 2 marked as a preview, 2 of another kind with no preview field, 0 stopping');
+  assert.equal(reportsLine([...gruns, seen('no-mark', ['page_view']), seen('no-body', [])]), 'reports: 6, 2 marked as a preview, 2 of another kind with no preview field, 2 stopping (page_view, no event named)');
+});
+
+test('a bar under a name we do not know floats over the page; a section in its flow is the page\'s own', () => {
+  for (const position of ['fixed', 'sticky', 'absolute']) assert.equal(floats({ position }), true, position);
+  // Gruns, 9 Dec 2026: the buy box a test changes, static, 2128 pixels tall.
+  for (const position of ['static', 'relative']) assert.equal(floats({ position }), false, position);
+});
+
+test("a bar under a name we do not know: named after the tool, or across half the screen; never a small button or the capture's own", () => {
+  const c = (over: Partial<BarCandidate>): BarCandidate => ({ selector: '#x', position: 'fixed', box: '0,0 1280x48', z: '9', text: '', named: true, tool: false, wide: true, ...over });
+  const none = new Set<string>();
+  assert.equal(unknownBar(c({}), none), true, 'a wide bar named like a preview');
+  assert.equal(unknownBar(c({ tool: true, wide: false, box: '0,0 120x40' }), none), true, 'named after the tool, however small');
+  // Magic Mind, 9 Dec 2026: the chat bubble, fixed, 90x90.
+  assert.equal(unknownBar(c({ selector: '#kodif-chat-widget', wide: false, box: '1346,806 90x90' }), none), false);
+  assert.equal(unknownBar(c({ named: false }), none), false, 'not named like the bar');
+  assert.equal(unknownBar(c({ position: 'static' }), none), false, "in the page's flow");
+  assert.equal(unknownBar(c({}), new Set(['#x'])), false, "the capture's own page has it");
+});
+
+test('a survey never stops; its table lists every visit, PASS or FAIL with every check, and counts by check', () => {
+  const run = new PinRun(8, new Map(), true);
+  run.stop('reports: 1 of 4 report(s) of the visit not marked as a preview');
+  assert.equal(run.stopped, null);
+  assert.equal(run.visitsLeft('shop.test'), 8);
+  const at = { host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const };
+  run.noteSurvey({ ...at, what: 'version 1 of 2', problems: [], details: ['reports: 4, 4 marked as a preview, 0 of another kind with no preview field, 0 stopping'] });
+  run.noteSurvey({ ...at, what: 'version 2 of 2', problems: ['bar: preview bar not removed: 1 element(s) named like the preview bar', 'reports: 1 of 4 report(s)'], details: ['may be the bar: #x · fixed · 0,0 1440x40'] });
+  run.noteSurvey({ ...at, what: 'which blocks', problems: [], details: ['1 block(s) the test changes would be pictured'] });
+  run.noteSurvey({ host: 'other.test', url: 'https://other.test/\n::error::x', vp: 'mobile', what: 'version 1 of 2', problems: ['reports: none of the 2 report(s) of the visit marked as a preview'], details: [] });
+  const lines = surveyLines(run.surveyed);
+  assert.equal(lines[0], '::notice title=Pinning survey::3 pinned visit(s) on 2 store(s): 1 passed every check, 2 failed one or more. The end of the log lists every check.');
+  assert.ok(lines.includes('  https://shop.test/ (desktop)'));
+  assert.ok(lines.includes('    version 1 of 2: PASS'));
+  assert.ok(lines.some((l) => l.startsWith('    version 2 of 2: FAIL bar: preview bar not removed') && l.includes(' | reports: 1 of 4')));
+  assert.ok(lines.includes('      may be the bar: #x · fixed · 0,0 1440x40'));
+  assert.ok(lines.includes('    which blocks: PASS'));
+  assert.equal(lines.at(-1), '  Failed, by check: bar 1 time(s) on 1 store(s); reports 2 time(s) on 2 store(s)');
+  // Whatever a store's page holds never starts a line or breaks one.
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
+  assert.equal(surveyLines([]).at(-1), '  No pinned test was surveyed.');
+  // Not a survey: one failed check stops the run, every store included.
+  const real = new PinRun(8);
+  real.stop('why');
+  assert.equal(real.stopped, 'why');
+  assert.equal(real.visitsLeft('other.test'), 0);
+});
+
+test("a survey's pictures rows: the verdict instead of PASS, and the tests counted by verdict with their pages", () => {
+  const run = new PinRun(8, new Map(), true);
+  const at = { url: 'https://shop.test/', problems: [] as string[], what: 'pictures' };
+  run.noteSurvey({ ...at, host: 'shop.test', vp: 'desktop', what: 'version 1 of 2', details: [] });
+  run.noteSurvey({ ...at, host: 'shop.test', vp: 'desktop', details: ['block 3 (banner): version 2 differs in 4.2% of the picture'], verdict: '1 block(s) look different between the versions on screen and the reading saw no change', pixels: 'unseen' });
+  run.noteSurvey({ ...at, host: 'shop.test', vp: 'mobile', details: [], verdict: 'no block looks different between the versions on screen', pixels: 'same' });
+  run.noteSurvey({ ...at, host: 'other.test\n::error::x', vp: 'desktop', details: [], verdict: 'no block looks different between the versions on screen', pixels: 'same' });
+  const lines = surveyLines(run.surveyed);
+  assert.ok(lines.includes('    pictures: 1 block(s) look different between the versions on screen and the reading saw no change'));
+  assert.ok(lines.includes('      block 3 (banner): version 2 differs in 4.2% of the picture'));
+  assert.ok(!lines.some((l) => l === '    pictures: PASS'));
+  // Not a visit: the counts at the top are the visits'.
+  assert.ok(lines[0].includes('::1 pinned visit(s) on 2 store(s): 1 passed every check'));
+  const at2 = lines.indexOf('  Pictures compared, by test (3):');
+  assert.ok(at2 > 0);
+  assert.deepEqual(lines.slice(at2 + 1), [
+    '    a block looks different on screen and the reading saw no change: 1 (shop.test desktop)',
+    '    no block looks different on screen: 2 (shop.test mobile, other.test ::error::x desktop)',
+  ]);
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
+});
+
+test('reports not all marked: flagged once, every report listed with why, never its body', () => {
+  const reports = [seen('preview', ['page_view']), seen('no-mark', ['heartbeat']), seen('preview', ['page_view'], 'list'), seen('no-body', [], 'list'), seen('no-mark', ['page_view', 'x\n::error::y'])];
+  assert.equal(unmarkedSummary(reports), '1 with no body the browser could hand over, 1 a page view with no preview mark');
+  const reason = reportsCheck(reports)!;
+  assert.equal(reason, '2 of 5 report(s) of the visit not marked as a preview (1 with no body the browser could hand over, 1 a page view with no preview mark)');
+  const run = new PinRun(8);
+  const flag = { host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason, reports };
+  run.flagReports(flag);
+  run.flagReports({ ...flag, host: 'other.test' });
+  assert.equal(run.reports?.host, 'shop.test', 'the first flag is kept');
+  const lines = previewReportLines(run.reports!);
+  assert.ok(lines[0].startsWith('::warning title=Reports not marked as a preview::shop.test (desktop): pinning stopped because'));
+  assert.ok(lines.some((l) => l === `  Why:   ${reason}`));
+  assert.ok(lines.some((l) => l.includes('1. marked as a preview · POST api.intelligems.io/v3/track · stopped by the route · application/json · 120 bytes · events: page_view')));
+  assert.ok(lines.some((l) => l.includes('2. no preview field, allowed: not a page view · POST api.intelligems.io/v3/track · stopped by the route') && l.includes('events: heartbeat')));
+  assert.ok(lines.some((l) => l.includes("4. STOPS: with no body the browser could hand over · POST api.intelligems.io/v3/track · stopped by the browser's list")));
+  assert.ok(lines.some((l) => l.includes('5. STOPS: a page view with no preview mark')));
+  // Whatever a report holds never starts a line or breaks one.
+  for (const l of lines.slice(1)) assert.ok(!l.startsWith('::') && !l.includes('\n'), l);
 });
 
 test('a visit is kept only on the page asked for', () => {
@@ -231,8 +369,8 @@ test('a preview bar that was not removed: flagged once, as an annotation and a l
   const flag = {
     host: 'shop.test', url: 'https://shop.test/', vp: 'desktop' as const, reason: "1 element(s) named like the preview bar that the capture's own page did not have",
     candidates: [
-      { selector: '#shop-preview-strip', position: 'fixed', box: '0,0 1280x48', z: '99999', text: 'Intelligems preview\n::error::not a command', named: true },
-      { selector: 'div.sticky-header', position: 'sticky', box: '0,0 1280x90', z: '10', text: '', named: false },
+      { selector: '#shop-preview-strip', position: 'fixed', box: '0,0 1280x48', z: '99999', text: 'Intelligems preview\n::error::not a command', named: true, tool: true, wide: true },
+      { selector: 'div.sticky-header', position: 'sticky', box: '0,0 1280x90', z: '10', text: '', named: false, tool: false, wide: true },
     ],
   };
   run.flagBar(flag);

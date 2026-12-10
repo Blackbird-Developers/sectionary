@@ -73,6 +73,18 @@ width is captured as usual.
   offer, redirect, theme or template test, live both in the day's tests pass
   and in the configuration the captured page itself loaded. One pinned test a
   page.
+- **Which page.** The first page the test's rules certainly take in: the
+  store's home page, the pages Blimp captured before, a few product and
+  collection pages from the store's catalogue when Blimp has none
+  (`src/ab-capture.ts catalogPages`), then a page the rules name: exactly, by
+  the start of its path ("contains /products/<handle>", "starts-with
+  /pages/<handle>"), or a product by the end of its address ("ends-with
+  <handle>" is `/products/<handle>`). A path rule given as a whole address is
+  read as its path, and a rule of the tool's own with nothing in it says
+  nothing. When a pinned try finds the test changes no block of its page, the
+  next try goes to another page it runs on and that try is not one of the
+  test's two; a test is tried on four pages at most (Ben, 9 December 2026,
+  after the survey found nine stores whose change was not on the home page).
 - **Audience.** A device rule picks the widths visited. Any other rule (a
   country, a country left out, anything else) is never got round: the test is
   written to the ledger as skipped, with the rule as the reason.
@@ -87,13 +99,26 @@ width is captured as usual.
 - **Before a visit.** The tool's script the captured page loaded must still read
   `ig-preview` and `igTg` and still put a preview mark in its reports, or the
   test is not visited ("script changed").
-- **During a visit.** Every report of the visit the guard stops must carry the
-  preview mark, at least one must be seen, `igTg` must be gone from the address,
-  and no preview bar may be left on the page. A bar by one of the names in
+- **During a visit.** The reports of the visit the guard stops must show a
+  preview: at least one marked, every page view marked, none that says it is
+  not a preview and none the guard could not read. Other kinds of report
+  (consent, tracking events) never carry the mark and may go without it: on
+  Gruns, 9 December 2026, the 3 page views of a pinned visit were marked and
+  its 27 consent and tracking reports had no preview field at all, and none
+  said "not a preview". `igTg` must be gone from the address, or the
+  visit's reports must be marked as a preview, which the script does only for
+  a version it read from the address (Ben, 9 December 2026: Aurabora's script
+  leaves `igTg` where it is, and its reports were marked; the log says so).
+  No preview bar may be left on the page. A bar by one of the names in
   `src/ab-tools.ts` is hidden; one that will not hide fails. When none by those
   names is there, something named like the bar ("intelligems", "preview",
-  "ig-") that the capture's own page did not have is taken for a bar under a
-  name we do not know, and fails too. No bar at all is clean: the first real
+  "ig-") that floats over the page (fixed, sticky or laid over it), that
+  the capture's own page did not have, and that is named after the tool itself
+  or spans at least half the screen's width is taken for a bar under a name we
+  do not know, and fails too. A small button is the store's own: on Magic Mind,
+  9 December 2026, a 90 by 90 chat button stopped every visit. A section in the page's flow never counts: on
+  Gruns, 9 December 2026, it was the buy box the test changes, which only
+  one version shows and which carries a name like the tool's. No bar at all is clean: the first real
   run (9 December 2026) found none on the stores it visited, and Ben chose
   that. The bar is looked for again just before the pictures, for one that
   arrives late. Every block picture also makes fixed bars outside the block
@@ -111,6 +136,45 @@ width is captured as usual.
   and into `PREVIEW_WIDGET_SELECTORS` in `src/ab-tools.ts` so later runs know
   it. Never name a store's own bar or header there: it would be hidden from
   the pictures.
+- **Reports not marked.** When some of a visit's reports do not say preview,
+  the run ends with a flag too (Ben, 9 December 2026, after Ilia: 3 of 6
+  reports not marked): a warning on the run's page, and at the end of the log
+  every report of that visit, in the order the guard stopped it, with what it
+  says about preview and whether it stopped the visit (marked; no preview
+  field, allowed; or STOPS: a page view with no preview mark, says it is not a
+  preview, not readable, no body, no kind of event named), its address without
+  the query, which layer stopped it, its content type, its size and the kinds
+  of event it names. Never its body. "Says it is not a preview" means the tool
+  counted the visit as a shopper's.
+- **A survey.** `ab-capture --survey` (Ben, 9 December 2026: one run that
+  shows every problem at once, instead of one a run) visits every pinned test
+  not pictured yet, a test tried today or given up too, and runs every check
+  of every visit without stopping at a failed one: every version is visited,
+  and once all were seen, which blocks would be pictured. It ends with a table
+  (a notice on the run's page, then each page, each visit PASS or FAIL with
+  every check that failed, the reports in one line, what may be a bar, and how
+  often each check failed). Nothing is kept: no picture, no version. Its ledger
+  lines say `survey` and are never tries; their visits and pages still count
+  against the store's day (eight pinned visits, two pages, a page visited
+  again that day not counted twice). The guard stops every report as always,
+  so no survey visit counts in a store's test.
+- **A survey's pictures.** Every block of the page (up to 30, those that read
+  differently from the capture first) is pictured in each version, in a survey
+  and in a pinned run alike, version 1's twice at least five seconds apart, and
+  once every version was seen the pictures are compared pixel by pixel with
+  version 1's (`src/ab-pixels.ts`; Ben, 9 December 2026, after the survey found
+  nine stores whose test changed no block by the reading). The reading of a
+  block (its text, its pictures' addresses, the colours and fonts of its
+  headings, buttons and links) misses a size, spacing, a border, a background
+  picture or a photo swapped under the same address; the pictures do not. Each
+  test gets a "pictures" row: a block looks different on screen and the reading
+  saw no change, the reading saw it too, only a block that changes on its own
+  (a slideshow, a countdown) differs, or no block looks different, so the
+  change is not on this page or not shown until someone does something (a menu,
+  the cart, a pop-up). The row names the blocks that differ (at most six), how
+  much of each picture and where, and the end of the table counts the tests by
+  verdict. A survey's pictures are never kept, and the people in them are not
+  blurred.
 - **Which blocks.** The blocks of the pinned page are matched to the capture's
   (same type, nearest place), and each is read as it looks: its text with any
   clock's digits masked, its pictures by file name, its style. Blocks that
@@ -120,6 +184,41 @@ width is captured as usual.
   be told, the test is left alone rather than guessed. The version the capture
   was dealt is marked `captured` only when exactly one version looks like it,
   and its picture is a copy of the capture's own.
+- **Which blocks, by their pictures.** When the reading finds no block the
+  test changes, the blocks are chosen by their pictures (`src/ab-pixels.ts`
+  `choosePictured`; Ben, 9 December 2026: Alya's badge, Aurabora's banner
+  height and Magic Mind's stars, which the reading missed). A block is chosen
+  when a version's picture looks different from version 1's, it does not change
+  on its own (version 1's two pictures look the same, or the versions differ in
+  size and version 1's size holds), it holds nothing another live test changes
+  (and what the test says it changes, when it says), and the capture's own
+  picture looks like one version's, so a slideshow stilled on another slide in
+  each visit is never taken for the test. At most two, the same rules as the
+  reading's for more than three. Every version's picture is its own visit's.
+  When none is chosen, the note adds why, and a test whose reading saw no
+  change is still sent to another page.
+- **Tests whose versions are other pages.** A redirect, a template or a theme
+  test changes no block: each version is another page (`src/ab-page-versions.ts`,
+  Ben, 9 December 2026). With `--pin`, such a test is asked for on the page it
+  runs on (a redirect's "from" page, the home page for its template or theme),
+  and after each width of that capture every version's page is opened by its
+  own address (the page itself, the redirect's destination, the page with
+  Shopify's `?view=<template>`, or with Shopify's theme preview), each in a
+  fresh browser with the testing tool's script kept off the page: no preview
+  link, no version dealt, nothing reported, and no check of the tool's to make.
+  Its first screen is pictured, with the people blurred, into the manifest's
+  `abPages` (`docs/CONTRACTS.md`). The importer files each as a version picture
+  of the page's first block at its width (`ab_version_shots`), so Blimp shows
+  it wherever it shows version pictures, under the same rules. robots.txt and the block list hold for every
+  address, and when one version's address is left out, no page of the test is
+  visited: Shopify's own robots.txt leaves out theme previews, so a theme test
+  is pictured only where a store allows them. Only the store's own addresses
+  (its host, its subdomains, the host its home page lands on); a page that
+  answers with an error or sends the browser on is not pictured. A template is
+  pictured only for the home page, the one page its kind names; a page or
+  product template runs on the pages that use it, which nothing read so far
+  says. The visits count against the store's eight a day, and one such test a
+  page, on a page with no pinned test. Never in a survey.
 - **People blurred.** Reviewers' names and photos, faces in testimonial and
   gallery sections and embedded posts are blurred in a pinned page before its
   pictures, exactly as in the capture's own (`src/people-blur.ts`,

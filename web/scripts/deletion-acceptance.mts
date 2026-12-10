@@ -14,9 +14,12 @@
 //  4. a Paddle notice arriving afterwards is stored without its body and makes no account;
 //  5. the same address signs up again and gets a fresh account; paying again under the old Paddle customer works;
 //  6. a live paid plan is refused until a cancellation is booked; a staff delete is logged as staff's;
-//  7. only the web app's role may call the functions.
+//  7. only the web app's role may call the functions;
+//  8. the delete code (migration 42): emailed in our own "Confirm deleting" email, stored only as a hash, works
+//     once, five wrong tries or 15 minutes end it; the "Your Blimp account is deleted" email follows a delete, and
+//     a refused send never fails it. Emails are caught in process (globalThis.blimpEmailTransport).
 // What it cannot prove: Supabase's real auth.users (that the migration role may delete from it; check once on the
-// real database, docs/ACCOUNT-DELETION.md) and the emails. Exit 0 when every check passes.
+// real database, docs/ACCOUNT-DELETION.md) and SES itself. Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
@@ -181,6 +184,62 @@ try {
     has_function_privilege('anon', 'delete_user(uuid, text, uuid, text, text)', 'EXECUTE') AS anon,
     has_function_privilege('authenticated', 'user_data(uuid)', 'EXECUTE') AS authed`);
   check("only the app's role may call them", grants.app_delete && grants.app_data && !grants.anon && !grants.authed, JSON.stringify(grants));
+
+  // ------------------------------------------------------------ 8. the delete code and the emails
+  const codes = await import("@/server/delete-codes");
+  const email = await import("@/server/email");
+  const sent: { to: string; subject: string; html: string; text: string }[] = [];
+  globalThis.blimpEmailTransport = async (e) => void sent.push(e);
+  check("app email on with a transport", email.emailConfigured());
+  const CLEO = "cleo@studio.test";
+  const cleo = await newUser(CLEO);
+  const codeFrom = (i: number) => sent[i]?.subject.match(/(\d{6})$/)?.[1] ?? "";
+  const rejects = async (fn: () => Promise<unknown>, pattern: RegExp) => {
+    try { await fn(); return false; } catch (error) { return error instanceof codes.DeleteCodeError && pattern.test(error.message); }
+  };
+
+  await codes.sendDeleteCode(cleo.id, CLEO);
+  const first = codeFrom(0);
+  check("code emailed to the account, as a delete code", sent.length === 1 && sent[0].to === CLEO && /^\d{6}$/.test(first)
+    && sent[0].text.includes("Confirm deleting your account") && !/sign-in code/i.test(sent[0].text));
+  const [stored] = await q<{ code_hash: string; attempts: number }>("SELECT code_hash, attempts FROM account_delete_codes WHERE user_id = $1", [cleo.id]);
+  check("only a hash of the code is stored", Boolean(stored) && !stored.code_hash.includes(first) && stored.code_hash.length > 20);
+  const wrongCode = first === "000000" ? "000001" : "000000";
+  check("a wrong code is refused", await rejects(() => codes.checkDeleteCode(cleo.id, wrongCode), /didn't match/));
+  check("the wrong try is counted", (await q<{ attempts: number }>("SELECT attempts FROM account_delete_codes WHERE user_id = $1", [cleo.id]))[0]?.attempts === 1);
+  check("the right code is accepted", !(await rejects(() => codes.checkDeleteCode(cleo.id, ` ${first.slice(0, 3)} ${first.slice(3)} `), /./)));
+  check("and works once", await rejects(() => codes.checkDeleteCode(cleo.id, first), /no code waiting/));
+
+  await codes.sendDeleteCode(cleo.id, CLEO);
+  const second = codeFrom(1);
+  for (let i = 0; i < codes.MAX_TRIES - 1; i++) await rejects(() => codes.checkDeleteCode(cleo.id, second === "000000" ? "000001" : "000000"), /./);
+  check("the last allowed wrong try ends the code", await rejects(() => codes.checkDeleteCode(cleo.id, second === "999999" ? "999998" : "999999"), /Too many wrong codes/)
+    && (await q("SELECT 1 FROM account_delete_codes WHERE user_id = $1", [cleo.id])).length === 0);
+  check("even the right code after that", await rejects(() => codes.checkDeleteCode(cleo.id, second), /no code waiting/));
+
+  await codes.sendDeleteCode(cleo.id, CLEO);
+  const third = codeFrom(2);
+  await q("UPDATE account_delete_codes SET expires_at = now() - interval '1 second' WHERE user_id = $1", [cleo.id]);
+  check("an expired code is refused", await rejects(() => codes.checkDeleteCode(cleo.id, third), /expired/));
+  check("a new request replaces the old code", await (async () => {
+    await codes.sendDeleteCode(cleo.id, CLEO);
+    await codes.sendDeleteCode(cleo.id, CLEO);
+    const older = codeFrom(3);
+    const newer = codeFrom(4);
+    return (older === newer || await rejects(() => codes.checkDeleteCode(cleo.id, older), /didn't match/))
+      && !(await rejects(() => codes.checkDeleteCode(cleo.id, newer), /./));
+  })());
+
+  await codes.sendDeleteCode(cleo.id, CLEO);
+  check("delete with a code waiting", (await deletion.deleteAccount(cleo, { kind: "self" })) === "deleted");
+  check("the waiting code goes with the account", (await q("SELECT 1 FROM account_delete_codes")).length === 0);
+  const before = sent.length;
+  await deletion.tellDeleted(CLEO, "self");
+  check("the email after the delete", sent.length === before + 1 && sent.at(-1)?.subject === "Your Blimp account is deleted"
+    && sent.at(-1)?.text.includes("You deleted your Blimp account.") === true);
+  globalThis.blimpEmailTransport = async () => { throw new Error("SES said no"); };
+  check("a refused send never fails the delete", await deletion.tellDeleted(CLEO, "staff").then(() => true, () => false));
+  globalThis.blimpEmailTransport = undefined;
 } catch (error) {
   console.error(error);
   failed++;

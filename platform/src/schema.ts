@@ -143,6 +143,12 @@ export const accountDeletions = pgTable("account_deletions", {
 }, (t) => [index("account_deletions_email_idx").on(t.emailFingerprint), index("account_deletions_customer_idx").on(t.paddleCustomerFingerprint),
   check("account_deletions_by_kind_check", sql`${t.byKind} IN ('self', 'staff')`),
   check("account_deletions_staff_named", sql`${t.byKind} = 'self' OR ${t.byUserId} IS NOT NULL`)]);
+// The code that confirms deleting an account (migration 42): a keyed hash, 15 minutes, one use, five tries.
+export const accountDeleteCodes = pgTable("account_delete_codes", {
+  userId: uuid("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }), codeHash: text("code_hash").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), attempts: integer("attempts").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 export const takedownRequests = pgTable("takedown_requests", { id: uuid("id").primaryKey().defaultRandom(), requesterUserId: uuid("requester_user_id").references(() => users.id, { onDelete: "set null" }), email: text("email").notNull(), host: text("host").notNull(), reason: text("reason").notNull(), status: text("status").notNull().default("pending"), resolvedAt: timestamp("resolved_at", { withTimezone: true }), ...timestamps }, (t) => [index("takedown_user_idx").on(t.requesterUserId), index("takedown_host_idx").on(t.host), index("takedown_status_idx").on(t.status)]);
 export const waitlist = pgTable("waitlist", { id: uuid("id").primaryKey().defaultRandom(), email: text("email").notNull(), source: text("source").notNull().default("landing"), referrer: text("referrer"), userAgent: text("user_agent"), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow() }, (t) => [uniqueIndex("waitlist_email_uidx").on(sql`lower(${t.email})`), index("waitlist_created_idx").on(t.createdAt)]);
 

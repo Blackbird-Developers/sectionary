@@ -52,12 +52,22 @@ export function isTestReport(u: URL): boolean {
 const isTrue = (v: unknown) => v === true || v === 1 || (typeof v === 'string' && /^(?:true|1)$/i.test(v.trim()));
 
 /**
- * Whether a report of a visit says the visit was a preview (AB-09, docs/AB-PINNING.md): in preview mode Intelligems
- * marks what it reports with `preview: "true"`. Read from the report's body (JSON, or a form) and its address, as the
- * guard stopped it; never sent. True only when it carries the mark and every copy of it says true: a report with no
- * mark, an unreadable one, or one that says false is not a preview's.
+ * What a report of a visit says about preview (AB-09, docs/AB-PINNING.md): in preview mode Intelligems marks what it
+ * reports with `preview: "true"`. Read from the report's body (JSON, or a form) and its address, as the guard stopped
+ * it; never sent.
+ *   preview      it carries the mark, and every copy of it says true
+ *   not-preview  it carries the mark, and a copy says false: the tool counted the visit as a shopper's
+ *   no-mark      readable (JSON or a form), with no preview field anywhere: perhaps another kind of report
+ *   unreadable   a body that is neither JSON nor a form
+ *   no-body      no body the browser could hand over, and no mark in the address
+ * Only `preview` is a preview's (previewMarked); the others say why not, for the log (Ben, 9 Dec 2026).
  */
-export function previewMarked(body: string | null | undefined, url?: string): boolean {
+export type PreviewMark = 'preview' | 'not-preview' | 'no-mark' | 'unreadable' | 'no-body';
+
+/** Whether a report of a visit says the visit was a preview: previewMarkOf says `preview`. */
+export const previewMarked = (body: string | null | undefined, url?: string): boolean => previewMarkOf(body, url) === 'preview';
+
+export function previewMarkOf(body: string | null | undefined, url?: string): PreviewMark {
   const found: unknown[] = [];
   const walk = (v: unknown, depth: number): void => {
     if (depth > 6 || v === null || v === undefined) return;
@@ -85,15 +95,18 @@ export function previewMarked(body: string | null | undefined, url?: string): bo
     }
   };
   const text = (body ?? '').trim();
+  let readable = false;
   if (text) {
-    let parsed = false;
     try {
       walk(JSON.parse(text), 0);
-      parsed = true;
+      readable = true;
     } catch {
       // not JSON
     }
-    if (!parsed && /(?:^|&)preview=/i.test(text)) found.push(...new URLSearchParams(text).getAll('preview'));
+    if (!readable && FORM.test(text)) {
+      readable = true;
+      found.push(...new URLSearchParams(text).getAll('preview'));
+    }
   }
   if (url) {
     try {
@@ -102,7 +115,55 @@ export function previewMarked(body: string | null | undefined, url?: string): bo
       // not an address
     }
   }
-  return found.length > 0 && found.every(isTrue);
+  if (found.length) return found.every(isTrue) ? 'preview' : 'not-preview';
+  if (!text) return 'no-body';
+  return readable ? 'no-mark' : 'unreadable';
+}
+
+/** A body sent as a form: it holds a name=value pair. */
+const FORM = /(?:^|&)[\w.%[\]-]+=/;
+/** The fields that name the kind of event a report is, and what such a name may look like. */
+const EVENT_KEY = /^(?:event_?type|event|type)$/i;
+const EVENT_NAME = /^[\w.:-]{1,40}$/;
+
+/**
+ * The kinds of event a report names (eventType, event_type, event, type: at most five), so the log can tell one kind
+ * of report from another. Nothing else is ever read out of a report.
+ */
+export function reportEvents(body: string | null | undefined): string[] {
+  const out = new Set<string>();
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 6 || out.size >= 5 || v === null || v === undefined) return;
+    if (typeof v === 'string') {
+      const t = v.trim();
+      if (/^[[{]/.test(t)) {
+        try {
+          walk(JSON.parse(t), depth + 1);
+        } catch {
+          // plain text
+        }
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        if (EVENT_KEY.test(k) && typeof x === 'string' && EVENT_NAME.test(x)) out.add(x);
+        else walk(x, depth + 1);
+      }
+    }
+  };
+  const text = (body ?? '').trim();
+  if (!text) return [];
+  try {
+    walk(JSON.parse(text), 0);
+  } catch {
+    if (FORM.test(text)) for (const [k, x] of new URLSearchParams(text)) if (EVENT_KEY.test(k) && EVENT_NAME.test(x)) out.add(x);
+  }
+  return [...out].slice(0, 5);
 }
 
 /**
