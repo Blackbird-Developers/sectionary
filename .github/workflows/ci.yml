@@ -115,5 +115,7 @@ jobs:
         working-directory: web
       - run: npm run deletion:acceptance
         working-directory: web
+      - run: npm run removal:acceptance
+        working-directory: web
       - run: npm test
         working-directory: platform
