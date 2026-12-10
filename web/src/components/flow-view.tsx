@@ -18,10 +18,11 @@ import { assetUrl } from "@/lib/data-source";
 import { loadPageBlocks, loadSiteView, wallSource } from "@/lib/load-blocks";
 import { labelFor, typeOf, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
 import { platformLabel } from "@/lib/stores";
-import { cartStateOf, flowOf, pageView, FLOW_STEPS, type CartState, type Flow, type FlowStep, type FlowStepType, type PageView, type Viewport } from "@/lib/flows";
+import { flowOf, pageView, FLOW_STEPS, type Flow, type FlowStep, type FlowStepType, type PageView, type Viewport } from "@/lib/flows";
 import { BackLink } from "@/components/back-link";
 import { SaveToBoard } from "@/components/save-to-board";
 import { BlockClip } from "@/components/block-clip";
+import { CartCover, CartRevealScope, CartVeil, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage, SiteView } from "@/lib/site-profile";
 
 /** From here up the screens share the row's width; below, the row scrolls sideways a screen at a time. */
@@ -165,6 +166,7 @@ export function FlowView({ host }: { host: string }) {
   const openStep = flow.steps.find((s) => s.type === open && s.pages.length > 0) ?? null;
 
   return (
+    <CartRevealScope key={host}>
     <div className="flex flex-col gap-5">
       <header className="flex flex-col gap-3">
         {/* Back to wherever the person came from (Flows, a search, the store); the store page when opened directly. */}
@@ -255,6 +257,7 @@ export function FlowView({ host }: { host: string }) {
         onLeave={() => savePlace(host, { y: window.scrollY, step: open, scroll: pageScroll.current })}
       />
     </div>
+    </CartRevealScope>
   );
 }
 
@@ -311,34 +314,6 @@ function StepBadge({ number, captured, className }: { number: number; captured: 
 }
 
 /**
- * What the cart step's page shows (lib/flows.ts cartStateOf): from the page's
- * blocks when the source has them, otherwise from one request for that page's
- * blocks. Null for every other step.
- */
-function useCartState(host: string, page: ProfilePage | null): CartState | "loading" | null {
-  const own = page ? (page.desktopBlocks.length ? page.desktopBlocks : page.mobileBlocks) : [];
-  const [fetched, setFetched] = useState<{ url: string; value: CartState } | null>(null);
-  const url = page?.url ?? null;
-  const needsFetch = Boolean(url) && own.length === 0 && (page?.blockCount ?? 0) > 0;
-  useEffect(() => {
-    if (!url || !needsFetch) return;
-    let alive = true;
-    loadPageBlocks(host, url).then(
-      ({ desktop, mobile }) => alive && setFetched({ url, value: cartStateOf(desktop.length ? desktop : mobile) }),
-      // Could not tell: show the page as before rather than hide it.
-      () => alive && setFetched({ url, value: "filled" }),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [host, url, needsFetch]);
-  if (!page) return null;
-  if (own.length) return cartStateOf(own);
-  if (!needsFetch) return "filled";
-  return fetched && fetched.url === page.url ? fetched.value : "loading";
-}
-
-/**
  * One screen of the strip: the step's name and number, then the top of its
  * page in a frame the shape of the viewport, then its path and block count.
  * The frame is a button into the viewer. A step with several pages (two
@@ -369,11 +344,14 @@ function StepScreen({
   // The frame follows the switch, not the capture: a desktop-only page still
   // sits in a phone frame on Mobile, with a note saying what it is.
   const mobile = viewport === "mobile";
-  // The cart step: a cart captured empty, or a store that sends /cart
-  // elsewhere, is "not available" in its own frame, and can still be shown.
+  // The cart step: a store that sends /cart elsewhere is "not available" in
+  // its own frame, and can still be shown. A real cart sits blurred under a
+  // note (components/cart-cover.tsx); a tap shows the empty cart.
   const cart = useCartState(host, step.type === "cart" ? page : null);
   const [showAnyway, setShowAnyway] = useState(false);
-  const unavailable = (cart === "empty" || cart === "not-a-cart") && !showAnyway;
+  const unavailable = cart === "not-a-cart" && !showAnyway;
+  const [cartShown, showCart] = useCartShown(page?.url ?? null);
+  const covered = (cart === "empty" || cart === "filled") && !cartShown;
 
   return (
     <article
@@ -421,16 +399,34 @@ function StepScreen({
         <Screen viewport={viewport} host={host} path={path ?? "/"} dashed>
           <span className="flex h-full flex-col items-center justify-center gap-2 p-5 text-center">
             <span className="text-[13px] font-medium">Not available</span>
-            <span className="max-w-48 text-[12px] text-muted-foreground">
-              {cart === "empty"
-                ? "This store's cart was empty when we visited. We only add a product where the store's robots.txt allows it."
-                : "This store's cart link opens another page, so there is no cart page to show."}
-            </span>
+            <span className="max-w-48 text-[12px] text-muted-foreground">This store&apos;s cart link opens another page, so there is no cart page to show.</span>
             <Button variant="ghost" size="sm" onClick={() => setShowAnyway(true)}>
-              {cart === "empty" ? "Show the empty cart" : "Show what it opens"}
+              Show what it opens
             </Button>
           </span>
         </Screen>
+      ) : covered ? (
+        cart === "filled" ? (
+          <Screen viewport={viewport} host={host} path={path ?? "/"}>
+            <Stack src={shown.full} blocks={shown.blocks} ratio={SCREEN_RATIO[viewport]} />
+            <CartVeil revealable={false} />
+          </Screen>
+        ) : (
+          <button
+            type="button"
+            onClick={showCart}
+            aria-label="We aren't allowed to show filled carts. Show the empty cart"
+            className={cn(
+              "group relative block w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+              mobile ? "rounded-[26px]" : "rounded-xl",
+            )}
+          >
+            <Screen viewport={viewport} host={host} path={path ?? "/"}>
+              <Stack src={shown.full} blocks={shown.blocks} ratio={SCREEN_RATIO[viewport]} />
+              <CartVeil />
+            </Screen>
+          </button>
+        )
       ) : (
         <button
           type="button"
@@ -708,6 +704,11 @@ function Window({
     return () => cancelAnimationFrame(frame);
   }, [ready, initialScroll]);
 
+  // A cart page stays blurred under its note until the person asks to see it (components/cart-cover.tsx).
+  const cart = useCartState(host, page.type === "cart" ? page : null);
+  const [cartShown, showCart] = useCartShown(page.url);
+  const covered = (cart === "empty" || cart === "filled" || cart === "loading") && !cartShown;
+
   const mobile = shown?.viewport === "mobile";
   const native = shown?.blocks[0]?.w ?? (mobile ? PHONE_W : DESKTOP_W);
   const width = mobile ? Math.min(native, PHONE_W) : native;
@@ -797,11 +798,14 @@ function Window({
             Only the {shown.viewport} page was captured.
           </p>
         )}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+        {covered && <CartCover state={cart} onShow={showCart} />}
         <div
           ref={scroller}
           role="region"
           aria-label={`${label} page, ${shown?.viewport ?? wanted}`}
-          className="min-h-0 flex-1 overflow-auto bg-muted/40 px-3 py-4 min-[700px]:px-10 min-[700px]:py-8"
+          inert={covered}
+          className={cn("min-h-0 flex-1 overflow-auto bg-muted/40 px-3 py-4 min-[700px]:px-10 min-[700px]:py-8", covered && "overflow-hidden")}
         >
           <div
             className={cn("mx-auto overflow-hidden bg-background shadow-xl ring-1 ring-border", mobile ? "rounded-[28px]" : "rounded-lg")}
@@ -813,6 +817,7 @@ function Window({
               <p className="p-8 text-center text-[13px] text-muted-foreground">Nothing captured at this viewport.</p>
             )}
           </div>
+        </div>
         </div>
 
         <footer className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t px-2 py-2 text-[13px] min-[700px]:px-4">

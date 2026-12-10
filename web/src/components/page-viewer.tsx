@@ -12,6 +12,7 @@ import { assetUrl } from "@/lib/data-source";
 import { cn } from "@/lib/utils";
 import { blockAt, blockTop, captureFiles, labelFor, topOf, typeOf, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
 import { BlockClip } from "@/components/block-clip";
+import { CartCover, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage } from "@/lib/site-profile";
 import type { Viewport } from "@/contracts/block";
 
@@ -173,6 +174,8 @@ type PageViewerProps = {
   pageHost?: string;
   /** Pages like this one from other stores, drawn below the window; "See similar" scrolls to them. */
   similar?: React.ReactNode;
+  /** Blur a cart page under its note until the person asks to see the empty cart (components/cart-cover.tsx). A review leaves it out and sees the page. */
+  coverCarts?: boolean;
 };
 
 /**
@@ -261,6 +264,7 @@ function Window({
   pageHost,
   actions,
   onSimilar,
+  coverCarts,
 }: Omit<PageViewerProps, "page" | "similar"> & { page: ProfilePage; onSimilar?: () => void }) {
   const host = new URL(page.url).host;
   const store = pageHost ?? host;
@@ -277,9 +281,14 @@ function Window({
   const list = blocks?.[viewport] ?? [];
   const both = has.desktop && has.mobile;
 
+  const isCart = Boolean(coverCarts) && page.type === "cart";
+  const cart = useCartState(store, isCart ? page : null);
+  const [cartShown, showCart] = useCartShown(isCart ? page.url : null);
+  const covered = isCart && cart !== "not-a-cart" && !cartShown;
+
   const switches = (
     <>
-      {onMode && <PageModeSwitch value="page" onChange={onMode} />}
+      {onMode && !covered && <PageModeSwitch value="page" onChange={onMode} />}
       {both && <ViewportSwitch value={viewport} onChange={onViewport} size="sm" />}
     </>
   );
@@ -353,6 +362,8 @@ function Window({
       <div className="flex justify-center gap-2 pb-2 sm:hidden">{switches}</div>
 
       <div className="relative flex min-h-0 flex-1 flex-col border-t">
+        {covered && <CartCover state={cart} onShow={showCart} />}
+        <div className="contents" inert={covered}>
         <FullPage
           key={viewport}
           page={page}
@@ -363,6 +374,7 @@ function Window({
           restore={restore}
           onBlock={onBlock}
         />
+        </div>
 
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t px-3 py-3 text-[13px] min-[700px]:px-5">
           <span className="truncate text-muted-foreground">
