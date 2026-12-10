@@ -262,3 +262,48 @@ test("pictures of a test's versions: imported with their capture, shown only thr
   assert.equal(later.length, 3);
   await rm(dir, { recursive: true, force: true });
 });
+
+test("pictures of each version's page (abPages): filed on the page's first block at their width, shown like version pictures", async () => {
+  // A redirect test's "from" page as src/capture-page.ts writes it, with src/ab-page-versions.ts's first screens of each
+  // version (content.test's test, recorded above, stands in for the redirect: the view keeps the same rules for both).
+  const dir = await mkdtemp(join(tmpdir(), "ab-pages-"));
+  const ids = { test: "bd7e5303-3ad4-4e41-9a9b-feccaecdb9c0", control: "797bc4d4-9bab-43af-a725-32dc086427d5", variation: "a81f4391-d2da-43f7-b613-20a1e210da67" };
+  const jpeg = (r: number) => sharp({ create: { width: 144, height: 90, channels: 3, background: { r, g: 40, b: 90 } } }).jpeg().toBuffer();
+  const block = (index: number) => ({ ref: `b${index}`, index, typeHint: index ? "text" : "hero", parentType: null, tag: "section", id: null, classes: null, top: 90 * index, height: 90, width: 144,
+    text: `Block ${index}`, textLength: 7, headline: null, buttons: 0, images: 0, videos: 0, bg: "#ffffff", viewport: "desktop", file: `blocks/d-0${index}.jpg` });
+  const shot = (variationId: string, n: number, viewport: "desktop" | "mobile", file: string | null) => ({
+    tool: "intelligems", experimentId: ids.test, variationId, viewport, kind: "redirect", url: n === 1 ? "https://content.test/pages/old" : "https://content.test/pages/new",
+    original: n === 1, file, width: file ? 1440 : 0, height: file ? 900 : 0, title: n === 1 ? "The old page" : "The new page", ...(file ? {} : { error: "timeout" }),
+  });
+  const page = join(dir, "content.test", "pages-old");
+  await mkdir(join(page, "blocks"), { recursive: true });
+  await mkdir(join(page, "versions"), { recursive: true });
+  for (const f of ["blocks/d-00.jpg", "blocks/d-01.jpg", "versions/d-page-39f5c557-1.jpg", "versions/d-page-39f5c557-2.jpg", "versions/m-page-39f5c557-1.jpg"]) await writeFile(join(page, f), await jpeg(f.length * 4));
+  await writeFile(join(page, "manifest.json"), JSON.stringify({
+    site: { host: "content.test", origin: "https://content.test" }, page: { url: "https://content.test/pages/old", type: "page", slug: "pages-old", capturedAt: day(10) },
+    viewports: { desktop: { file: "blocks/d-00.jpg", width: 1440, fullHeight: 180, strategy: "test", status: 200, ms: 1 } },
+    blocks: [block(1), block(0)],
+    // The mobile picture has no mobile block to go on (this capture has none); a failed one has no file. Neither is kept.
+    abPages: [shot(ids.control, 1, "desktop", "versions/d-page-39f5c557-1.jpg"), shot(ids.variation, 2, "desktop", "versions/d-page-39f5c557-2.jpg"),
+      shot(ids.control, 1, "mobile", "versions/m-page-39f5c557-1.jpg"), shot(ids.variation, 2, "mobile", null)],
+  }));
+  const { stdout } = await run("npx", ["tsx", "src/import.ts", dir, "--no-rules"], { cwd: here, env: { ...process.env, DATABASE_URL: local.url }, shell: true, maxBuffer: 1 << 26 });
+  assert.match(stdout, /2 pictures of A\/B test versions/);
+  const stored = await sql`SELECT s.variation_tool_id, s.captured, s.text, s.image_key, s.image_width, b.block_index, b.viewport
+    FROM ab_version_shots s JOIN blocks b ON b.id = s.block_id JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id
+    WHERE p.url = 'https://content.test/pages/old' ORDER BY s.variation_tool_id`;
+  assert.deepEqual(stored.map((s) => [s.variation_tool_id, s.block_index, s.viewport, s.captured, s.text, s.image_width]).sort(),
+    [[ids.control, 0, "desktop", false, "The old page", 144], [ids.variation, 0, "desktop", false, "The new page", 144]].sort(), "on the first block, never a claim of the version the capture shows");
+  assert.equal(stored.find((s) => s.variation_tool_id === ids.variation)!.image_key, "/content.test/pages-old/versions/d-page-39f5c557-2.webp", "keyed like any version picture");
+  // Shown through the same view, by our own ids, to the web app's role.
+  const onPage = (await sql`SELECT b.id FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id WHERE p.url = 'https://content.test/pages/old'`).map((r) => r.id);
+  await sql.unsafe("SET ROLE sectionary_app");
+  try {
+    const rows = await sql`SELECT test_id, captured FROM ab_version_shots_shown WHERE block_id = ANY(${onPage}::uuid[])`;
+    assert.equal(rows.length, 2);
+    assert.ok(rows.every((r) => !r.captured));
+  } finally {
+    await sql`RESET ROLE`;
+  }
+  await rm(dir, { recursive: true, force: true });
+});

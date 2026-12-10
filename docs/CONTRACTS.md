@@ -481,9 +481,14 @@ swaps, such as Sisterly's headline test), the capture shows each version in
 its own browser after the block pictures, takes a picture of each block that
 changes, and puts the page back as the tool left it (`src/ab-versions.ts`).
 No second visit and no request: the tool's script is the one the page loaded,
-kept by the browser, and none of the tool's code runs again. A test whose
-versions need the tool's own code is left alone; other tools wait for AB-08.
-`--no-ab-versions` turns the step off.
+kept by the browser, and none of the tool's code runs again.
+`--no-ab-versions` turns the step off. A test whose versions need the tool's
+own code is pictured the other way, and only when asked for (AB-09,
+`ab-capture --pin`): the page is opened once per version with the tool's
+preview link, marked as a preview so the store's results leave the visit out
+(`docs/AB-PINNING.md`), and the blocks of the capture that the version changes
+are pictured. Both ways write the same fields, below. Other tools wait for
+AB-08.
 
 - `abVersions[]` on the manifest (additive) holds one `ManifestAbVersion` per
   picture: the tool's `experimentId` and `variationId` (never shown), the
@@ -525,7 +530,45 @@ versions need the tool's own code is left alone; other tools wait for AB-08.
   capture only when it pictured a version (`src/ab-capture.ts`, its plan in
   `src/ab-capture-plan.ts`, its tries in `data/ab-captures.jsonl`). Its
   captures are ordinary manifests: the image pipeline and the importer take
-  them as they are, and they wait in Incoming like any other.
+  them as they are, and they wait in Incoming like any other. With `--pin` it
+  also pictures, by pinning, a test whose versions need the tool (AB-09,
+  `docs/AB-PINNING.md`): a ledger line then carries the pinned visits made
+  for the test (`visits`), and a test whose audience rule the crawler never
+  gets round is written down as `skipped`, with the rule as the reason.
+
+### Pages of a redirect or template test (additive)
+
+A test that sends visitors to another address, or shows another template or
+theme of the page, changes no block of the capture: what changes is the whole
+page. `ab-capture --pin` pictures it another way (AB-09, Ben, 9 December 2026):
+each version's page is opened by its own address (the redirect's destination,
+the page with `?view=<template>`, the page with Shopify's theme preview), in a
+browser of the crawler's own with the testing tool's script kept off the page,
+so the tool deals no version and is told of no visit, and the first screen is
+pictured at each width. robots.txt holds as for every page: Shopify's own file
+leaves out its theme previews, so a theme test is pictured only where a store
+allows them.
+
+- `abPages[]` on the manifest (additive) holds one `ManifestAbPage` per
+  version and viewport, on the manifest of the page the test runs on (a
+  redirect's "from" page): the tool's `experimentId` and `variationId` (never
+  shown), `viewport`, `kind` (`redirect`, `template` or `theme`), `url` (the
+  address pictured), `original` (the version that leaves the visitor on the
+  page as it is), `file` (`versions/<d|m>-page-<test>-<n>.jpg`: eight hex
+  characters of a hash of the test's id, the version's place from 1; null when
+  the picture failed, with `error`), the screen's size in CSS pixels and the
+  page's title in that version (up to 200 characters). At most one such test
+  per page.
+- The image pipeline encodes them like block pictures and lists them in
+  `images.json`. The importer files each as a version picture of the
+  capture's first block at its viewport (`ab_version_shots`, the top of the
+  page it pictures), with `captured` false and the title as its text, so the
+  web app shows it wherever it shows version pictures, through
+  `ab_version_shots_shown` and its rules. No migration, and `AbVersionPicture`
+  in the web API is then the version's first screen for such a test.
+- A template change in the tests pass (`ab-tests.ts`) carries `view`
+  (additive): the template the version shows, as Shopify's `?view=` takes it,
+  null for the page's usual template. `template` stays the kind of page.
 
 ### What each version does (additive)
 

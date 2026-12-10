@@ -4,7 +4,7 @@
 // ab_version_shots_shown (platform migration 0033), which apply the display rules; lib/ab-tests.ts
 // matches them to blocks and cuts down what each may show. What the store kept once a test ended comes
 // from our first approved capture of its pages after the end (afterBlocks, lib/ab-tests.ts outcomeOf).
-import { anyBlockJoins, APPROVED, blockJoins, hasDatabase, LIVE, UUID, type BlockFilters } from "@/server/blocks";
+import { anyBlockJoins, APPROVED, blockJoins, hasDatabase, LIVE, shownHeadlineSql, shownTextSql, UUID, type BlockFilters } from "@/server/blocks";
 import { database, limited, pgArray } from "@/server/db";
 import { STORE_SHOWN } from "@/server/sites";
 import {
@@ -22,7 +22,7 @@ export async function findBlockTests(id: string, opts: { any?: boolean } = {}): 
   if (!hasDatabase()) return { badge: null, count: 0, tests: [] }; // sample mode: no tests are recorded
   if (!UUID.test(id)) return null;
   const sql = database();
-  const [block] = await sql`SELECT b.capture_id, b.viewport, b.type_hint, b.block_index, b.top, c.page_id, c.captured_at, s.id AS site_id, s.host, p.url, p.type, b.headline, b.text
+  const [block] = await sql`SELECT b.capture_id, b.viewport, b.type_hint, b.block_index, b.top, c.page_id, c.captured_at, s.id AS site_id, s.host, p.url, p.type, ${shownHeadlineSql(sql)} AS headline, ${shownTextSql(sql, 100_000)} AS text
     FROM ${opts.any ? anyBlockJoins(sql) : blockJoins(sql)} WHERE b.id=${id}`;
   if (!block) return null;
   const host = String(block.host).trim().toLowerCase().replace(/^www\./, "");
@@ -81,14 +81,14 @@ export async function findSiteTests(host: string): Promise<SiteTests & { tests: 
   const tests = rows.map((r) => shownTest(r)).filter((t): t is ShownTest => t !== null);
   if (!tests.length) return testsForSite(key, [], [], [], new Date());
   // The pictures, newest capture first: they show when their block does (an approved capture of this store).
-  const shots = (await sql`SELECT x.block_id, b.block_index, b.headline AS block_headline, b.viewport, c.id AS capture_id, c.captured_at, p.url AS page_url, p.type AS page_type,
+  const shots = (await sql`SELECT x.block_id, b.block_index, ${shownHeadlineSql(sql)} AS block_headline, b.viewport, c.id AS capture_id, c.captured_at, p.url AS page_url, p.type AS page_type,
       x.test_id, x.variation_id, x.captured, x.image_key, x.thumbnail_key, x.image_width, x.image_height
     FROM ${blockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
     WHERE s.id=${site.id} ORDER BY c.captured_at DESC LIMIT 400`).map((r) => versionShot(r)).filter((s): s is VersionShot => s !== null);
   // A test whose versions were not pictured: the live blocks whose text may be the one it changes, desktop first, in page order.
   const pictured = new Set(shots.map((s) => s.testId));
   const blocks = tests.some((t) => !pictured.has(t.id))
-    ? (await sql`SELECT b.id, b.block_index, b.viewport, b.headline, left(b.text, 600) AS text, c.captured_at, p.url AS page_url, p.type AS page_type
+    ? (await sql`SELECT b.id, b.block_index, b.viewport, ${shownHeadlineSql(sql)} AS headline, ${shownTextSql(sql, 600)} AS text, c.captured_at, p.url AS page_url, p.type AS page_type
         FROM ${blockJoins(sql)} WHERE s.id=${site.id} AND ${LIVE(sql)}
         ORDER BY (b.viewport='desktop') DESC, (p.type='home') DESC, p.url, b.block_index LIMIT 800`).map((r) => storeBlock(r)).filter((b): b is StoreBlock => b !== null)
     : [];
@@ -116,7 +116,7 @@ const MAX_AFTER_BLOCKS = 6000;
 async function afterBlocks(sql: ReturnType<typeof database>, ended: { testId: string; siteId: string }[]): Promise<Map<string, StoreBlock[]>> {
   const by = new Map<string, StoreBlock[]>();
   if (!ended.length) return by;
-  const rows = await sql`SELECT f.test_id, b.id, b.block_index, b.viewport, b.headline, left(b.text, 2000) AS text, c.captured_at, p.url AS page_url, p.type AS page_type
+  const rows = await sql`SELECT f.test_id, b.id, b.block_index, b.viewport, ${shownHeadlineSql(sql)} AS headline, ${shownTextSql(sql, 2000)} AS text, c.captured_at, p.url AS page_url, p.type AS page_type
     FROM (
       SELECT DISTINCT ON (w.test_id, c.page_id) w.test_id, c.id AS capture_id
       FROM unnest(${pgArray(ended.map((e) => e.testId))}::uuid[], ${pgArray(ended.map((e) => e.siteId))}::uuid[]) AS w(test_id, site_id)
@@ -181,7 +181,7 @@ export async function showRows(sql: Sql, page: LibraryRow[], now: Date): Promise
   if (!page.length) return [];
   // The pictures of these tests' versions, newest capture first: they show when their block does (an approved capture).
   const shots = new Map<string, VersionShot[]>();
-  for (const r of await limited(sql`SELECT s.id AS site_id, x.block_id, b.block_index, b.headline AS block_headline, b.viewport, c.id AS capture_id, c.captured_at,
+  for (const r of await limited(sql`SELECT s.id AS site_id, x.block_id, b.block_index, ${shownHeadlineSql(sql)} AS block_headline, b.viewport, c.id AS capture_id, c.captured_at,
       p.url AS page_url, p.type AS page_type, x.test_id, x.variation_id, x.captured, x.image_key, x.thumbnail_key, x.image_width, x.image_height
     FROM ${blockJoins(sql)} JOIN ab_version_shots_shown x ON x.block_id=b.id
     WHERE x.test_id = ANY(${pgArray(page.map((r) => r.test.id))}::uuid[]) ORDER BY c.captured_at DESC LIMIT 2000`)) {
@@ -194,7 +194,7 @@ export async function showRows(sql: Sql, page: LibraryRow[], now: Date): Promise
   const blocks = new Map<string, StoreBlock[]>();
   if (unpictured.length) {
     for (const r of await limited(sql`SELECT * FROM (
-        SELECT s.id AS site_id, b.id, b.block_index, b.viewport, b.headline, left(b.text, 600) AS text, c.captured_at, p.url AS page_url, p.type AS page_type,
+        SELECT s.id AS site_id, b.id, b.block_index, b.viewport, ${shownHeadlineSql(sql)} AS headline, ${shownTextSql(sql, 600)} AS text, c.captured_at, p.url AS page_url, p.type AS page_type,
           row_number() OVER (PARTITION BY s.id ORDER BY (b.viewport='desktop') DESC, (p.type='home') DESC, p.url, b.block_index) AS n
         FROM ${blockJoins(sql)} WHERE s.id = ANY(${pgArray(unpictured)}::uuid[]) AND ${LIVE(sql)}
       ) x WHERE x.n <= ${BLOCKS_PER_STORE} ORDER BY x.site_id, x.n`)) {
@@ -261,7 +261,7 @@ async function buildAbIndex(sql: Sql): Promise<AbIndex> {
   const wall = new Map<string, AbBlockState>();
   if (!tests.size) return { blockTypes, wall };
   const host = sql`(CASE WHEN lower(w.host) LIKE 'www.%' THEN substr(lower(w.host), 5) ELSE lower(w.host) END)`;
-  const blocks = await sql`SELECT w.id, w.capture_id, w.viewport, w.block, b.headline, left(b.text, 2000) AS text, p.url AS page_url, p.type AS page_type, ${host} AS store
+  const blocks = await sql`SELECT w.id, w.capture_id, w.viewport, w.block, ${shownHeadlineSql(sql)} AS headline, ${shownTextSql(sql, 2000)} AS text, p.url AS page_url, p.type AS page_type, ${host} AS store
     FROM wall_shown w JOIN blocks b ON b.id = w.id JOIN captures c ON c.id = w.capture_id JOIN pages p ON p.id = c.page_id
     WHERE ${host} = ANY(${pgArray([...tests.keys()])}::text[])
     ORDER BY (w.viewport = 'desktop') DESC, (p.type = 'home') DESC, p.url, w.block_index, w.id`;
@@ -269,7 +269,7 @@ async function buildAbIndex(sql: Sql): Promise<AbIndex> {
   const captures = [...new Set(blocks.map((b) => String(b.capture_id)))];
   const shots = new Map<string, VersionShot[]>();
   if (captures.length) {
-    for (const r of await sql`SELECT x.block_id, b.block_index, b.headline AS block_headline, b.capture_id, b.viewport, x.test_id, x.variation_id, x.captured,
+    for (const r of await sql`SELECT x.block_id, b.block_index, ${shownHeadlineSql(sql)} AS block_headline, b.capture_id, b.viewport, x.test_id, x.variation_id, x.captured,
         x.image_key, x.thumbnail_key, x.image_width, x.image_height
       FROM ab_version_shots_shown x JOIN blocks b ON b.id = x.block_id WHERE b.capture_id = ANY(${pgArray(captures)}::uuid[])`) {
       const shot = versionShot(r);

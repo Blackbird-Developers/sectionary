@@ -49,6 +49,143 @@ export function isTestReport(u: URL): boolean {
   return TEST_REPORT_ADDRESSES.some((a) => target.startsWith(a));
 }
 
+const isTrue = (v: unknown) => v === true || v === 1 || (typeof v === 'string' && /^(?:true|1)$/i.test(v.trim()));
+
+/**
+ * What a report of a visit says about preview (AB-09, docs/AB-PINNING.md): in preview mode Intelligems marks what it
+ * reports with `preview: "true"`. Read from the report's body (JSON, or a form) and its address, as the guard stopped
+ * it; never sent.
+ *   preview      it carries the mark, and every copy of it says true
+ *   not-preview  it carries the mark, and a copy says false: the tool counted the visit as a shopper's
+ *   no-mark      readable (JSON or a form), with no preview field anywhere: perhaps another kind of report
+ *   unreadable   a body that is neither JSON nor a form
+ *   no-body      no body the browser could hand over, and no mark in the address
+ * Only `preview` is a preview's (previewMarked); the others say why not, for the log (Ben, 9 Dec 2026).
+ */
+export type PreviewMark = 'preview' | 'not-preview' | 'no-mark' | 'unreadable' | 'no-body';
+
+/** Whether a report of a visit says the visit was a preview: previewMarkOf says `preview`. */
+export const previewMarked = (body: string | null | undefined, url?: string): boolean => previewMarkOf(body, url) === 'preview';
+
+export function previewMarkOf(body: string | null | undefined, url?: string): PreviewMark {
+  const found: unknown[] = [];
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 6 || v === null || v === undefined) return;
+    if (typeof v === 'string') {
+      // A payload sent as a JSON string inside JSON.
+      const t = v.trim();
+      if (/^[[{]/.test(t)) {
+        try {
+          walk(JSON.parse(t), depth + 1);
+        } catch {
+          // plain text
+        }
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        if (k.toLowerCase() === 'preview') found.push(x);
+        else walk(x, depth + 1);
+      }
+    }
+  };
+  const text = (body ?? '').trim();
+  let readable = false;
+  if (text) {
+    try {
+      walk(JSON.parse(text), 0);
+      readable = true;
+    } catch {
+      // not JSON
+    }
+    if (!readable && FORM.test(text)) {
+      readable = true;
+      found.push(...new URLSearchParams(text).getAll('preview'));
+    }
+  }
+  if (url) {
+    try {
+      found.push(...new URL(url).searchParams.getAll('preview'));
+    } catch {
+      // not an address
+    }
+  }
+  if (found.length) return found.every(isTrue) ? 'preview' : 'not-preview';
+  if (!text) return 'no-body';
+  return readable ? 'no-mark' : 'unreadable';
+}
+
+/** A body sent as a form: it holds a name=value pair. */
+const FORM = /(?:^|&)[\w.%[\]-]+=/;
+/** The fields that name the kind of event a report is, and what such a name may look like. */
+const EVENT_KEY = /^(?:event_?type|event|type)$/i;
+const EVENT_NAME = /^[\w.:-]{1,40}$/;
+
+/**
+ * The kinds of event a report names (eventType, event_type, event, type: at most five), so the log can tell one kind
+ * of report from another. Nothing else is ever read out of a report.
+ */
+export function reportEvents(body: string | null | undefined): string[] {
+  const out = new Set<string>();
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 6 || out.size >= 5 || v === null || v === undefined) return;
+    if (typeof v === 'string') {
+      const t = v.trim();
+      if (/^[[{]/.test(t)) {
+        try {
+          walk(JSON.parse(t), depth + 1);
+        } catch {
+          // plain text
+        }
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    if (typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) {
+        if (EVENT_KEY.test(k) && typeof x === 'string' && EVENT_NAME.test(x)) out.add(x);
+        else walk(x, depth + 1);
+      }
+    }
+  };
+  const text = (body ?? '').trim();
+  if (!text) return [];
+  try {
+    walk(JSON.parse(text), 0);
+  } catch {
+    if (FORM.test(text)) for (const [k, x] of new URLSearchParams(text)) if (EVENT_KEY.test(k) && EVENT_NAME.test(x)) out.add(x);
+  }
+  return [...out].slice(0, 5);
+}
+
+/**
+ * The two address parameters that hold a browser in one version of an Intelligems test, both always together
+ * (src/ab-pin.ts pinUrl): `ig-preview` puts the browser in preview mode, `igTg` picks the version. `igTg` alone
+ * forces the version without the preview mark, so it would count as a real visitor: never used (docs/AB-PINNING.md).
+ */
+export const PIN_PREVIEW_PARAM = 'ig-preview';
+export const PIN_VERSION_PARAM = 'igTg';
+
+/**
+ * Where Intelligems' preview widget may sit on a page opened in preview mode. Hidden (display: none) before any
+ * picture of a pinned version; one that will not hide stops pinning. Our best reading of the names the widget goes
+ * by, not yet checked against the script's own (docs/AB-PINNING.md, "Still open"). The first real run (9 Dec 2026)
+ * found no widget at all on the stores it visited, so a page with none is clean; a bar under a name not listed here
+ * is caught as something named like it that the capture's own page did not have (src/ab-pin-visit.ts).
+ */
+export const PREVIEW_WIDGET_SELECTORS: readonly string[] = [
+  '[id^="ig-preview"]', '[class^="ig-preview"]', '[class*=" ig-preview"]', '[id^="igPreview"]', '[class^="igPreview"]',
+  '[id*="intelligems-preview" i]', '[class*="intelligems-preview" i]', 'iframe[src*="intelligems.io"][src*="preview" i]',
+];
+
 /** Property names whose values are secrets wherever they appear. */
 const SECRET_KEY = /token|secret|password|passwd|api[-_]?key|access[-_]?key|private[-_]?key|credential|signature/i;
 /** Values that look like a credential whatever they are called: Shopify, Stripe, AWS and Google keys, JWTs, bearer headers. */

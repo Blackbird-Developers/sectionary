@@ -236,13 +236,21 @@ export type Manifest = {
   capture?: ManifestCapture;
   /** Pictures of each version of the store's A/B tests (additive, docs/CONTRACTS.md). Absent when none was made. */
   abVersions?: ManifestAbVersion[];
+  /**
+   * The first screen of each version's page, for an A/B test that sends visitors to another address or shows another
+   * template of the page (additive, docs/CONTRACTS.md). Absent when none was made.
+   */
+  abPages?: ManifestAbPage[];
 };
 
 /**
- * A picture of one version of a store's A/B test, made in the crawler's own browser (src/ab-versions.ts): when the
- * page holds every version of a content test and the tool picks one with classes on <html> or <body>, the crawler
- * puts each version's classes on the page it has open and pictures every block that changed. No second visit.
- * One entry per block and version, the version the block's own screenshot shows included.
+ * A picture of one version of a store's A/B test, made one of two ways, with the same fields. Either in the crawler's
+ * own browser, on the captured page (src/ab-versions.ts): when the page holds every version of a content test and the
+ * tool picks one with classes on <html> or <body>, the crawler puts each version's classes on the page it has open
+ * and pictures every block that changed, with no second visit. Or, for a test whose versions need the tool (AB-09,
+ * `ab-capture --pin`), by opening the page once per version with the tool's preview link and picturing the blocks of
+ * the capture that the version changes. One entry per block and version, the version the block's own screenshot
+ * shows included.
  */
 export type ManifestAbVersion = {
   tool: "intelligems";
@@ -261,6 +269,35 @@ export type ManifestAbVersion = {
   height: number;
   /** The block's visible text in this version, at most 400 characters. */
   text: string;
+  error?: string;
+};
+
+/**
+ * The first screen of the page one version of a store's A/B test shows, when the test sends visitors to another
+ * address (a redirect) or shows another template or theme of the page, so no block of the capture stands for it
+ * (AB-09). Each version's page is opened by its own address in a browser of the crawler's own, with the testing tool's
+ * script kept off the page, so the tool deals no version and is told of no visit. One entry per version and viewport,
+ * on the manifest of the page the test runs on.
+ */
+export type ManifestAbPage = {
+  tool: "intelligems";
+  /** The tool's own ids of the test and of this version, as the tests pass records them. Never shown. */
+  experimentId: string;
+  variationId: string;
+  viewport: Viewport;
+  /** What the test changes: another address, another template of the page, or another theme. */
+  kind: "redirect" | "template" | "theme";
+  /** The address pictured: the captured page itself for a version that changes nothing, else the version's own. */
+  url: string;
+  /** True for a version that leaves the visitor on the captured page as it is (no redirect, its usual template). */
+  original: boolean;
+  /** Path relative to the manifest's folder (versions/<d|m>-page-<test>-<n>.jpg), or null when the picture failed. */
+  file: string | null;
+  /** CSS pixels: the screen's width and height at this viewport. */
+  width: number;
+  height: number;
+  /** The page's title in this version, at most 200 characters. */
+  title: string;
   error?: string;
 };
 

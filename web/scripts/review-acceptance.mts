@@ -680,7 +680,34 @@ try {
     retakesNow = await answeredRetakes();
     check("putting the capture back in Incoming leaves the retake undecided again", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === null && r.answer_capture_id === null
       && r.resolution_note.endsWith("The new capture was put back in Incoming.")) && !(await learned(newCapture)), JSON.stringify(retakesNow));
+    // The very requests a visitor's browser repeats, with nothing to make them fresh: answered once before the approval, so
+    // the server holds them. The approval must reach them by itself, through the content count and a prompt wall rebuild
+    // (migration 0041, server/content-version.ts), not by waiting for them to age out or for someone to rebuild the wall.
+    const samePage = `/api/sites/${store.host}/page?url=${encodeURIComponent(c.url)}`;
+    const sameWall = `/api/blocks?host=${store.host}&vp=desktop&limit=60&facets=0`;
+    const heldPage = async () => ((await (await sitePageRoute.GET(req(samePage), ctx({ host: store.host }))).json()).desktop as { id: string }[]).map((x) => x.id).join(",");
+    const heldWall = async () => ((await (await blocksRoute.GET(req(sameWall))).json()).items as { id: string }[]).map((x) => x.id);
+    const newIds = new Set((await rows<{ id: string }>("SELECT id FROM blocks WHERE capture_id=$1", [newCapture])).map((x) => x.id));
+    // From quiet: no rebuild of an earlier decision still to come, the wall rebuilt, and this server's count current.
+    // Otherwise one of those could clear the held answers and pass this check without the approval's own doing.
+    const { checkContent } = await import("@/server/content-version");
+    const pendingRebuild = globalThis.sectionaryWallRebuild;
+    if (pendingRebuild?.timer) { clearTimeout(pendingRebuild.timer); pendingRebuild.timer = null; pendingRebuild.first = null; }
+    while (pendingRebuild?.running) await new Promise((done) => setTimeout(done, 100));
+    await rebuildWall();
+    await checkContent(database());
+    const pageBefore = await heldPage(), wallBefore = await heldWall();
+    const heldOk = pageBefore === (await blocksOf(liveWas)) && !wallBefore.some((id) => newIds.has(id));
     const approval = await decideCapture(newCapture, { decision: "approve" });
+    const shownBy = Date.now() + 20_000;
+    let pageAfter = await heldPage(), wallAfter = await heldWall();
+    while ((pageAfter !== (await blocksOf(newCapture)) || !wallAfter.some((id) => newIds.has(id))) && Date.now() < shownBy) {
+      await new Promise((done) => setTimeout(done, 500));
+      [pageAfter, wallAfter] = [await heldPage(), await heldWall()];
+    }
+    check("an approval reaches the answers the server already held: the same page and store requests show the new capture within seconds",
+      heldOk && pageAfter === (await blocksOf(newCapture)) && wallAfter.some((id) => newIds.has(id)),
+      JSON.stringify({ heldOk, page: pageAfter === (await blocksOf(newCapture)), wallNew: wallAfter.filter((id) => newIds.has(id)).length }));
     await rebuildWall();
     check("approved, the recapture is what the page shows", approval.status === "approved" && approval.live === true && /It replaces the capture that was shown/.test(approval.note)
       && (await liveCapture()) === newCapture && (await pageShows()) === (await blocksOf(newCapture)) && (await ofNew()) > 0, JSON.stringify(approval));

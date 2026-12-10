@@ -33,6 +33,7 @@ nothing changes for users while AWS is tested.
 | GitHub deploy role | `sectionary-github-deploy` | OIDC, `main` of Benjovii/sectionary only. Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
 | Secret | `sectionary/web` | the server secrets, below |
 | Task execution role | `sectionary-web-execution` | trusts `ecs-tasks`; `AmazonECSTaskExecutionRolePolicy` plus `secretsmanager:GetSecretValue` on `sectionary/web` only |
+| Task role | `sectionary-web-task` | what the running app may do itself: `ses:SendEmail` as `@getblimp.ai` only ([ops/aws/sectionary-web-task-policy.json](../ops/aws/sectionary-web-task-policy.json), trust in [sectionary-web-task-trust.json](../ops/aws/sectionary-web-task-trust.json)). For the delete-account emails; with it attached, the service sets `EMAIL_SENDING=ses` ([ACCOUNT-DELETION.md](ACCOUNT-DELETION.md#sending-our-own-emails)) |
 | Infrastructure role | `sectionary-web-infrastructure` | trusts `ecs`; `AmazonECSInfrastructureRoleforExpressGatewayServices` |
 | Cluster | `sectionary` | |
 | Log group | `/ecs/sectionary-web` | 30 days |

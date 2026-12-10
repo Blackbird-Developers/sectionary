@@ -5,7 +5,15 @@
 // again before anything reaches the database, so a value outside the taxonomy
 // is a failed request, never a stored tag.
 
-/** Bump when the prompt or the schema changes: blocks tagged under an older version are tagged again. */
+import { cleanDescription, isPeopleType } from "../../web/src/lib/people-data.ts";
+
+/**
+ * Bump when the prompt or the schema changes: blocks tagged under an older version are tagged again.
+ *
+ * Not bumped for the people rule in the description (docs/SHOPPER-DATA.md, PD-03), on purpose: a bump re-tags the
+ * whole library. The blocks it matters for are re-tagged anyway, because their stored text became a layout note
+ * (npm run scrub-people), which changes their input hash (tagging.ts inputHash).
+ */
 export const PROMPT_VERSION = "tagger-v1.0";
 
 /** PLAN.md section 8, global blocks, with the one-line meaning the model is given. */
@@ -172,7 +180,10 @@ export function validateTags(value: unknown): Validation {
 
   if (errors.length) return { ok: false, errors };
   const tags = v as unknown as BlockTags;
-  return { ok: true, tags: { ...tags, description: tags.description.trim(), patterns: tags.patterns.map((p) => p.trim().toLowerCase()) } };
+  // A reviews, testimonials or customer gallery block is described by its layout: whatever the model quoted or
+  // whichever handle it named is taken out (docs/SHOPPER-DATA.md, PD-03).
+  const description = isPeopleType(tags.block_type) ? cleanDescription(tags.description.trim()) : tags.description.trim();
+  return { ok: true, tags: { ...tags, description, patterns: tags.patterns.map((p) => p.trim().toLowerCase()) } };
 }
 
 /** The system prompt. Stable text only (no dates, no ids): it is the cached prefix of every request. */
@@ -208,6 +219,7 @@ style_tags: 1 to ${MAX_STYLE_TAGS} of: ${STYLE_TAGS.join(", ")}. Describe what y
 industry: what the store sells, one of: ${INDUSTRIES.join(", ")}. Use the hint about the site when the block itself does not say.
 
 description: one line, at most ${MAX_DESCRIPTION} characters, saying what the block shows and does, specific enough to find it again ("Subscribe & save 15% toggle with 30/60/90-day delivery selector and savings badge").
+People on store pages are not the store and not our users. Describe how a section about them is built, never who they are or what they wrote: never quote a review, testimonial or post, never name a reviewer, customer, influencer or social handle, and never repeat what a review says about someone's health, body, skin, pregnancy, religion or similar. "Review list with 5-star summary, photo reviews and verified badges" is right; "Sarah M. says the serum cleared her acne" is not. The same goes for patterns.
 
 patterns: up to ${MAX_PATTERNS} concrete UI patterns visible in the block, short and lowercase ("savings badge", "delivery frequency dropdown", "star rating summary", "countdown timer", "variant swatches"). An empty list is fine.
 

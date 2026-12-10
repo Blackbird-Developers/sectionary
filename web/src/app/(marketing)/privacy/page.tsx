@@ -22,7 +22,8 @@ const sections: LegalSection[] = [
         <li>We use it to send your invite. We don&apos;t sell it, share it for advertising or add you to other lists.</li>
         <li>There are no analytics, ad pixels or tracking cookies on Blimp.</li>
         <li>
-          Write to <Contact subject="Privacy" /> and we&apos;ll show you what we hold or delete it.
+          Delete your account yourself on your account page, or write to <Contact subject="Privacy" /> and we&apos;ll show
+          you what we hold or delete it.
         </li>
       </ul>
     ),
@@ -84,7 +85,8 @@ const sections: LegalSection[] = [
     body: (
       <p>
         Your waitlist entry stays until you have an account or ask us to remove it. If Blimp never opens to you, we
-        delete the waitlist when the beta ends.
+        delete the waitlist when the beta ends. Your account and what it holds stay until you delete it. Deleting it
+        removes them straight away.
       </p>
     ),
   },
@@ -93,7 +95,8 @@ const sections: LegalSection[] = [
     title: "Your choices",
     body: (
       <p>
-        You can ask to see the data we hold about you, correct it, or delete it, at any time and at no cost. Write to{" "}
+        You can delete your account and its data yourself at any time, under Delete account on your account page. You
+        can also ask to see the data we hold about you, correct it, or have it deleted for you, at no cost. Write to{" "}
         <Contact subject="Privacy request" /> from the address you signed up with and we&apos;ll answer within 30 days,
         usually much sooner.
       </p>
@@ -103,11 +106,22 @@ const sections: LegalSection[] = [
     id: "stores",
     title: "The stores in the library",
     body: (
-      <p>
-        Our crawler captures public store pages only. It never signs in and never captures account, checkout or search
-        pages, so it doesn&apos;t collect shoppers&apos; personal data. Store owners can opt out or ask for removal on
-        the <Link href="/bot">SectionaryBot page</Link>.
-      </p>
+      <>
+        <p>
+          Our crawler captures public store pages only. It never signs in and never captures account, checkout or
+          search pages. Store owners can opt out or ask for removal on the <Link href="/bot">SectionaryBot page</Link>.
+        </p>
+        <p>
+          A public store page can still show people who aren&apos;t the store: reviewers, customers in photo galleries,
+          embedded social posts. We keep the layout, not the people. In reviews, testimonials and customer galleries we
+          blur names, faces and social handles in the screenshots we take, and we don&apos;t store what reviewers wrote,
+          only a short note on how the section is built. Older pictures are blurred when their page is captured again.
+        </p>
+        <p>
+          If you can see yourself in Blimp and want to be removed, write to <Contact subject="I appear in a block" /> with
+          the page or block and we&apos;ll hide it, then blur or remove it.
+        </p>
+      </>
     ),
   },
   {

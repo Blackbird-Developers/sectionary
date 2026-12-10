@@ -1,7 +1,7 @@
 import type postgres from "postgres";
 import { anyBlockJoins, blockColumns, LIVE, toBlock, UUID } from "@/server/blocks";
 import { database, limited, pgArray } from "@/server/db";
-import { refreshWallSoon } from "@/server/wall";
+import { contentChanged } from "@/server/content-version";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
   AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, isMachineReviewer, issueLabel, RULES_REVIEWER,
@@ -166,12 +166,12 @@ export async function openRetake(tx: Tx, by: Reviewer, of: { blockId: string | n
 }
 
 /**
- * A hide or a bring-back changed what the wall should show. The database already knows (a trigger
- * marks the wall's set stale); this only asks for the rebuild the way wall requests do, at most
- * every ten minutes (server/wall.ts). Not a rebuild per decision: one takes the production database
- * 7 to 26 s, and a reviewer working down the queue would keep it rebuilding the whole time.
+ * A hide or a bring-back changed what visitors see: every server drops its cached lists and the wall's
+ * set is rebuilt soon (server/content-version.ts). Not a rebuild per decision: one takes the production
+ * database 7 to 26 s, so a reviewer's run of decisions shares one, at most a minute after the first
+ * (rebuildWallNow, server/wall.ts).
  */
-const wallChanged = refreshWallSoon;
+const wallChanged = contentChanged;
 
 /**
  * A new review of a block. `apply: false` only records a hide as a flag for someone to decide;

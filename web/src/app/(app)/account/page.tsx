@@ -15,11 +15,12 @@ import { viewsToday } from "@/server/views";
 import { openBillingPortal, signOutAction } from "./actions";
 import { SignInForm, TermsNote } from "@/components/sign-in-form";
 import { PlanPicker } from "@/components/plan-picker";
+import { DeleteAccountCard } from "@/components/delete-account-card";
+import { liveSubscription } from "@/server/account-deletion";
 import { Button } from "@/components/ui/button";
 import { AccountTabs } from "@/components/account-tabs";
 import { InterestsCard, ProfileCard } from "@/components/profile-card";
 import { SessionsCard } from "@/components/sessions-card";
-import { Contact } from "@/components/legal-page";
 import { accountTabFor } from "@/lib/account-tabs";
 import { cn } from "@/lib/utils";
 
@@ -136,13 +137,10 @@ async function ProfileSection({ user }: { user: SessionUser }) {
     <>
       <ProfileCard name={user.name} email={user.email} avatarUrl={user.avatarUrl} nameMax={NAME_MAX} />
       {answers && <InterestsCard answers={answers} />}
-      <section aria-labelledby="delete-title" className="flex flex-col gap-1 rounded-xl border border-dashed p-4">
-        <h2 id="delete-title" className="font-heading text-[15px] font-semibold">Delete account</h2>
-        <p className="text-[13px] text-muted-foreground text-pretty [&_a]:font-medium [&_a]:text-link [&_a]:underline-offset-4 hover:[&_a]:underline">
-          To delete your account and what you saved in it, write from this address to <Contact subject="Delete my account" />. We answer within 30 days.
-          {user.plan !== "free" && !user.cancelAt && " Cancel your plan first, under Plan & billing."}
-        </p>
-      </section>
+      {/* Deleting the account (migration 40). Last in Profile, away from everyday settings. */}
+      <div id="delete" className="scroll-mt-20">
+        <DeleteAccountCard email={user.email} twoStep={Boolean(user.twoStepSince)} paidPlan={liveSubscription(user)} />
+      </div>
     </>
   );
 }
