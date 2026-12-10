@@ -57,10 +57,26 @@ User-agent: SectionaryBot
 Disallow: /
 ```
 
-**Opt out or ask for removal.** Send the store address to [contact address,
-set when the domain is bought] or use the form on this page. We add the store
-to a block list our crawler checks before every run and remove its screenshots,
-recordings and A/B test records within 48 hours.
+**Opt out or ask for removal.** Use the form on this page, or send the store
+address to [the contact address, NEXT_PUBLIC_CONTACT_EMAIL]. The moment a
+request arrives, the store is hidden from Blimp and our crawler stops visiting
+it, before anyone has looked at it.
+
+We then check the request is yours: an email address at the store's own domain,
+which you confirm with the link we send, or a line we give you added to the
+store's robots.txt. Within 48 hours, once we know it's yours, we delete the
+store's screenshots, recordings, A/B test records and everything else we hold
+about it, and tell you when it's done. We keep only its address on our block
+list, so we never capture it again, and your request as our record.
+
+If we can't tell a request is genuine within 14 days, we close it and show the
+store again. Search engines and social sites may keep their own copies of
+pictures for a while, which we can't remove, and our database backups keep a
+copy until they expire. You can also ask us only to stop recording a store's
+A/B tests.
+
+[Form: store address, your email, the whole store or A/B tests only, other
+domains of the same brand (optional), anything we should know (optional).]
 
 **Attribution.** Every screenshot and recording in Blimp names the store and
 links to the page it came from.

@@ -76,7 +76,8 @@ const sections: LegalSection[] = [
     body: (
       <p>
         If your store is in the library and you&apos;d rather it wasn&apos;t, you can block our crawler or ask for
-        removal, and we remove its screenshots within 48 hours. How, on the{" "}
+        removal. A request hides the store at once, and once we know it&apos;s yours we delete its screenshots within 48
+        hours. How, on the{" "}
         <Link href="/bot">SectionaryBot page</Link>.
       </p>
     ),

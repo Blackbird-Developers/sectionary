@@ -102,7 +102,9 @@ export function LegalPage({
 
 /** The contact address as a link, or an honest note while it doesn't exist yet. */
 export function Contact({ subject }: { subject?: string }) {
-  if (!CONTACT_EMAIL) return <>our contact address, which goes up here with our domain in the coming weeks</>;
+  // Production never gets here: the deploy stops without NEXT_PUBLIC_CONTACT_EMAIL (.github/workflows/deploy-aws.yml).
+  // A local build without it points at the removal form, never at an address that is not there.
+  if (!CONTACT_EMAIL) return <Link href="/bot#removal">the form on our SectionaryBot page</Link>;
   const href = `mailto:${CONTACT_EMAIL}${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`;
   return <a href={href}>{CONTACT_EMAIL}</a>;
 }
