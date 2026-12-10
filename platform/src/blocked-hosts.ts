@@ -1,6 +1,6 @@
 // Who may not be captured, imported or shown (docs/STORE-REMOVAL.md): the block list in the database
-// (blocked_hosts, migration 0043) and the file config/blocklist.txt, together. The file stays a fallback the
-// importers honour too, so a store is never unblocked by a database fault or a database without migration 0043.
+// (blocked_hosts, migration 0047) and the file config/blocklist.txt, together. The file stays a fallback the
+// importers honour too, so a store is never unblocked by a database fault or a database without migration 0047.
 // A listed host covers its subdomains (src/host-list.ts).
 
 import { readFile } from "node:fs/promises";
@@ -15,7 +15,7 @@ export const BLOCKLIST_FILE = resolve(import.meta.dirname, "../../config/blockli
 /** config/blocklist.txt as text, or "" when it is missing. */
 export const readBlocklistFile = (path = BLOCKLIST_FILE): Promise<string> => readFile(path, "utf8").catch(() => "");
 
-/** The hosts blocked_hosts blocks now (lifted rows left out). None before migration 0043. */
+/** The hosts blocked_hosts blocks now (lifted rows left out). None before migration 0047. */
 export async function databaseBlocked(sql: Sql): Promise<string[]> {
   const [{ has }] = await sql`SELECT to_regclass('public.blocked_hosts') IS NOT NULL AS has`;
   if (!has) return [];

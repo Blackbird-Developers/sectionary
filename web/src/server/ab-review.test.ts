@@ -2,7 +2,7 @@
 // like the live ones of 10 Dec 2026 (a redirect, a theme, a text the store fills in, a test with no changes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AbReviewError, audienceOf, cleanAnswer, countsOf, ideaOf, inPile, linksOf, pageOf, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
+import { AbReviewError, audienceOf, cleanAnswer, countsOf, deviceNote, ideaOf, inPile, linksOf, pageOf, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
 import { abTile, AREA_ORDER, AREAS } from "../lib/review-steps.ts";
 import type { AbChange } from "../contracts/ab-tests.ts";
 
@@ -16,6 +16,8 @@ test("the page to open: the page a rule names, else the home page; product rules
   assert.deepEqual(pageOf([{ on: "path", match: "doesNotStartWith", value: "/a/" }], home), { url: home, note: null }, "a rule that leaves pages out names none");
   assert.match(pageOf([{ on: "product", match: "equals", value: "123" }], home).note ?? "", /product pages/);
   assert.deepEqual(pageOf([], home), { url: home, note: null });
+  assert.deepEqual(pageOf([{ on: "path", match: "contains", value: "products/thick-full-hair-system" }], home), { url: `${home}products/thick-full-hair-system`, note: null }, "a product path with no slash in front is that page");
+  assert.deepEqual(pageOf([{ on: "path", match: "contains", value: "hydro" }], home), { url: home, note: "It runs on pages with “hydro” in the address: open one of them." });
   assert.deepEqual(pageOf([{ on: "path", match: "starts-with", value: "/products/" }], home), { url: home, note: "It runs on pages under /products/: open one of them." }, "a section is no page");
 });
 
@@ -54,6 +56,14 @@ test("where a test runs, in words", () => {
   assert.equal(whereOf([{ on: "path", match: "doesNotStartWith", value: "/a/" }]), "Pages not matching “/a/”");
 });
 
+test("a test for one kind of device says where to open it", () => {
+  assert.match(deviceNote({ devices: ["mobile"] }) ?? "", /^Phones only/);
+  assert.match(deviceNote({ devices: ["desktop"] }) ?? "", /^Computers only/);
+  assert.equal(deviceNote({ devices: ["mobile", "desktop"] }), null);
+  assert.equal(deviceNote({ devices: [] }), null);
+  assert.equal(deviceNote(null), null);
+});
+
 test("who sees a test, in words", () => {
   assert.equal(audienceOf({ countries: ["IE", "GB"], excludedCountries: [], devices: [], rules: [] }), "visitors from IE, GB only");
   assert.equal(audienceOf({ countries: [], excludedCountries: [], devices: ["mobile"], rules: [] }), "mobile only");
@@ -74,18 +84,33 @@ test("an answer: can needs a web page, cannot needs a reason, the note is trimme
   bad({ testId: id, verdict: "later", note: "x".repeat(1001) }, /longer than 1000/);
 });
 
-test("the piles: To decide holds the unanswered and the skipped; a price test is in All only", () => {
+test("the piles: To decide holds the unanswered and the skipped; a price test is in All live only; a finished test in Finished only", () => {
   const answer = (verdict: "can" | "cannot" | "later") => ({ id: "a", verdict, reason: null, pageUrl: null, note: null, by: "ben", at: "" });
   const tests = [
-    { never: null, answer: null },
-    { never: null, answer: answer("later") },
-    { never: null, answer: answer("can") },
-    { never: null, answer: answer("cannot") },
-    { never: "never", answer: null },
+    { never: null, answer: null, live: true },
+    { never: null, answer: answer("later"), live: true },
+    { never: null, answer: answer("can"), live: true },
+    { never: null, answer: answer("cannot"), live: true },
+    { never: "never", answer: null, live: true },
+    { never: null, answer: answer("cannot"), live: false },
+    { never: null, answer: null, live: false },
   ];
-  assert.deepEqual(countsOf(tests), { open: 2, can: 1, cannot: 1, all: 5 });
+  assert.deepEqual(countsOf(tests), { open: 2, can: 1, cannot: 1, all: 5, archive: 2 });
   assert.equal(inPile(tests[4], "open"), false);
   assert.equal(inPile(tests[4], "all"), true);
+  assert.deepEqual(["open", "can", "cannot", "all"].map((pile) => inPile(tests[5], pile as "open")), [false, false, false, false], "a finished test is in no live pile");
+  assert.equal(inPile(tests[6], "archive"), true);
+});
+
+test("a finished test keeps its answer and pictures, and has no links", () => {
+  const t = reviewTest({ id: "e1", host: "shop.test", origin: "https://www.shop.test", tool: "intelligems", tool_id: "ig-1", type: "content", live: false, last_seen_at: "2026-12-07T16:28:00Z",
+    pages: [{ on: "path", match: "equals", value: "/pages/beef" }], pictured: ["v2"],
+    variations: [{ id: "v1", name: "Control", control: true, share: 50, changes: [] }, { id: "v2", name: "New", control: false, share: 50, changes: [{ kind: "text", from: [], to: ["Limit 5"] }] }] });
+  assert.equal(t.live, false);
+  assert.equal(t.page, null);
+  assert.equal(t.linkNote, null);
+  assert.deepEqual(t.versions.map((v) => [v.link, v.pictured]), [[null, false], [null, true]]);
+  assert.equal(t.lastSeenAt, "2026-12-07T16:28:00Z");
 });
 
 test("the view's rows, store by store, each store's tests in the order they went live, with their answers", () => {
@@ -104,7 +129,7 @@ test("the view's rows, store by store, each store's tests in the order they went
   assert.deepEqual(t.versions.map((x) => x.pictured), [false, true]);
   assert.equal(t.where, "Every page");
   assert.equal(list.stores[1].home, "https://www.b.test/");
-  assert.deepEqual(list.counts, { open: 2, can: 1, cannot: 0, all: 3 });
+  assert.deepEqual(list.counts, { open: 2, can: 1, cannot: 0, all: 3, archive: 0 });
   assert.equal(reviewTest(row("4", "c.test", "2026-12-01", { origin: null })).page?.startsWith("https://c.test/"), true, "no site row: the host's home page");
 });
 

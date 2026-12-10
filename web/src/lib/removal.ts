@@ -13,7 +13,7 @@ export const WARN_HOURS = 24;
 
 /**
  * A host as the block list compares it: lower case, no scheme, path, port or www. The same rule as host_key() in
- * migration 0043 and parseHostList in src/host-list.ts, so the form stores what the database matches.
+ * migration 0047 and parseHostList in src/host-list.ts, so the form stores what the database matches.
  */
 export function hostKey(input: string): string {
   return input

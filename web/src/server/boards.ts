@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { STORE_SHOWN } from "@/server/sites";
 import type { Board, BoardItem, BoardPatch, SharedBoard } from "@/contracts/api";
 import { database, pgArray } from "@/server/db";
-import { blockColumns, blockJoins, toBlock, UUID } from "@/server/blocks";
+import { blockColumns, blockJoins, replacementFor, toBlock, UUID } from "@/server/blocks";
 import { toStore } from "@/server/sites";
 import { userForRequest, type SessionUser } from "@/server/accounts";
 import { accessOf, canUseBoards } from "@/server/plans";
@@ -71,11 +71,13 @@ function keyOf(key: string): { column: "block_id" | "site_host"; value: string }
 async function items(boardId: string): Promise<BoardItem[]> {
   const sql = database();
   // LEFT JOIN: a site item has no block, and a block item whose block left the library keeps its place.
+  // A block a newer capture of its page replaced shows as the block now in its place (migration 0045): approvals
+  // move items there (follow_board_items), and this covers what moved back since (a takedown brings an older capture back).
   const rows = await sql`SELECT i.block_id, i.site_host, i.note, i.position, ${blockColumns(sql)}
-    FROM board_items i LEFT JOIN (${blockJoins(sql)}) ON b.id=i.block_id
+    FROM board_items i LEFT JOIN (${blockJoins(sql)}) ON b.id=(CASE WHEN i.block_id IS NULL THEN NULL ELSE coalesce(live_block_for(i.block_id), i.block_id) END)
     WHERE i.board_id=${boardId} ORDER BY i.position, i.created_at`;
   const hosts = rows.map((r) => r.site_host as string | null).filter((h): h is string => Boolean(h));
-  // A blocked store (migration 0043) shows as gone, as a block that left the library does.
+  // A blocked store (migration 0047) shows as gone, as a block that left the library does.
   const sites = hosts.length ? await sql`SELECT * FROM sites WHERE host = ANY(${pgArray(hosts)}::text[]) AND blocked_at IS NULL` : [];
   const storeByHost = new Map(sites.map((row) => [row.host as string, toStore(row)]));
   return rows.map((r): BoardItem => {
@@ -199,11 +201,14 @@ export async function addItem(id: string, actor: Actor, input: { blockId?: unkno
   }
   const blockId = typeof input.blockId === "string" ? input.blockId : "";
   if (!UUID.test(blockId)) throw new BoardError("Unknown block", 400, "INVALID");
-  // Only a block users can see: one of a capture still waiting for approval (or rejected) is unknown here.
-  const [exists] = await sql`SELECT 1 FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE b.id=${blockId} AND c.review_status='approved'`;
-  if (!exists) throw new BoardError("Unknown block", 404, "NOT_FOUND");
+  // Only a block users can see: one of a live capture. One a newer capture replaced is saved as the block now in its place;
+  // one of a capture still waiting for approval (or rejected) is unknown here.
+  const [found] = await sql`SELECT b.id FROM ${blockJoins(sql)} WHERE b.id=${blockId}`;
+  const now = found ? null : await replacementFor(blockId);
+  const saved = (found?.id as string | undefined) ?? (now && now !== "gone" ? now.id : null);
+  if (!saved) throw new BoardError("Unknown block", 404, "NOT_FOUND");
   await sql`INSERT INTO board_items (board_id, block_id, note, position, added_by)
-    VALUES (${id}, ${blockId}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})
+    VALUES (${id}, ${saved}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})
     ON CONFLICT (board_id, block_id) DO NOTHING`;
   await touch(id);
   return load(id);

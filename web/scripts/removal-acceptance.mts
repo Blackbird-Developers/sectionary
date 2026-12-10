@@ -1,4 +1,4 @@
-// Store removal requests (migration 43, docs/STORE-REMOVAL.md, RM-02 and RM-03), deterministic:
+// Store removal requests (migration 47, docs/STORE-REMOVAL.md, RM-02 and RM-03), deterministic:
 //
 //   npm run removal:acceptance          # from web/
 //
@@ -13,7 +13,7 @@
 //     confirms the address; a wrong token changes nothing;
 //  4. an A/B-only request hides nothing;
 //  5. rejecting the request shows the store again everywhere;
-//  6. remove-store (migration 44), as the app's role: a failed file delete stops it with the rows kept; then every
+//  6. remove-store (migration 48), as the app's role: a failed file delete stops it with the rows kept; then every
 //     file goes but one shared with another store, the CDN is told, every table is searched for the host and finds
 //     it only on the block list and in the requests and record, boards still open and say what went, the requester
 //     is told, and a second run changes nothing;
@@ -161,7 +161,7 @@ try {
   const back = await shows();
   check("rejecting every request for the store shows it again everywhere", everywhere(back).length === 0, `missing from ${everywhere(back).join(", ")}`);
 
-  // ------------------------------------------------------------ 6. remove-store (migration 44)
+  // ------------------------------------------------------------ 6. remove-store (migration 48)
   const { removeStore, previewRemoval, keyOfUrl } = await import("@/server/store-removal");
   const { removalQueue, verifyRequest, rejectRequest, blockHost, liftBlock, privateAddress } = await import("@/server/removal-queue");
   const { removalTick } = await import("@/server/removal-daily");
@@ -207,6 +207,10 @@ try {
   await q("INSERT INTO retake_jobs (host, url) VALUES ($1, $2)", [host, `https://${host}/`]);
   await q(`INSERT INTO ab_observations (host, observed_at, status, run) VALUES ($1, now(), 'no-tool', 'r1')`, [host]);
   await q(`INSERT INTO ab_experiments (host, tool, tool_id, status, first_noted_at, last_noted_at) VALUES ($1, 'intelligems', 'exp-1', 'live', now(), now())`, [host]);
+  // A person's answer about that test (/review/ab, migration 43): its link to the test is ON DELETE SET NULL, so it
+  // would outlive the test with the host and page address unless remove-store deletes it.
+  await q(`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, page_url, reviewer_label)
+    SELECT id, host, tool, tool_id, 'can', $2, 'staff' FROM ab_experiments WHERE host = $1`, [host, `https://${host}/products/a`]);
 
   // The request, from the form, then removed from the queue as the app's role.
   await asApp(() => submitRemoval({ email: `owner@${host}`, host, others: [], reason: "remove us", scope: "store" }, origin));
@@ -229,7 +233,7 @@ try {
     JSON.stringify({ ...removed, rows: undefined }));
   check("the CDN is told to forget the store's folders", (invalidated.at(-1) ?? []).includes(`/${host}/*`) && removed.cdn === `I${invalidated.length}`);
   check("its rows are counted in the record", removed.rows.sites === 1 && removed.rows.blocks > 0 && removed.rows.board_items === 2 && removed.rows.block_reviews >= 1
-    && removed.rows.ab_observations === 1 && removed.rows.ab_experiments === 1, JSON.stringify(removed.rows));
+    && removed.rows.ab_observations === 1 && removed.rows.ab_experiments === 1 && removed.rows.ab_test_reviews === 1, JSON.stringify(removed.rows));
 
   const leftovers: string[] = [];
   for (const c of await q<{ table_name: string; column_name: string }>(`SELECT table_name, column_name FROM information_schema.columns c

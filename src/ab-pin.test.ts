@@ -7,7 +7,7 @@ import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/sr
 import { pinnableTests } from './ab-capture-plan.js';
 import {
   audienceRule, chooseChanged, dealtVersion, floats, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
+  pinViewports, barKey, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
 } from './ab-pin.js';
 import type { ReportSeen } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked, previewMarkOf, reportEvents } from './ab-tools.js';
@@ -179,6 +179,13 @@ test("a bar under a name we do not know: named after the tool, or across half th
   assert.equal(unknownBar(c({ named: false }), none), false, 'not named like the bar');
   assert.equal(unknownBar(c({ position: 'static' }), none), false, "in the page's flow");
   assert.equal(unknownBar(c({}), new Set(['#x'])), false, "the capture's own page has it");
+  // Act + Acre, 10 Dec 2026: a YouTube video named like a preview, far down the page, named afresh on each load.
+  const video = c({ selector: '#youtube-7037', position: 'absolute', box: '15,2861 360x203', below: true });
+  assert.equal(unknownBar(video, none), false, 'below the first screen, scrolling with the page');
+  assert.equal(unknownBar({ ...video, below: false }, new Set(['#youtube-1234'])), false, 'the same thing under another number');
+  assert.equal(unknownBar({ ...video, below: false }, none), true);
+  assert.equal(unknownBar(c({ position: 'fixed', below: false }), new Set(['#y'])), true, 'still a bar: the page had nothing like it');
+  assert.equal(barKey('div.gorgias-chat-key-16r9nbg'), 'div.gorgias-chat-key-0r0nbg');
 });
 
 test('a survey never stops; its table lists every visit, PASS or FAIL with every check, and counts by check', () => {

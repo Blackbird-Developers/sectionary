@@ -3,7 +3,7 @@
 //   * warns when a request has been open 24 hours (half the 48-hour promise): once per request, whichever server
 //     gets there first (takedown_requests.warned_at), to REMOVAL_ALERTS_TO by email when that is set and email is
 //     on, and always in the log;
-//   * closes a request still unverified after 14 days: the store is shown again (migration 0043's trigger lifts
+//   * closes a request still unverified after 14 days: the store is shown again (migration 0047's trigger lifts
 //     the block the request made) and the request is rejected with a note.
 // Both are single UPDATEs, so two servers at once do each thing once. Off with REMOVAL_CLOCK=off.
 

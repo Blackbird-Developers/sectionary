@@ -11,7 +11,7 @@ tickets are RM-01 to RM-10 in the store removal brief (9 December 2026).
    `takedown_requests`, and one form send shares a `submission_id`.
 2. **The store is hidden at once.** A row of scope `store` that is `pending`,
    `verified` or `resolved` puts its host on the block list (`blocked_hosts`)
-   through a database trigger (migration 0043). Nobody has to act, and it
+   through a database trigger (migration 0047). Nobody has to act, and it
    works over a weekend. See "What hidden means" below.
 3. **The requester confirms their address.** The reply carries a link to
    `/bot/confirm`. Opening it changes nothing, and the button confirms. So a
@@ -46,7 +46,7 @@ out of every answer at once (`ab_tests_shown`) and deleted at the next
 ## What hidden means
 
 A blocked store has `sites.blocked_at` set, and its pages have no live
-capture (`refresh_live_capture()`, migration 0043). Every public reader goes
+capture (`live_wanted()`, migration 0047). Every public reader goes
 through one of these, so the store is gone from all of them within seconds:
 
 - `blockJoins` and `wallJoins` (`web/src/server/blocks.ts`): the wall, search,
@@ -60,6 +60,14 @@ through one of these, so the store is gone from all of them within seconds:
 `apply_host_block()` counts a content change (migration 0041), so every web
 server drops its cached answers. Nothing is deleted, so lifting the block
 brings the store back as it was.
+
+**Changing the live-capture rule.** Since migration 0046 the rule for which
+capture of a page is live lives in `live_wanted()` alone, and migration 0047
+adds one line to it: a page of a blocked store wants none. A migration that
+rewrites `live_wanted()` must keep that line, or blocked stores come back on
+their next refresh. `platform/src/store-blocks.test.ts` fails if it goes, and
+`blockJoins` filters on `blocked_at` as well, so the public pages stay safe
+while it is fixed.
 
 ## The block list
 
@@ -91,7 +99,7 @@ In order:
 
 1. The host goes on the block list (`source = 'staff'`) if it isn't there yet.
 2. **Files.** Every key the store's rows point at (`store_object_urls()`,
-   migration 0044), and everything under its folders in the bucket
+   migration 0048), and everything under its folders in the bucket
    (`<host>/` and `www.<host>/`), are listed and deleted. A key another
    store's rows also point at is kept: keys written before 3 Dec 2026 could
    lack the host and be shared (`src/capture-root.ts`). If any file fails to

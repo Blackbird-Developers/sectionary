@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbExperiment, AbObservation, AbPageRule } from '../web/src/contracts/ab-tests.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, nothingHere, notReallyTried, pagesNamed, pinnedVisits, planCaptures, plainUrl, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, askedUrl, judgeCapture, noteHints, nothingHere, notReallyTried, pagesNamed, pinnedVisits, planAsked, planCaptures, plainUrl, readAsked, visitsToday, worthKeeping, type AskedPage, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
 import { runsHere } from './ab-versions.js';
 
 const experiment = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => ({
@@ -323,4 +323,68 @@ test('with --pin: a test whose versions are other pages, on the page it runs on;
   // Pictured by an earlier capture of its page: not asked for again.
   const shot: KnownPage = { host: 'shop.test', url: 'https://shop.test/pages/old', shots: [{ experimentId: 'r1', variationId: 'r1-a' }, { experimentId: 'r1', variationId: 'r1-b' }] };
   assert.equal(plan(o, [shot], [], { pin: true }).counts.pictured, 1);
+});
+
+// ---- ab-capture --asked: the tests a person answered "Can picture" (Ben, 10 Dec 2026) ----
+
+const answer = (experimentId: string, over: Partial<AskedPage> = {}): AskedPage => ({
+  host: 'shop.test', experimentId, url: 'https://shop.test/products/serum', note: null, at: `${DAY}T08:30:00.000Z`, ...over,
+});
+const planAsk = (observations: AbObservation[], asked: AskedPage[], tries: CaptureTry[] = [], known: KnownPage[] = []) =>
+  planAsked({ observations, known, tries, asked, day: DAY });
+
+test('asked: the file is read leniently, and the page is the store\'s own host, without the tool\'s preview', () => {
+  const file = { version: 1, asked: [answer('p1'), { host: 'shop.test' }, { host: 'shop.test', experimentId: 'p2', url: 'not a page' }, 'x'] };
+  assert.deepEqual(readAsked(file).map((a) => a.experimentId), ['p1']);
+  assert.deepEqual(readAsked([answer('p1', { host: 'WWW.Shop.test' })]).map((a) => a.host), ['shop.test']);
+  assert.deepEqual(readAsked(null), []);
+  // actandacre.co.uk is the same store as actandacre.com: the crawler asks for the host the pass knows.
+  assert.equal(askedUrl('https://actandacre.co.uk/products/stem-cell-scalp-serum-3-pack?ig-preview=x&igTg=y&variant=1', 'actandacre.com'), 'https://actandacre.com/products/stem-cell-scalp-serum-3-pack?variant=1');
+  assert.equal(askedUrl('https://shop.test/checkout', 'shop.test'), null, 'never a private page');
+  assert.equal(askedUrl('nonsense', 'shop.test'), null);
+});
+
+test('asked: the words of the answer are hints, a few words at a time', () => {
+  const hints = noteHints('Under reviews, under 95%would recommend these products - images are smaller vs bigger.');
+  assert.ok(hints.includes('95% would recommend'), hints.join(' | '));
+  assert.ok(hints.includes('recommend these products'));
+  assert.ok(!hints.some((h) => h.includes('bigger')), 'too short a run of words is no hint');
+  assert.deepEqual(noteHints(null), []);
+  assert.deepEqual(noteHints('top'), []);
+});
+
+test('asked: each answered test on its own page, pinned, with its hints; guessing having given up does not matter', () => {
+  const phone = needsTool('p1', { audience: { countries: [], excludedCountries: [], devices: ['mobile'], rules: [] } });
+  const o = observation('shop.test', experiment('c1'), phone, needsTool('p2'));
+  const gaveUp = [tried('p1', '2026-12-05', 'not-pictured'), tried('p1', '2026-12-06', 'not-pictured')];
+  const p = planAsk([o], [answer('p1', { note: 'the photos under 95% would recommend' }), answer('nope')], gaveUp);
+  assert.deepEqual(urls(p.asks), ['https://shop.test/products/serum p1'], 'only the answered test, never the others of the store');
+  assert.equal(p.asks[0].tests[0].pinned, true);
+  assert.ok(p.asks[0].tests[0].hints?.includes('under 95% would'));
+  assert.equal(p.counts.nowhere, 1, 'an answer about a test the pass does not have');
+  // A test whose versions are classes is captured plainly on that page.
+  assert.deepEqual(planAsk([o], [answer('c1')]).asks[0].tests.map((t) => [t.experimentId, t.pinned === true]), [['c1', false]]);
+});
+
+test('asked: once a day, two tries an answer, counted from the answer; pictured tests and the store\'s day are respected', () => {
+  const o = observation('shop.test', needsTool('p1'));
+  const there = (day: string, at = `${day}T09:00:00.000Z`): CaptureTry => ({ ...tried('p1', day, 'not-pictured'), url: 'https://shop.test/products/serum', at });
+  assert.equal(planAsk([o], [answer('p1')], [there(DAY)]).counts.today, 1);
+  const twice = [there('2026-12-05'), there('2026-12-06')];
+  // Both tries came before the answer: it is tried afresh.
+  assert.equal(planAsk([o], [answer('p1')], twice).asks.length, 1);
+  const after = answer('p1', { at: '2026-12-04T00:00:00.000Z' });
+  const given = planAsk([o], [after], twice);
+  assert.equal(given.asks.length, 0);
+  assert.equal(given.counts.givenUp, 1);
+  assert.match(given.notes.join(' '), /change the answer/);
+  assert.equal(planAsk([o], [answer('p1')], [tried('p1', '2026-12-01', 'pictured')]).counts.pictured, 1);
+  // Act + Acre, 10 Dec 2026: today's try was cut short by the bar check: not the answer's, so it is tried again today.
+  const cut: CaptureTry = { ...there(DAY), visits: 1, reason: 'mobile A/B pinned versions: pinning stopped for this run: preview bar not removed: 1 element(s)' };
+  assert.equal(planAsk([o], [answer('p1')], [cut]).asks.length, 1);
+  // The store's pinned visits for the day: six used, four needed.
+  assert.equal(planAsk([o], [answer('p1')], [{ ...tried('old', DAY, 'pictured'), visits: 6 }]).counts.later, 1);
+  // A country rule is never got round: skipped and written down.
+  const ie = observation('shop.test', needsTool('p1', { audience: { countries: ['IE'], excludedCountries: [], devices: [], rules: [] } }));
+  assert.equal(planAsk([ie], [answer('p1')]).skips.length, 1);
 });

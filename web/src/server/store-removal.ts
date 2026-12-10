@@ -7,7 +7,7 @@ import { removalStorage, type RemovalStorage } from "@/server/removal-storage";
 
 // remove-store (docs/STORE-REMOVAL.md, RM-06): everything Blimp holds about a store, gone, in this order:
 //   1. the host is on the block list (added if not), so nothing new arrives while the rest runs;
-//   2. its files in storage: every key its rows point at (store_object_urls, migration 0044), less keys another
+//   2. its files in storage: every key its rows point at (store_object_urls, migration 0048), less keys another
 //      store's rows share, and everything under its host's folder. Listed, counted, deleted. A file that fails to
 //      delete stops the run here, with the rows kept, so running it again finds the rest;
 //   3. its rows, in one transaction (remove_store_rows);

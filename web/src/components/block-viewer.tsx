@@ -441,14 +441,14 @@ function Window({
 }
 
 /** How long the info panel takes to open or close. */
-const PANEL_MS = 300;
+export const PANEL_MS = 300;
 
 /**
  * Keeps something mounted for `ms` after `open` turns false, so it can
  * animate out, and reports `shown` a frame after it mounts, so it can
  * animate in from its closed state.
  */
-function usePresence(open: boolean, ms: number): { mounted: boolean; shown: boolean } {
+export function usePresence(open: boolean, ms: number): { mounted: boolean; shown: boolean } {
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
   // Mounting is set during render, React's pattern for state that follows a prop.

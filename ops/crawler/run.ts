@@ -1,7 +1,7 @@
 // The crawler's commands in AWS (docs/CRAWLER-AWS.md): what the sectionary-crawler image (ops/crawler/Dockerfile)
 // runs. It takes a command as it goes after `npm run` on a computer, such as `crawl --report` or `import ../data`, and
 // runs it as npm would, in the folder npm would: the repository, or platform/ for the platform commands the capture
-// lane uses (import, retakes, recipes, the instant retakes' retake-run and retake-dispatch, and the A/B tests pass's ab-library, ab-import, ab-report and ab-describe). Commands joined
+// lane uses (import, retakes, recipes, the instant retakes' retake-run and retake-dispatch, and the A/B tests pass's ab-library, ab-import, ab-report and ab-describe, and ab-asked for the answers ab-capture --asked reads). Commands joined
 // by && run one after another, as in a shell, and the first that fails ends the run with its exit code.
 //
 //   node --import tsx ops/crawler/run.ts crawl --report
@@ -30,10 +30,11 @@ export const REPO = path.resolve(import.meta.dirname, "../..");
 /**
  * The capture lane's commands that live in platform/ (Lane B's package): the importer, the two plans a crawl reads, and
  * the A/B tests pass's (README, "The A/B tests pass"): the stores it visits, the import and report of what it saw, and
- * what each version does in plain words (ab-describe, docs/CONTRACTS.md); and the instant retakes' run and dispatcher
+ * what each version does in plain words (ab-describe, docs/CONTRACTS.md); the "Can picture" answers that ab-capture
+ * --asked pictures (ab-asked, docs/AB-PINNING.md); and the instant retakes' run and dispatcher
  * (docs/CRAWLER-AWS.md, "Instant retakes").
  */
-export const PLATFORM_COMMANDS: readonly string[] = ["import", "retakes", "recipes", "ab-library", "ab-import", "ab-report", "ab-describe", "retake-run", "retake-dispatch"];
+export const PLATFORM_COMMANDS: readonly string[] = ["import", "retakes", "recipes", "ab-library", "ab-import", "ab-report", "ab-describe", "ab-asked", "retake-run", "retake-dispatch"];
 
 /** The repository's scripts that have no place in a task, and why. */
 export const NOT_IN_AWS: Readonly<Record<string, string>> = {

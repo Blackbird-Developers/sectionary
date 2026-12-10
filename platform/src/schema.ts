@@ -24,7 +24,7 @@ export const sites = pgTable("sites", {
   designRatedAt: timestamp("design_rated_at", { withTimezone: true }), designRaters: integer("design_raters").notNull().default(0),
   designSettle: boolean("design_settle").notNull().default(false), designCheckAgainAt: timestamp("design_check_again_at", { withTimezone: true }),
   designAnchor: boolean("design_anchor").notNull().default(false),
-  // When the store was blocked (migration 0043): kept by the database from blocked_hosts. A blocked store has no live capture and no reader shows it.
+  // When the store was blocked (migration 0047): kept by the database from blocked_hosts. A blocked store has no live capture and no reader shows it.
   blockedAt: timestamp("blocked_at", { withTimezone: true }), ...timestamps,
 }, (t) => [uniqueIndex("sites_host_uidx").on(t.host), index("sites_platform_idx").on(t.platform), index("sites_theme_idx").on(t.themeName), index("sites_industry_idx").on(t.industry), index("sites_country_idx").on(t.country), index("sites_rank_idx").on(t.rank), index("sites_apps_gin_idx").using("gin", t.apps)]);
 
@@ -34,8 +34,11 @@ export const pages = pgTable("pages", {
   description: text("description"), canonical: text("canonical"), ogImage: text("og_image"), lang: text("lang"), h1: text("h1"),
   // The capture users see: the page's newest approved one, or null (migration 0026). Kept by a database trigger
   // (refresh_live_capture); nothing in the code writes it. No .references(): captures points back at pages.
-  liveCaptureId: uuid("live_capture_id"), ...timestamps,
-}, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type)]);
+  liveCaptureId: uuid("live_capture_id"),
+  // The address as one page (migration 0045): no locale prefix, query string or trailing slash. Pages of a store with the same key
+  // are one page under different addresses, and only the one with the newest approved capture has a live capture.
+  matchKey: text("match_key").generatedAlwaysAs(sql`page_match_key(url)`), ...timestamps,
+}, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type), index("pages_match_idx").on(t.siteId, t.matchKey)]);
 
 export const captures = pgTable("captures", {
   id: uuid("id").primaryKey().defaultRandom(), pageId: uuid("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
@@ -151,7 +154,7 @@ export const accountDeleteCodes = pgTable("account_delete_codes", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), attempts: integer("attempts").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
-// Removal requests (migration 1, the form and staff queue columns migration 43). A pending, verified or resolved request of scope
+// Removal requests (migration 1, the form and staff queue columns migration 47). A pending, verified or resolved request of scope
 // 'store' blocks its host through a trigger (blocked_hosts).
 export const takedownRequests = pgTable("takedown_requests", {
   id: uuid("id").primaryKey().defaultRandom(), requesterUserId: uuid("requester_user_id").references(() => users.id, { onDelete: "set null" }),
@@ -166,7 +169,7 @@ export const takedownRequests = pgTable("takedown_requests", {
   index("takedown_host_key_idx").on(sql`host_key(${t.host})`), index("takedown_submission_idx").on(t.submissionId).where(sql`${t.submissionId} IS NOT NULL`),
   check("takedown_requests_source_check", sql`${t.source} IN ('form', 'email', 'staff')`), check("takedown_requests_scope_check", sql`${t.scope} IN ('store', 'ab')`),
   check("takedown_requests_status_check", sql`${t.status} IN ('pending', 'verified', 'resolved', 'rejected')`)]);
-// One row per run of remove-store (migration 44): who, when, files found, deleted and kept, rows per table, the CDN invalidation.
+// One row per run of remove-store (migration 48): who, when, files found, deleted and kept, rows per table, the CDN invalidation.
 export const storeRemovals = pgTable("store_removals", {
   id: uuid("id").primaryKey().defaultRandom(), host: text("host").notNull(),
   requestId: uuid("request_id").references(() => takedownRequests.id, { onDelete: "set null" }), byKind: text("by_kind").notNull(),
@@ -177,7 +180,7 @@ export const storeRemovals = pgTable("store_removals", {
   rows: jsonb("rows").notNull().default({}), cdn: text("cdn"), outcome: text("outcome").notNull().default("running"), note: text("note"),
 }, (t) => [index("store_removals_host_idx").on(t.host, t.startedAt.desc()), check("store_removals_by_kind_check", sql`${t.byKind} IN ('staff', 'cli')`),
   check("store_removals_outcome_check", sql`${t.outcome} IN ('running', 'done', 'failed')`)]);
-// The block list (migration 43): one row per host, covering its subdomains; lifted_at set means it no longer blocks. Written by
+// The block list (migration 47): one row per host, covering its subdomains; lifted_at set means it no longer blocks. Written by
 // the takedown_requests trigger (source 'request'), by staff, or seeded from config/blocklist.txt ('file').
 export const blockedHosts = pgTable("blocked_hosts", {
   host: text("host").primaryKey(), source: text("source").notNull(),

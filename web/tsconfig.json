@@ -43,5 +43,5 @@
   //   removal:acceptance, mcp:eval).
   // - src/server/search-intent.test.ts checks the intents against
   //   platform/src/taxonomy.ts; run it from the repo: npx tsx --test src/server/*.test.ts
-  "exclude": ["node_modules", "scripts/search-acceptance.mts", "scripts/account-acceptance.mts", "scripts/ab-acceptance.mts", "scripts/boards-acceptance.mts", "scripts/review-acceptance.mts", "scripts/people-acceptance.mts", "scripts/deletion-acceptance.mts", "scripts/removal-acceptance.mts", "scripts/mcp-eval.mts", "src/server/search-intent.test.ts"]
+  "exclude": ["node_modules", "scripts/search-acceptance.mts", "scripts/account-acceptance.mts", "scripts/ab-acceptance.mts", "scripts/boards-acceptance.mts", "scripts/review-acceptance.mts", "scripts/people-acceptance.mts", "scripts/deletion-acceptance.mts", "scripts/removal-acceptance.mts", "scripts/mcp-eval.mts", "src/server/search-intent.test.ts", "src/server/live-replaces.test.ts"]
 }

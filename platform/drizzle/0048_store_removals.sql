@@ -1,13 +1,13 @@
--- Migration 44: removing a store (docs/STORE-REMOVAL.md, RM-06, RM-07 and RM-09).
+-- Migration 48: removing a store (docs/STORE-REMOVAL.md, RM-06, RM-07 and RM-09).
 --
--- Migration 43 hides a store the moment a removal request arrives. This one deletes it, when staff run
+-- Migration 47 hides a store the moment a removal request arrives. This one deletes it, when staff run
 -- remove-store from the staff queue (/review/removals) or the command line (web/src/server/store-removal.ts):
 --
 --   store_rows()          What remove_store_rows() would delete for a host, counted per table: the queue's preview.
 --   remove_store_rows()   Every row about the store and its subdomains, in one transaction: the store, its pages,
 --                         captures, blocks (with their text, AI description and search vectors), change records,
---                         technology, A/B records, reviews and ratings, retakes and recipes, saved copies on boards,
---                         follows. Returns the counts. Running it again finds nothing and returns zeros. Before it, the
+--                         technology, A/B records and people's answers about them (migration 43), reviews and
+--                         ratings, retakes and recipes, saved copies on boards, follows. Returns the counts. Running it again finds nothing and returns zeros. Before it, the
 --                         app deletes the store's files from storage; after it, it tells the CDN to forget them.
 --                         Two things stay, both needed to keep the promise: the host on the block list, and the
 --                         requests (takedown_requests) with the removal record below.
@@ -108,6 +108,8 @@ BEGIN
     'store_follows', (SELECT count(*) FROM store_follows WHERE site_id = ANY(v_sites)),
     'ab_experiments', (SELECT count(*) FROM ab_experiments WHERE site_id = ANY(v_sites) OR host_under(host, p_host)),
     'ab_observations', (SELECT count(*) FROM ab_observations WHERE host_under(host, p_host)),
+    'ab_test_reviews', (SELECT count(*) FROM ab_test_reviews r WHERE host_under(r.host, p_host)
+      OR r.experiment_id IN (SELECT e.id FROM ab_experiments e WHERE e.site_id = ANY(v_sites) OR host_under(e.host, p_host))),
     'block_reviews', (SELECT count(*) FROM block_reviews WHERE block_id = ANY(v_blocks) OR host_under(capture_key ->> 'host', p_host)),
     'site_reviews', (SELECT count(*) FROM site_reviews WHERE site_id = ANY(v_sites) OR host_under(host, p_host)),
     'design_ratings', (SELECT count(*) FROM design_ratings WHERE site_id = ANY(v_sites) OR block_id = ANY(v_blocks) OR host_under(host, p_host)),
@@ -147,6 +149,11 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT; v_counts := v_counts || jsonb_build_object('capture_recipes', n);
   DELETE FROM retake_jobs WHERE host_under(host, p_host);
   GET DIAGNOSTICS n = ROW_COUNT; v_counts := v_counts || jsonb_build_object('retake_jobs', n);
+  -- People's answers about the store's A/B tests (migration 43, /review/ab). Before the tests: the link to a test is
+  -- ON DELETE SET NULL, so they would outlive it, with the store's host and page address.
+  DELETE FROM ab_test_reviews r WHERE host_under(r.host, p_host)
+    OR r.experiment_id IN (SELECT e.id FROM ab_experiments e WHERE e.site_id = ANY(v_sites) OR host_under(e.host, p_host));
+  GET DIAGNOSTICS n = ROW_COUNT; v_counts := v_counts || jsonb_build_object('ab_test_reviews', n);
   DELETE FROM ab_experiments WHERE site_id = ANY(v_sites) OR host_under(host, p_host); -- variations go with them
   GET DIAGNOSTICS n = ROW_COUNT; v_counts := v_counts || jsonb_build_object('ab_experiments', n);
   DELETE FROM ab_observations WHERE host_under(host, p_host);
