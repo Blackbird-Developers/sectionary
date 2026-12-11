@@ -31,6 +31,8 @@
 // survey lists what it found; a pinned run chooses by it when the reading finds nothing. The people on the page are
 // blurred before its pictures, as in the capture's own (src/people-blur.ts); in a survey they are not, as its
 // pictures are never kept.
+// A test whose every change aims at a part of the page the capture did not find (src/ab-targets.ts) is not visited at
+// that width: the tool would change nothing there (TARGET_GONE).
 // A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
 // says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
 import type { BrowserContext, Page } from 'playwright';
@@ -48,6 +50,7 @@ import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } fro
 import type { CollectResult } from './page-script.js';
 import { blurLine, type BlurCount } from './people-blur.js';
 import type { Lane, Politeness } from './polite.js';
+import { TARGET_GONE, type TargetCheck } from './ab-targets.js';
 
 type ViewportName = 'desktop' | 'mobile';
 
@@ -111,6 +114,11 @@ export type PinInput = {
    * never the bar. Null when it could not be read, and then anything named like the bar counts as new.
    */
   ownBars?: readonly string[] | null;
+  /**
+   * Whether the parts of the page each test changes were on the page as captured at this width (src/ab-targets.ts), by the
+   * tool's id of the test. A test whose every part was missing is not visited: it can change nothing here.
+   */
+  targets?: Readonly<Record<string, TargetCheck>> | null;
 };
 
 export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits: number };
@@ -337,6 +345,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
   const here = pinnableHere(reading, ask.tests, vp, input.pageUrl);
   if ('note' in here) return none(here.note);
   const test = here.test;
+  if (input.targets?.[test.id]?.gone) return none(`${TARGET_GONE}: not visited`);
   const support = pinSupport(input.scripts);
   if ('missing' in support) return none(`script changed: ${support.missing.join(', ')}; not visited`);
   if (!input.looks) return none('could not read the page as captured');
