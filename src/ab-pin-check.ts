@@ -23,6 +23,7 @@ import type { Manifest } from '../web/src/contracts/manifest.js';
 import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import { blockTestReports } from './ab-guard.js';
 import { PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
+import { TARGET_GONE } from './ab-targets.js';
 import { capturePage, DEFAULT_CAPTURE, type CaptureOptions, type PageResult } from './capture-page.js';
 import { Politeness } from './polite.js';
 
@@ -284,6 +285,25 @@ async function main(): Promise<void> {
         && b.variationId === 'exp-promo-b' && !b.captured && b.text.includes('Free returns, always') && g > 150
         && c.navigations.length === 2 && c.r.pinnedVisits === 2;
       note(name, ok, `${c.versions.map((v) => `${v.file} "${v.text.slice(0, 30)}"${v.captured ? ' (captured)' : ''}`).join(' | ')} · copy of the capture's picture: ${sameAsCapture} · green ${Math.round(g)} · ${c.navigations.length} pinned visit(s) · ${c.said}`);
+    }
+    {
+      // Tests that cannot show (src/ab-targets.ts): the store changed its page after the test was made, so the edit's
+      // part of the page is not on it. No pinned visit; the result says the part was missing.
+      const name = 'a test whose edit aims at a part not on the page: no pinned visit, said to be broken';
+      const old = TEXT_TEST({ versions: [TEXT_TEST().versions[0], { ...TEXT_TEST().versions[1], edit: { selector: '#promo-text-2025', find: 'Free shipping over $50', replace: 'Free returns, always' } }] });
+      const c = await capture(browser, name, { exps: [old], pin: ['exp-promo'] });
+      const t = c.r.abTargets?.['exp-promo'];
+      const ok = c.versions.length === 0 && c.navigations.length === 0 && !c.r.pinnedVisits && t?.gone === true && c.said.includes(TARGET_GONE);
+      note(name, ok, `target ${JSON.stringify(t)} · ${c.navigations.length} pinned visit(s) · ${c.said}`);
+    }
+    {
+      // The capture is dealt a version like any shopper: dealt the new one, the old text is gone from the page, and the
+      // new text there says the edit works.
+      const name = 'dealt the version that changed the text: the part is found, both versions pictured';
+      const c = await capture(browser, name, { exps: [TEXT_TEST({ dealt: { ordinary: 1 } })], pin: ['exp-promo'] });
+      const t = c.r.abTargets?.['exp-promo'];
+      const ok = t?.gone === false && c.versions.length === 2 && c.navigations.length === 2;
+      note(name, ok, `target ${JSON.stringify(t)} · ${c.versions.length} version(s) · ${c.navigations.length} pinned visit(s) · ${c.said}`);
     }
     {
       // The guard's own reading, without a capture: what each stopped report said.

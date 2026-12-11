@@ -31,6 +31,9 @@
 //                         the answer gives, with the answer's words as hints to the block: the file platform's
 //                         `npm run ab-asked -- --out <file>` writes (src/ab-capture-plan.ts planAsked). Pinned as --pin pins, within
 //                         the same limits a day; an answer gets its own tries on its page, even where guessing gave up.
+//                         With --pin, a test whose every change aims at a part of the page that is not on it (src/ab-targets.ts:
+//                         the store changed the page after the test was made) gets no pinned visit; its ledger line says so
+//                         (`target`), and platform's `npm run ab-broken` writes Blimp's answer on /review/ab from it.
 //   --preview-bar "<css>" with --pin: one more name for the testing tool's preview bar, hidden before each pinned
 //                         picture (repeat it for more). When a pinned page's bar could not be removed, the run ends
 //                         with a FLAG listing what on the page may be the bar: its selector goes here, then into
@@ -60,6 +63,7 @@ import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.
 import type { Manifest } from '../web/src/contracts/manifest.js';
 import { AB_CAPTURE_LIMITS, judgeCapture, pageTests, picturableTests, pinnableTests, plainHost, planAsked, planCaptures, readAsked, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
 import { PIN_STOPPED, PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
+import { AB_TARGET_RECHECK_DAYS } from './ab-targets.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, pageType, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -240,7 +244,7 @@ export async function settleCapture(input: { out: string; staging: string; day: 
   const lines = judgeCapture(
     ask,
     r
-      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned |page )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits }
+      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned |page )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits, targets: r.abTargets }
       : { status: 'failed', reason: input.error, blocks: 0, notes: [], shots: [] },
     input.when,
   );
@@ -308,6 +312,7 @@ async function main(): Promise<void> {
     c.pictured && `${c.pictured} pictured already`,
     c.today && `${c.today} tried today`,
     c.givenUp && `${c.givenUp} tried ${AB_CAPTURE_LIMITS.tries} times (given up)`,
+    c.broken && `${c.broken} broken on the store (the part of the page they change is not on it; looked for again after ${AB_TARGET_RECHECK_DAYS} days)`,
     c.nowhere && `${c.nowhere} on no page where the capture would picture it`,
     c.later && `${c.later} left for the next run`,
   ].filter(Boolean);

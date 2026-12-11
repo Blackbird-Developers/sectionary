@@ -22,7 +22,8 @@ import { PLAY_THRESHOLDS, recordPlayClips } from './play-clips.js';
 import { INTERACT_THRESHOLDS, recordInteractClips } from './interact-clips.js';
 import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type MomentContext, type MomentResult } from './moments.js';
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
-import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
+import { AB_VERSION_LIMITS, readTests, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
+import { bothWidths, findTargets, lookForTargets, type TargetCheck } from './ab-targets.js';
 import { blockTestReports, type TestReports } from './ab-guard.js';
 import { BAR_SCAN, barCandidates, pinViewports, readLooks, type BlockLook } from './ab-pin.js';
 import { pagePlan, pageVersions, type CrawlerAbPage } from './ab-page-versions.js';
@@ -231,7 +232,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; people?: BlurCount | null }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -257,6 +258,11 @@ export type PageResult = {
   emptied?: ViewportName[];
   /** Visits made to picture pinned versions (AB-09), both widths together; absent when none was made. */
   pinnedVisits?: number;
+  /**
+   * With --pin, for each pinned test asked for whose parts could be looked for (src/ab-targets.ts): whether every part it
+   * changes was missing at every width captured. Absent when no such test was asked for.
+   */
+  abTargets?: Record<string, TargetCheck>;
 };
 
 // A leading language or region segment: /gl, /en-us, /us/en, /en_GB.
@@ -703,6 +709,9 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         abNotes = ab.notes;
       }
     }
+    // Tests that cannot show (src/ab-targets.ts): with --pin, whether the parts of the page each test changes are on it,
+    // looked for now, on the page as captured, before any pinned visit. A failure leaves every test out.
+    const abTargets = opts.abPin && abScripts.length ? await lookForTargets(readTests(abScripts), (parts) => page.evaluate(findTargets, parts)) : {};
     // Hook B: moments that change the page (open a menu, scroll to a sticky bar), now that every block is on disk.
     let moments: CrawlerMoment[] = [];
     let momentNotes: string[] = [];
@@ -780,7 +789,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars } : {}) };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -1020,7 +1029,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (opts.abPin && pin?.tests.length) {
       const pv = await pinViewport({
         vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, pageUrl: r.finalUrl, ask: pin,
-        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null,
+        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null, targets: r.abTargets ?? null,
         hooks: {
           newContext: () => captureContext(browser, vp, opts),
           open: (page, pinned, css) => openAndSettle(page, pinned, vp, opts, polite, { css }),
@@ -1033,6 +1042,11 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
       if (pv.versions.length) (manifest.abVersions ||= []).push(...pv.versions);
       if (pv.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pv.visits;
       if (pv.notes.length) result.lines.push(`  ${vp} A/B pinned versions: ${pv.notes.join('; ')}`);
+      // Broken only where every width captured found the test's parts missing (src/ab-targets.ts).
+      for (const id of pin.tests) {
+        const seen = r.abTargets?.[id];
+        if (seen) (result.abTargets ||= {})[id] = bothWidths(result.abTargets?.[id], seen);
+      }
     }
     // A test whose versions are other pages (src/ab-page-versions.ts): each version's page, its first screen, opened by its
     // own address with the testing tool kept off, at the widths the test runs at.
