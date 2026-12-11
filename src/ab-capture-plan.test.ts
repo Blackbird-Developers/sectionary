@@ -3,8 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbExperiment, AbObservation, AbPageRule } from '../web/src/contracts/ab-tests.js';
-import { AB_CAPTURE_LIMITS, askedUrl, judgeCapture, noteHints, nothingHere, notReallyTried, pagesNamed, pinnedVisits, planAsked, planCaptures, plainUrl, readAsked, visitsToday, worthKeeping, type AskedPage, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, askedUrl, brokenFor, judgeCapture, noteHints, nothingHere, notReallyTried, pagesNamed, pinnedVisits, planAsked, planCaptures, plainUrl, readAsked, visitsToday, worthKeeping, type AskedPage, type CaptureAsk, type CaptureTry, type KnownPage } from './ab-capture-plan.js';
 import { runsHere } from './ab-versions.js';
+import { targetsOf } from './ab-targets.js';
 
 const experiment = (id: string, over: Partial<AbExperiment> = {}): AbExperiment => ({
   id, name: `Test ${id}`, type: 'content', toolType: 'content/onsiteEdits', preview: false, pages: [],
@@ -31,7 +32,7 @@ test('a live test whose versions are classes, never pictured: its store home pag
   const p = plan([observation('shop.test', experiment('e1'), experiment('e2', on(path('equals', '/'))))]);
   assert.deepEqual(urls(p.asks), ['https://shop.test/ e1,e2']);
   assert.deepEqual(p.asks[0].tests[0], { experimentId: 'e1', name: 'Test e1', variations: ['e1-a', 'e1-b'] });
-  assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
+  assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0, broken: 0 });
 });
 
 test('only tests a capture could picture: never one in preview, a price, shipping or offer test, nor, without --pin, one that needs the tool', () => {
@@ -40,7 +41,7 @@ test('only tests a capture could picture: never one in preview, a price, shippin
   const tests = [experiment('e1', { preview: true }), experiment('e2', { type: 'price' }), experiment('e3', { type: 'shipping' }), needsTool];
   const p = plan([observation('shop.test', ...tests)]);
   assert.deepEqual(p.asks, []);
-  assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0 });
+  assert.deepEqual(p.counts, { pictured: 0, givenUp: 0, today: 0, nowhere: 0, later: 0, broken: 0 });
   // With --pin, the one that needs the tool is pinned; the others still never are.
   const pinned = plan([observation('shop.test', ...tests)], [], [], { pin: true });
   assert.deepEqual(urls(pinned.asks), ['https://shop.test/ e4']);
@@ -387,4 +388,58 @@ test('asked: once a day, two tries an answer, counted from the answer; pictured 
   // A country rule is never got round: skipped and written down.
   const ie = observation('shop.test', needsTool('p1', { audience: { countries: ['IE'], excludedCountries: [], devices: [], rules: [] } }));
   assert.equal(planAsk([ie], [answer('p1')]).skips.length, 1);
+});
+
+// ---- Tests that cannot show (src/ab-targets.ts, Ben, 11 Dec 2026) ----
+
+/** A pinned test on its product page, whose version's one edit aims at `selector`, as the tests pass reads it. */
+function brokenStore(selector = '#ia-block-template--1__description > p') {
+  const e = experiment('e1', on(path('contains', 'products/serum')));
+  e.variations[1].changes = [{ kind: 'text', from: [], to: ['+95% agree'] }];
+  const o = observation('shop.test', e);
+  o.reading!.config = {
+    experiences: [{ id: 'e1' }],
+    variations: [{ id: 'e1-a', experienceId: 'e1', isControl: true }, { id: 'e1-b', experienceId: 'e1', isControl: false }],
+    onsiteEdits: [{ id: 'ed1', variationId: 'e1-b', onsiteEditType: 'html', querySelectors: [selector], find: '', replace: '<p>x</p><ul><li>+95% agree</li></ul>' }],
+  };
+  return o;
+}
+const KEY = () => targetsOf(brokenStore().reading).get('e1')!.key;
+const gone = (day: string, more: Partial<CaptureTry> = {}): CaptureTry => ({ ...tried('e1', day, 'not-pictured'), url: 'https://shop.test/products/serum', reason: 'desktop A/B pinned versions: the part of the page the test changes is not on it: not visited', target: { key: KEY(), gone: true }, ...more });
+
+test('a test whose parts were all missing is left alone for a week, then looked for again', () => {
+  const o = [brokenStore()];
+  const fresh = plan(o, [], [gone('2026-12-05')], { pin: true });
+  assert.deepEqual(fresh.asks, []);
+  assert.equal(fresh.counts.broken, 1);
+  // A week on: looked for again, on its page.
+  assert.deepEqual(urls(plan(o, [], [gone('2026-11-30')], { pin: true }).asks), ['https://shop.test/products/serum e1']);
+  // A survey leaves it alone too, and a survey's own finding counts.
+  assert.equal(plan(o, [], [gone('2026-12-05')], { survey: true }).counts.broken, 1);
+  assert.equal(plan(o, [], [gone('2026-12-05', { survey: true })], { pin: true }).counts.broken, 1);
+});
+
+test('a broken test is looked for again at once when the store edits it, or a newer look found its parts', () => {
+  const edited = [brokenStore('#ia-block-template--2__description > p')];
+  assert.deepEqual(urls(plan(edited, [], [gone('2026-12-05')], { pin: true }).asks), ['https://shop.test/products/serum e1']);
+  const found = { ...gone('2026-12-06'), target: { key: KEY(), gone: false }, reason: 'desktop A/B pinned versions: a test that changes no block of this page' };
+  assert.equal(brokenFor([gone('2026-12-05'), found], KEY(), DAY), false);
+  const later = { ...gone('2026-12-06'), at: '2026-12-06T10:00:00.000Z' };
+  assert.equal(brokenFor([found, later], KEY(), DAY), true, 'the newest look wins');
+  assert.equal(brokenFor([gone('2026-12-05')], undefined, DAY), true, 'what it aims at now unknown: the finding stands');
+});
+
+test('looks that found the parts missing are not tries: the test is not given up for them', () => {
+  const o = [brokenStore()];
+  const twice = [gone('2026-11-20'), gone('2026-11-27')];
+  assert.deepEqual(urls(plan(o, [], twice, { pin: true }).asks), ['https://shop.test/products/serum e1']);
+});
+
+test('the ledger line says what the capture found of the test\'s parts', () => {
+  const ask: CaptureAsk = { host: 'shop.test', url: 'https://shop.test/products/serum', tests: [{ experimentId: 'e1', name: null, variations: ['e1-a', 'e1-b'], pinned: true }, { experimentId: 'e2', name: null, variations: ['e2-a', 'e2-b'] }] };
+  const [line, other] = judgeCapture(ask, { status: 'captured', reason: null, blocks: 9, notes: ['desktop A/B pinned versions: the part of the page the test changes is not on it: not visited'], shots: [], targets: { e1: { key: 'abcd1234', gone: true } } }, new Date('2026-12-11T09:00:00Z'));
+  assert.deepEqual(line.target, { key: 'abcd1234', gone: true });
+  assert.equal(line.outcome, 'not-pictured');
+  assert.equal(line.visits, undefined, 'no pinned visit was made');
+  assert.equal(other.target, undefined);
 });

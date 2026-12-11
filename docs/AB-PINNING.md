@@ -283,6 +283,43 @@ then the `image-process` and `import` it prints for the pages it kept.
 
 Next: the learner reads the answers and their words.
 
+#### Tests that cannot show (broken on the store)
+
+A text or image edit names the part of the page it changes by CSS selectors,
+and a text edit names the text it looks for there. When the store changes its
+page after the test was made, the selectors can match nothing, and then the
+test changes nothing: the tool still splits its shoppers, but every one sees
+the same page. A new theme does this, because Shopify gives every section a new
+id. actandacre's three "New - Bullet Points" tests aimed at
+`#ia-block-template--19339902287971__...`, a section id of the store's September
+theme, and its November and December themes renamed it. A person looking for the
+change found none (Ben, 11 Dec 2026).
+
+With `--pin`, the capture looks for those parts on the page it has just
+captured, at each width, before any pinned visit (`src/ab-targets.ts`):
+
+- Where every part of every version is missing, that width gets no pinned
+  visit, and the capture says "the part of the page the test changes is not on
+  it". The ledger line keeps what was found (`target`: a key of what the test
+  aims at, and `gone` when it was missing at every width captured).
+- Only what can be told for sure counts. A test with a script, styles, a
+  redirect, or an edit that hides or removes something is never called broken.
+  A text edit's part counts as there when its old text or its new text is (the
+  capture is dealt a version like any shopper). A selector the browser cannot
+  read leaves the part unknown.
+- A broken test's looks are not tries, so it is never given up for them. It is
+  left alone for 7 days (`AB_TARGET_RECHECK_DAYS`), or until the store edits it
+  (the key changes), then looked for again (`brokenFor`).
+- `npm run ab-broken -- --ledger ../data/ab-captures.jsonl` (platform) turns the
+  newest finding of each live test into Blimp's own answer on /review/ab:
+  "Can't picture", signed Blimp, saying the part could not be found. It never
+  goes over a person's "Can picture". When a later look finds the part, it takes
+  back its own answer.
+
+A part that only appears once something is pressed (a cart drawer, say) is not
+on the captured page either, so the answer says Blimp could not find the part,
+and a person who can see the change presses Change.
+
 ## Our ordinary captures
 
 Intelligems' script has its own bot check, and it knows only Google's crawlers
