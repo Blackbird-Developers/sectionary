@@ -25,6 +25,7 @@
     "benchmarks": "tsx src/benchmarks.ts",
     "ab-import": "tsx src/ab-import.ts",
     "ab-asked": "tsx src/ab-asked.ts",
+    "ab-broken": "tsx src/ab-broken.ts",
     "ab-report": "tsx src/ab-report.ts",
     "ab-describe": "tsx src/ab-describe.ts",
     "ab-library": "tsx src/ab-library.ts",

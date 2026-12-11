@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
 import { askedIn } from "./ab-asked.js";
+import { BLIMP, brokenIn, findingsOf } from "./ab-broken.js";
 import { abAnswerIn, abReviewListIn, abUndoIn } from "../../web/src/server/ab-review-store.ts";
 import { AbReviewError } from "../../web/src/lib/ab-review.ts";
 
@@ -138,4 +139,48 @@ test("ab-asked hands the crawler the newest answer of each live test, where it i
   ], "the test its store's newest read missed is left out");
   await add(ids.content, "cannot", "no-change", null, "2026-12-10T11:00:00Z");
   assert.deepEqual(await askedIn(sql), [], "a newer Can't picture wins");
+});
+
+test("ab-broken keeps Blimp's answer for a test whose part of the page was missing, never over a person's \"Can picture\", and takes it back once found", async () => {
+  const add = (experimentId: string, verdict: string, reason: string | null, at: string) =>
+    sql`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, reviewer_id, reviewer_label, created_at)
+      SELECT id, host, tool, tool_id, ${verdict}, ${reason}, NULL, NULL, ${ana.id}, ${ana.label}, ${at} FROM ab_experiments WHERE id = ${experimentId}`;
+  const newest = async (experimentId: string) => (await sql`SELECT verdict, reason, reviewer_id, reviewer_label, note FROM ab_test_reviews
+    WHERE experiment_id = ${experimentId} AND undone_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1`)[0];
+  const line = (experimentId: string, at: string, gone: boolean, host = "www.dogs.test") =>
+    JSON.stringify({ day: at.slice(0, 10), at, host, experimentId, url: "https://dogs.test/pages/beef", outcome: "not-pictured", pictures: 0, target: { key: "abcd1234", gone } });
+  await sql`DELETE FROM ab_test_reviews`;
+
+  // The newest finding of each test wins; a line without one, or not JSON, is left out.
+  const ledger = [line("ig-test-1", "2026-12-10T09:00:00.000Z", false), "not json", JSON.stringify({ host: "dogs.test", experimentId: "ig-test-1", at: "2026-12-11T08:00:00.000Z", day: "2026-12-11" }), line("ig-test-1", "2026-12-11T09:00:00.000Z", true), line("ig-test-5", "2026-12-11T09:00:00.000Z", true)].join("\n");
+  const found = findingsOf(ledger);
+  assert.deepEqual(found.map((f) => [f.host, f.experimentId, f.gone]), [["dogs.test", "ig-test-1", true], ["dogs.test", "ig-test-5", true]]);
+
+  // A person said Can't picture: Blimp adds its own answer, with the reason. The test the newest read missed is left.
+  await add(ids.content, "cannot", "no-change", "2026-12-10T10:00:00Z");
+  const dry = await brokenIn(sql, found, true);
+  assert.deepEqual(dry.map((a) => a.did), ["answered", "left"]);
+  assert.equal((await newest(ids.content)).reviewer_id, ana.id, "a dry run keeps nothing");
+  assert.deepEqual((await brokenIn(sql, found)).map((a) => [a.did, a.why]), [["answered", "the part of the page it changes was not found on 2026-12-11"], ["left", "not live"]]);
+  const blimp = await newest(ids.content);
+  assert.deepEqual([blimp.verdict, blimp.reason, blimp.reviewer_id, blimp.reviewer_label], ["cannot", "no-change", null, BLIMP]);
+  assert.match(blimp.note, /^Blimp looked on 11 Dec 2026 and could not find the part of the page this test changes/);
+  // Run again: nothing more.
+  assert.deepEqual((await brokenIn(sql, found)).map((a) => a.did), ["left", "left"]);
+  assert.equal((await sql`SELECT count(*)::int AS n FROM ab_test_reviews WHERE experiment_id = ${ids.content}`)[0].n, 2);
+
+  // The board shows it as the test's answer, signed Blimp.
+  const t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;
+  assert.equal(t.answer?.by, BLIMP);
+
+  // Found again: Blimp takes back its own answer, and the person's is the test's again.
+  assert.deepEqual((await brokenIn(sql, findingsOf(line("ig-test-1", "2026-12-18T09:00:00.000Z", false)))).map((a) => a.did), ["took back"]);
+  assert.equal((await newest(ids.content)).reviewer_id, ana.id);
+
+  // A person's "Can picture" is never gone over, and a found test with no answer of Blimp's is left as it is.
+  await add(ids.content, "can", null, "2026-12-19T10:00:00Z");
+  assert.deepEqual((await brokenIn(sql, findingsOf(line("ig-test-1", "2026-12-20T09:00:00.000Z", true)))).map((a) => [a.did, a.why]), [["left", 'a person answered "Can picture"']]);
+  assert.deepEqual((await brokenIn(sql, findingsOf(line("ig-test-1", "2026-12-21T09:00:00.000Z", false)))).map((a) => a.did), ["left"]);
+  assert.equal((await newest(ids.content)).verdict, "can");
+  await sql`DELETE FROM ab_test_reviews`;
 });
