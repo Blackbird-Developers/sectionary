@@ -30,8 +30,9 @@ does three things:
 | The import, into the database | `import ../data` |
 | Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
-| The day's A/B tests pass, then a capture of each new test, pinned versions included (`docs/AB-PINNING.md`) | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture --pin` |
-| Picture the tests people answered "Can picture" on /review/ab, on the pages they gave (after the day's pass) | `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json` |
+| The day's A/B tests pass, then a capture of each new test, pinned versions included (`docs/AB-PINNING.md`) | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture --pin && ab-broken` |
+| Picture the tests people answered "Can picture" on /review/ab, on the pages they gave (after the day's pass) | `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken` |
+| Blimp's own "Can't picture" answer on /review/ab for the tests a capture found cannot show (`docs/AB-PINNING.md`) | `ab-broken` |
 | What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
 
@@ -51,7 +52,7 @@ does three things:
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
   - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
-    `ab-describe`, `retake-run` and `retake-dispatch` run in `platform/`.
+    `ab-describe`, `ab-asked`, `ab-broken`, `retake-run` and `retake-dispatch` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed

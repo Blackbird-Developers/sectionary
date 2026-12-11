@@ -265,7 +265,7 @@ jobs:
           printed "No tests pass at"
           start stops queue-copy-in
           printed "Where is the computer's queue?"
-          for command in import retakes recipes ab-library ab-import ab-report ab-describe ab-asked retake-run retake-dispatch; do
+          for command in import retakes recipes ab-library ab-import ab-report ab-describe ab-asked ab-broken retake-run retake-dispatch; do
             start stops "$command"
             printed "DATABASE_URL is required"
           done
