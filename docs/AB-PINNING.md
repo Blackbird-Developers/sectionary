@@ -281,10 +281,49 @@ pictures only those tests, each on the page its answer gives
 - A failed safety check still stops pinning for the rest of the run; the tests
   it kept from being visited get their try back (notReallyTried).
 
-In AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json`,
+In AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes`,
 then the `image-process` and `import` it prints for the pages it kept.
 
 Next: the learner reads the answers and their words.
+
+#### The card, the part and the pictures (14 Dec 2026)
+
+Ben asked for a review that is clearer and that lets him show the crawler where
+the change is. Each card now has a plain label (Redirect, Whole pages, Page
+change, Nothing visible), and "Can picture" asks three things:
+
+1. **The page.** The test's own page when it names one; otherwise the store's
+   pages Blimp has, product pages first when the test points there, or another
+   page by its address. Never the home page standing in for every page.
+2. **The part (optional).** The page's parts as Blimp captured them, web or
+   mobile, top to bottom: the reviewer clicks the one that changes. The server
+   keeps it by its place (`ab_test_reviews.part`, migration 0047): the section's
+   id when the store gives one, its type, its order, where it starts and a few
+   of its words, from Blimp's own part, never from the browser. The crawler
+   finds it again by the id, else the same type nearest the same place at the
+   width it was clicked at (`src/ab-pin-visit.ts` placeOfPart), pictures it
+   first on every visit and chooses it, whatever the reading says.
+3. **Pictures (optional).** Up to two screenshots of each version, pasted,
+   dropped or picked. They go through the web app
+   (`POST /api/reviews/ab/pictures`: PNG, JPEG or WebP by their bytes, at most
+   5 MB) to the private bucket `sectionary-ab-pictures-944851228389`, listed in
+   `ab_review_pictures`; staff see them through `/api/reviews/ab/pictures/<id>`.
+   With `ANTHROPIC_API_KEY` (in AWS: `CRAWLER_ANTHROPIC` on) the crawler fetches
+   them and Claude (`src/ab-claude.ts`) finds the part from them when none was
+   clicked and nothing reads as changed, and checks Blimp's pictures of each
+   version show what the reviewer's do. On "no-match" nothing is kept.
+   `--no-claude` turns this off. Claude is asked only about answered tests that
+   have pictures.
+
+Each ledger line of an asked run names the answer (`answer`) and Claude's check
+(`check`). `npm run ab-outcomes` (platform) keeps them in `ab_answer_runs`, once
+each, and the card shows the newest: waiting for a run, pictured, or missed with
+the reason in plain words and a **Fix it** button. The piles are To answer,
+Waiting for a run, Missed, Pictured, Can't picture, All live and Finished.
+
+Before the first use, once, in CloudShell: `bash ops/aws/ab-pictures-setup.sh --check`,
+then without `--check`. It makes the bucket and lets the web app's task role
+put and read pictures, and the crawler's read them.
 
 #### Tests that cannot show (broken on the store)
 
