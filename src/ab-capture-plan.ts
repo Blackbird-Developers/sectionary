@@ -416,6 +416,7 @@ export const worthKeeping = (lines: CaptureTry[]) => lines.some((l) => l.outcome
 // page and, in their own words, where on it. `npm run ab-asked` (platform/src/ab-asked.ts) writes the newest such
 // answer of each live test to a file, and `ab-capture --asked <file>` pictures those tests on those pages: pinned
 // as any pinned test (src/ab-pin-visit.ts), with the words of the answer as hints to which block is the test's.
+// A test whose versions are other pages (a redirect) is pictured page by page on the page it runs on, as with --pin.
 
 /** One "Can picture" answer, as platform/src/ab-asked.ts writes it. */
 export type AskedPage = {
@@ -481,7 +482,8 @@ export function noteHints(note: string | null): string[] {
 
 /**
  * The plan for an asked run (ab-capture --asked): each answered test of the day's pass on the page its answer gives,
- * pinned where its versions need the tool, captured plainly where the capture pictures them unpinned. Answered tests
+ * pinned where its versions need the tool, captured plainly where the capture pictures them unpinned, and, where its
+ * versions are other pages (a redirect), each version's page from the page the test runs on. Answered tests
  * are tried even where guessing gave up; an answer gets its own tries (AB_CAPTURE_LIMITS.tries on its page, once a
  * day), counted from when it was given, so a changed answer is tried afresh. A try a failed safety check cut short
  * is not counted against the answer. The store's pages and pinned visits for
@@ -526,19 +528,26 @@ export function planAsked(input: {
       notes.push(`${host}: on the block list, left alone`);
       continue;
     }
-    const url = askedUrl(a.url, host);
+    const pinned = 'ok' in pinCheck(e);
+    const plain = picturableTests(o).some((x) => x.id === e.id);
+    // A test whose versions are other pages (a redirect, a template, a theme) is pictured whole, each version's page
+    // with the tool kept off (src/ab-page-versions.ts), on the page it runs on, whatever page the answer gave: the
+    // answer says it can be pictured, the test says where (Ben, 14 Dec 2026: craftmix's bundle redirect).
+    const paged = pinned || plain ? undefined : pageTests(o).find((p) => p.test.id === e.id);
+    // The page as the pass planned it, on the site the store's home page landed on, as planCaptures asks for it.
+    const url = paged ? paged.page : askedUrl(a.url, host);
     if (!url) {
       counts.nowhere++;
       notes.push(`${host}: the answer's page ${a.url} is not one the crawler may open`);
       continue;
     }
-    const pinned = 'ok' in pinCheck(e);
-    const plain = picturableTests(o).some((x) => x.id === e.id);
-    if (!pinned && !plain) {
+    if (!pinned && !plain && !paged) {
       counts.nowhere++;
-      notes.push(`${host}: "${e.name ?? e.id}" is not a test the capture pictures on a page (${pageTests(o).some((p) => p.test.id === e.id) ? 'its versions are other pages: ab-capture --pin pictures those' : 'pinCheck says no'})`);
+      notes.push(`${host}: "${e.name ?? e.id}" is not a test the capture pictures on a page (pinCheck says no)`);
       continue;
     }
+    // Both take the store's pinned visits for the day: two widths of each version.
+    const visited = pinned || !!paged;
     const tried = lines.filter((t) => !t.survey && plainHost(t.host) === host && t.experimentId === e.id);
     const pages = input.known.filter((k) => plainHost(k.host) === host);
     if (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e))) {
@@ -572,25 +581,26 @@ export function planAsked(input: {
       continue;
     }
     const left = budget.get(host) ?? Math.max(0, limits.pinnedVisitsPerStore - (used.get(host) ?? 0));
-    if (pinned && pinnedVisits(e) > left) {
+    if (visited && pinnedVisits(e) > left) {
       counts.later++;
       notes.push(`${host}: ${pinnedVisits(e)} pinned visits needed and ${left} left today: "${e.name ?? e.id}" waits for the next run`);
       continue;
     }
-    // One pinned test a page: a second answer on the same page waits for the next run.
+    // One pinned test, or one test of other pages, a page: a second answer on the same page waits for the next run.
     const page = asks.find((x) => x.host === host && plainUrl(x.url) === plainUrl(url));
-    if (page && pinned && page.tests.some((t) => t.pinned)) {
+    if (page && visited && page.tests.some((t) => t.pinned || t.pages)) {
       counts.later++;
       continue;
     }
-    const hints = noteHints(a.note);
-    const test = { experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinned ? { pinned: true } : {}), ...(hints.length ? { hints } : {}) };
+    // A redirect's pages need no hint: each version is its own page, pictured whole.
+    const hints = paged ? [] : noteHints(a.note);
+    const test = { experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinned ? { pinned: true } : paged ? { pages: true } : {}), ...(hints.length ? { hints } : {}) };
     if (page) page.tests.push(test);
     else {
       asks.push({ host, url, tests: [test] });
       if (!again) pagesToday.set(host, new Set(today).add(plainUrl(url)));
     }
-    if (pinned) budget.set(host, left - pinnedVisits(e));
+    if (visited) budget.set(host, left - pinnedVisits(e));
   }
 
   if (asks.length > limits.pages) {

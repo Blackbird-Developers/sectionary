@@ -31,6 +31,7 @@
 //                         the answer gives, with the answer's words as hints to the block: the file platform's
 //                         `npm run ab-asked -- --out <file>` writes (src/ab-capture-plan.ts planAsked). Pinned as --pin pins, within
 //                         the same limits a day; an answer gets its own tries on its page, even where guessing gave up.
+//                         A redirect (its versions are other pages) is pictured page by page from the page it runs on.
 //                         With --pin, a test whose every change aims at a part of the page that is not on it (src/ab-targets.ts:
 //                         the store changed the page after the test was made) gets no pinned visit; its ledger line says so
 //                         (`target`), and platform's `npm run ab-broken` writes Blimp's answer on /review/ab from it.

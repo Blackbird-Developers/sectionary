@@ -270,6 +270,9 @@ pictures only those tests, each on the page its answer gives
   are classes is captured plainly. The answer's words, a few at a time ("95%
   would recommend"), are hints to which block is the test's, beside the test's
   own (holdsHint). Copying a few words that show in the changed part helps most.
+- A test whose versions are other pages (a redirect) is pictured page by page,
+  as with `--pin` (`src/ab-page-versions.ts`), from the page the test runs on,
+  whatever page the answer gave. Its visits count as pinned visits.
 - An answer gets its own tries on its page: two, once a day, counted from when
   it was given, even where guessing had given up. Changing the answer starts
   afresh. A try that a failed safety check cut short is not counted against
