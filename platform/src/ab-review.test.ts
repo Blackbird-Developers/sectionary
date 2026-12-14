@@ -10,7 +10,8 @@ import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
 import { askedIn } from "./ab-asked.js";
 import { BLIMP, brokenIn, findingsOf } from "./ab-broken.js";
-import { abAnswerIn, abReviewListIn, abUndoIn } from "../../web/src/server/ab-review-store.ts";
+import { outcomesIn, outcomesOf } from "./ab-outcomes.js";
+import { abAnswerIn, abPictureFileIn, abPictureIn, abReviewListIn, abUndoIn } from "../../web/src/server/ab-review-store.ts";
 import { AbReviewError } from "../../web/src/lib/ab-review.ts";
 
 let local: LocalDb;
@@ -85,7 +86,7 @@ test("the app's role reads every live test of a store not taken down, with the t
   const p = tests.find((x) => x.id === ids.price)!;
   assert.ok(p.never, "a price test is never pictured");
   assert.deepEqual(p.versions.map((v) => v.link), [null, null], "and has no links");
-  assert.deepEqual(list.counts, { open: 1, can: 0, cannot: 0, all: 2, archive: 2 });
+  assert.deepEqual(list.counts, { open: 1, waiting: 0, missed: 0, pictured: 0, cannot: 0, all: 2, archive: 2 });
 });
 
 test("an answer is kept with who gave it; the newest one not taken back is the test's answer", async () => {
@@ -134,8 +135,9 @@ test("ab-asked hands the crawler the newest answer of each live test, where it i
   await sql`DELETE FROM ab_test_reviews`;
   await add(ids.content, "can", null, "https://www.dogs.test/pages/beef", "2026-12-10T10:00:00Z");
   await add(ids.missed, "can", null, "https://www.dogs.test/pages/x", "2026-12-10T10:01:00Z");
-  assert.deepEqual(await askedIn(sql), [
-    { host: "dogs.test", experimentId: "ig-test-1", url: "https://www.dogs.test/pages/beef", note: "under the price", at: "2026-12-10T10:00:00.000Z" },
+  const asked = await askedIn(sql);
+  assert.deepEqual(asked.map(({ answerId, ...a }) => (assert.match(answerId, /^[0-9a-f-]{36}$/), a)), [
+    { host: "dogs.test", experimentId: "ig-test-1", url: "https://www.dogs.test/pages/beef", note: "under the price", at: "2026-12-10T10:00:00.000Z", part: null, pictures: [] },
   ], "the test its store's newest read missed is left out");
   await add(ids.content, "cannot", "no-change", null, "2026-12-10T11:00:00Z");
   assert.deepEqual(await askedIn(sql), [], "a newer Can't picture wins");
@@ -183,4 +185,86 @@ test("ab-broken keeps Blimp's answer for a test whose part of the page was missi
   assert.deepEqual((await brokenIn(sql, findingsOf(line("ig-test-1", "2026-12-21T09:00:00.000Z", false)))).map((a) => a.did), ["left"]);
   assert.equal((await newest(ids.content)).verdict, "can");
   await sql`DELETE FROM ab_test_reviews`;
+});
+
+// ---- The part, the pictures and the outcome of an answer (migration 0047, Ben, 14 Dec 2026) ----
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3]);
+const part = { blockId: null, pageUrl: "https://www.dogs.test/pages/beef", viewport: "desktop", elementId: "shopify-section-template--1__buy", type: "product", index: 3, top: 640, height: 520, text: "Beef  jerky\n 5 jars" };
+
+test("a picture is kept in the bucket first, then written down; the answer names it with the part it clicked", async () => {
+  await sql`DELETE FROM ab_test_reviews`;
+  const put: { key: string; type: string; n: number }[] = [];
+  const keep = (testId: string, versionId: string, bytes = PNG) =>
+    tx((t) => abPictureIn(t, ana, { testId, versionId, bytes }, async (key, b, type) => { put.push({ key, type, n: b.length }); }));
+  const refused = (work: Promise<unknown>, status: number, why: RegExp) => assert.rejects(work, (e: unknown) => e instanceof AbReviewError && e.status === status && why.test(e.message));
+  await refused(keep(ids.content, "ig-v-b", new Uint8Array([0x3c, 0x73, 0x76, 0x67])), 415, /PNG, JPEG or WebP/);
+  await refused(keep(ids.content, "nope"), 400, /version of the test/);
+  await refused(keep(ids.ended, "y"), 404, /finished/);
+  await refused(keep(ids.content, "ig-v-b", new Uint8Array(5 * 1024 * 1024 + 1).fill(0x89)), 413, /5 MB/);
+  assert.equal(put.length, 0, "nothing put away for a picture refused");
+
+  const a = await keep(ids.content, "ig-v-a");
+  const b = await keep(ids.content, "ig-v-b");
+  assert.equal(put.length, 2);
+  assert.match(put[0].key, new RegExp(`^ab-review/dogs\\.test/${ids.content}/${a.picture.id}\\.png$`));
+  assert.deepEqual([put[0].type, put[0].n], ["image/png", PNG.length]);
+  assert.equal(a.picture.url, `/api/reviews/ab/pictures/${a.picture.id}`);
+  assert.deepEqual(await asApp(() => abPictureFileIn(sql, b.picture.id)), { key: put[1].key, type: "image/png" });
+  assert.equal(await asApp(() => abPictureFileIn(sql, "nope")), null);
+
+  // A picture of another test, or a part on another page than the one to picture, is refused.
+  const other = await keep(ids.price, "ig-p-b");
+  const answer = (more: Record<string, unknown>) => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "can", pageUrl: "https://dogs.test/pages/beef/", ...more }));
+  await refused(answer({ pictures: [other.picture.id] }), 400, /not one given for this test/);
+  await refused(answer({ part: { ...part, pageUrl: "https://www.dogs.test/" } }), 400, /another page/);
+  await refused(tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot", reason: "login", part })), 400, /Can picture only/);
+
+  const kept = await answer({ part, pictures: [a.picture.id, b.picture.id] });
+  assert.equal(kept.answer.part?.text, "Beef jerky 5 jars");
+  assert.deepEqual(kept.answer.pictures.map((p) => p.versionId), ["ig-v-a", "ig-v-b"]);
+  assert.equal(kept.answer.run, null);
+  const t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;
+  assert.deepEqual(t.answer?.pictures.map((p) => p.id), [a.picture.id, b.picture.id]);
+  assert.equal(t.answer?.part?.elementId, "shopify-section-template--1__buy");
+
+  // The database keeps a part and pictures with "Can picture" only.
+  const bad = await sql.unsafe(`INSERT INTO ab_test_reviews (host, tool, experiment_tool_id, verdict, reason, part, reviewer_label) VALUES ('x', 'intelligems', 't', 'cannot', 'login', '{}', 'ana')`).then(() => "", (e: { constraint_name?: string }) => e.constraint_name ?? "refused");
+  assert.equal(bad, "ab_test_reviews_part");
+
+  // ab-asked hands the crawler the part and where each picture is kept.
+  const [asked] = await askedIn(sql);
+  assert.equal(asked.answerId, kept.answer.id);
+  assert.equal(asked.part?.type, "product");
+  assert.deepEqual(asked.pictures, [{ versionId: "ig-v-a", key: put[0].key }, { versionId: "ig-v-b", key: put[1].key }]);
+  const [g] = await sql`SELECT has_table_privilege('sectionary_app', 'ab_review_pictures', 'DELETE') AS deletes,
+    has_table_privilege('sectionary_app', 'ab_answer_runs', 'INSERT') AS writes_runs,
+    has_table_privilege('anon', 'ab_review_pictures', 'SELECT') OR has_table_privilege('authenticated', 'ab_answer_runs', 'SELECT') AS data_api`;
+  assert.deepEqual({ ...g }, { deletes: false, writes_runs: false, data_api: false });
+});
+
+test("ab-outcomes keeps each run of an answer once, and the card shows the newest: waiting, missed, then pictured", async () => {
+  const [{ id: answerId }] = await sql`SELECT id FROM ab_test_reviews WHERE experiment_id = ${ids.content} AND undone_at IS NULL ORDER BY created_at DESC LIMIT 1`;
+  const status = async () => {
+    const t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;
+    return [t.answer?.run?.outcome ?? null, (await import("../../web/src/lib/ab-review.ts")).statusOf(t)];
+  };
+  assert.deepEqual(await status(), [null, "waiting"]);
+  const line = (at: string, outcome: string, more: Record<string, unknown> = {}) =>
+    JSON.stringify({ day: at.slice(0, 10), at, host: "dogs.test", experimentId: "ig-test-1", url: "https://dogs.test/pages/beef", outcome, pictures: 0, answer: answerId, ...more });
+  const ledger = [
+    line("2026-12-14T09:00:00.000Z", "not-pictured", { reason: "desktop A/B pinned versions: no block that changes holds what the test changes", check: "no-match" }),
+    "not json",
+    JSON.stringify({ day: "2026-12-14", at: "2026-12-14T09:30:00.000Z", host: "dogs.test", experimentId: "ig-test-1", outcome: "pictured" }),
+    line("2026-12-14T10:00:00.000Z", "skipped", { answer: "6b7c6fb9-0000-4000-8000-000000000009" }),
+  ].join("\n");
+  const runs = outcomesOf(ledger);
+  assert.deepEqual(runs.map((r) => [r.outcome, r.checked]), [["not-pictured", "no-match"], ["skipped", null]], "only lines naming an answer");
+  assert.deepEqual(await outcomesIn(sql, runs, true), { kept: 1, known: 0, unknown: 1 });
+  assert.deepEqual(await status(), [null, "waiting"], "a dry run keeps nothing");
+  assert.deepEqual(await outcomesIn(sql, runs), { kept: 1, known: 0, unknown: 1 });
+  assert.deepEqual(await outcomesIn(sql, runs), { kept: 0, known: 1, unknown: 1 }, "run again: nothing more");
+  assert.deepEqual(await status(), ["not-pictured", "missed"]);
+  await outcomesIn(sql, outcomesOf(line("2026-12-15T09:00:00.000Z", "pictured", { pictures: 4, check: "match" })));
+  assert.deepEqual(await status(), ["pictured", "pictured"]);
 });

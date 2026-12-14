@@ -288,7 +288,28 @@ export const abTestReviews = pgTable("ab_test_reviews", {
   verdict: text("verdict").notNull(), reason: text("reason"), pageUrl: text("page_url"), note: text("note"),
   reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
   undoneAt: timestamp("undone_at", { withTimezone: true }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Migration 0047: the part the reviewer clicked (web/src/lib/ab-review.ts AbPart) and their pictures (ab_review_pictures ids), with 'can' only.
+  part: jsonb("part"), pictures: uuid("pictures").array().notNull().default([]),
 }, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId)]);
+
+// A reviewer's picture of one version of a test (migration 0047), in the private bucket of review pictures.
+export const abReviewPictures = pgTable("ab_review_pictures", {
+  id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").references(() => abExperiments.id, { onDelete: "set null" }),
+  host: text("host").notNull(), experimentToolId: text("experiment_tool_id").notNull(), variationToolId: text("variation_tool_id").notNull(),
+  s3Key: text("s3_key").notNull().unique(), contentType: text("content_type").notNull(), bytes: integer("bytes").notNull(),
+  width: integer("width"), height: integer("height"),
+  uploaderId: uuid("uploader_id").references(() => users.id, { onDelete: "set null" }), uploaderLabel: text("uploader_label").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("ab_review_pictures_experiment_idx").on(t.experimentId, t.createdAt)]);
+
+// How each crawler run went for an answer (migration 0047), kept by `npm run ab-outcomes` from the capture's ledger.
+export const abAnswerRuns = pgTable("ab_answer_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), reviewId: uuid("review_id").notNull().references(() => abTestReviews.id, { onDelete: "cascade" }),
+  at: timestamp("at", { withTimezone: true }).notNull(), day: date("day").notNull(), url: text("url"),
+  // 'pictured' | 'partly' | 'not-pictured' | 'skipped'; checked: Claude's look, 'match' | 'no-match'
+  outcome: text("outcome").notNull(), pictures: integer("pictures").notNull().default(0), reason: text("reason"), checked: text("checked"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("ab_answer_runs_review_id_at_key").on(t.reviewId, t.at)]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

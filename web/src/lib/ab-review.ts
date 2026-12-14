@@ -22,13 +22,46 @@ export type AbReason = keyof typeof AB_REASONS;
 
 export const AB_REVIEW_LIMITS = { note: 1000, url: 2000, idea: 280 } as const;
 
-/** The piles of the review: to decide (with the skipped ones last), can, cannot, and every test. */
-export const AB_FILTERS = ["open", "can", "cannot", "all", "archive"] as const;
+/**
+ * The piles of the review (Ben, 14 Dec 2026): to answer (with the skipped ones), answered "Can picture" and waiting for
+ * the crawler's next run, missed by its last run, pictured, can't be pictured, every live test, and the finished ones.
+ */
+export const AB_FILTERS = ["open", "waiting", "missed", "pictured", "cannot", "all", "archive"] as const;
 export type AbFilter = (typeof AB_FILTERS)[number];
-export const AB_FILTER_LABELS: Record<AbFilter, string> = { open: "To decide", can: "Can picture", cannot: "Can’t picture", all: "All live", archive: "Finished" };
+export const AB_FILTER_LABELS: Record<AbFilter, string> = {
+  open: "To answer", waiting: "Waiting for a run", missed: "Missed", pictured: "Pictured", cannot: "Can’t picture", all: "All live", archive: "Finished",
+};
 
-/** Where a test stands: never pictured (price, shipping, offer), not answered, or its answer. */
-export type AbStatus = "never" | "open" | AbVerdict;
+/** Where a test stands: never pictured (price, shipping, offer), to answer, waiting for a run, missed, pictured, or can't be. */
+export type AbStatus = "never" | "open" | "waiting" | "missed" | "pictured" | "cannot";
+
+/** A reviewer's pictures: at most two of each version, each at most 5 MB, PNG, JPEG or WebP. */
+export const AB_PICTURE_LIMITS = { bytes: 5 * 1024 * 1024, perVersion: 2, perAnswer: 12, types: ["image/png", "image/jpeg", "image/webp"] } as const;
+export type AbPictureType = (typeof AB_PICTURE_LIMITS.types)[number];
+
+/**
+ * The part of the page a reviewer clicked on Blimp's picture of it (migration 0047). Blimp's parts have no id that
+ * lasts from one capture to the next, so it is kept by its place: the section's id when the store gives one, its type,
+ * its order on the page and where it starts, with a few words of its text. The crawler finds it again by these.
+ */
+export type AbPart = {
+  /** The part as Blimp has it now, for its picture on the card. */
+  blockId: string | null;
+  pageUrl: string;
+  viewport: "desktop" | "mobile";
+  elementId: string | null;
+  type: string;
+  index: number;
+  top: number;
+  height: number;
+  text: string;
+};
+
+/** A reviewer's picture of one version. */
+export type AbPicture = { id: string; versionId: string; url: string };
+
+/** How the crawler's newest run went for an answer (ab_answer_runs, kept by ab-outcomes). */
+export type AbRun = { at: string; outcome: "pictured" | "partly" | "not-pictured" | "skipped"; pictures: number; reason: string | null; checked: "match" | "no-match" | null };
 
 export type AbReviewVersion = {
   /** The tool's id of the version. */
@@ -51,6 +84,12 @@ export type AbReviewAnswer = {
   reason: AbReason | null;
   pageUrl: string | null;
   note: string | null;
+  /** The part clicked, with "Can picture". */
+  part: AbPart | null;
+  /** The reviewer's pictures, with "Can picture". */
+  pictures: AbPicture[];
+  /** The crawler's newest run for this answer, once there was one. */
+  run: AbRun | null;
   /** Who answered: the part of their email before the @. */
   by: string;
   at: string;
@@ -384,7 +423,8 @@ export function pointsAtProducts(rules: AbPageRule[], versions: Version[], name:
 
 export type AbPageChoice = { url: string; type: string; given: boolean };
 
-const samePlace = (a: string, b: string) => {
+/** Two addresses of one page: the same host (www or not), path and query. */
+export const samePlace = (a: string, b: string) => {
   const key = (u: string) => {
     try {
       const x = new URL(u);
@@ -431,15 +471,46 @@ const rulesOf = (v: unknown): AbPageRule[] =>
 const isVerdict = (v: unknown): v is AbVerdict => typeof v === "string" && (AB_VERDICTS as readonly string[]).includes(v);
 const isReason = (v: unknown): v is AbReason => typeof v === "string" && v in AB_REASONS;
 
-/** A test's answer, from the columns the store reads (answer_id, verdict, reason, page_url, note, reviewer_label, answered_at). */
+export const pictureUrl = (id: string) => `/api/reviews/ab/pictures/${id}`;
+
+const RUN_OUTCOMES = new Set(["pictured", "partly", "not-pictured", "skipped"]);
+
+/** The crawler's run, as the store reads it (a row of ab_answer_runs as JSON), or null. */
+export function runOf(v: unknown): AbRun | null {
+  if (!isObj(v) || typeof v.outcome !== "string" || !RUN_OUTCOMES.has(v.outcome)) return null;
+  const at = iso(v.at);
+  if (!at) return null;
+  return {
+    at,
+    outcome: v.outcome as AbRun["outcome"],
+    pictures: typeof v.pictures === "number" ? v.pictures : 0,
+    reason: str(v.reason),
+    checked: v.checked === "match" || v.checked === "no-match" ? v.checked : null,
+  };
+}
+
+/** The reviewer's pictures, as the store reads them: [{ id, version }]. */
+const picturesOf = (v: unknown): AbPicture[] =>
+  (Array.isArray(v) ? v : []).filter(isObj).filter((p) => isUuid(p.id) && typeof p.version === "string").map((p) => ({ id: String(p.id), versionId: String(p.version), url: pictureUrl(String(p.id)) }));
+
+/** A test's answer, from the columns the store reads (answer_id, verdict, reason, page_url, note, part, pictures, run, reviewer_label, answered_at). */
 export function answerOf(row: Record<string, unknown>): AbReviewAnswer | null {
   if (!row.answer_id || !isVerdict(row.verdict)) return null;
+  let part: AbPart | null = null;
+  try {
+    part = row.part == null ? null : cleanPart(row.part);
+  } catch {
+    part = null;
+  }
   return {
     id: String(row.answer_id),
     verdict: row.verdict,
     reason: isReason(row.reason) ? row.reason : null,
     pageUrl: str(row.page_url),
     note: str(row.note),
+    part,
+    pictures: picturesOf(row.pictures),
+    run: runOf(row.run),
     by: (str(row.reviewer_label) ?? "someone").split("@")[0],
     at: iso(row.answered_at) ?? "",
   };
@@ -486,24 +557,32 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
   };
 }
 
-/** Where a test stands. */
-export const statusOf = (t: Pick<AbReviewTest, "never" | "answer">): AbStatus => (t.never ? "never" : t.answer ? t.answer.verdict : "open");
+type Standing = Pick<AbReviewTest, "never" | "answer" | "live"> & { versions?: Pick<AbReviewVersion, "pictured">[] };
 
 /**
- * Whether a test is in a pile: To decide holds the live tests unanswered or skipped; All live holds every live test;
- * Finished holds the tests no longer live, whatever their answer.
+ * Where a test stands: pictured once every version has a picture, or the crawler's newest run for its answer pictured
+ * it; otherwise by its answer: none or skipped, to answer; "Can picture", waiting for a run, or missed by the newest one;
+ * "Can't picture".
  */
-export function inPile(t: Pick<AbReviewTest, "never" | "answer" | "live">, pile: AbFilter): boolean {
-  if (pile === "archive") return !t.live;
-  if (!t.live) return false;
-  const s = statusOf(t);
-  if (pile === "all") return true;
-  if (pile === "open") return s === "open" || s === "later";
-  return s === pile;
+export function statusOf(t: Standing): AbStatus {
+  if (t.never) return "never";
+  if (t.versions?.length && t.versions.every((v) => v.pictured)) return "pictured";
+  const a = t.answer;
+  if (!a || a.verdict === "later") return "open";
+  if (a.verdict === "cannot") return "cannot";
+  if (!a.run) return "waiting";
+  return a.run.outcome === "pictured" ? "pictured" : "missed";
 }
 
-export function countsOf(tests: Pick<AbReviewTest, "never" | "answer" | "live">[]): AbReviewCounts {
-  const counts: AbReviewCounts = { open: 0, can: 0, cannot: 0, all: 0, archive: 0 };
+/** Whether a test is in a pile: All live holds every live test; Finished the tests no longer live, whatever their answer. */
+export function inPile(t: Standing, pile: AbFilter): boolean {
+  if (pile === "archive") return !t.live;
+  if (!t.live) return false;
+  return pile === "all" || statusOf(t) === pile;
+}
+
+export function countsOf(tests: Standing[]): AbReviewCounts {
+  const counts: AbReviewCounts = { open: 0, waiting: 0, missed: 0, pictured: 0, cannot: 0, all: 0, archive: 0 };
   for (const t of tests) for (const pile of AB_FILTERS) if (inPile(t, pile)) counts[pile]++;
   return counts;
 }
@@ -527,7 +606,39 @@ export function reviewList(rows: Record<string, unknown>[]): AbReviewList {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
 
-export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null };
+export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null; part: AbPart | null; pictures: string[] };
+
+const webAddress = (v: unknown, what: string): string => {
+  const raw = typeof v === "string" ? v.trim() : "";
+  let url: URL | null = null;
+  try { url = raw ? new URL(raw) : null; } catch { url = null; }
+  if (!url || !/^https?:$/.test(url.protocol)) throw new AbReviewError(`Give ${what}, as a web address.`);
+  if (url.href.length > AB_REVIEW_LIMITS.url) throw new AbReviewError(`${what[0].toUpperCase()}${what.slice(1)} is too long.`);
+  return url.href;
+};
+const whole = (v: unknown, min = 0) => typeof v === "number" && Number.isInteger(v) && v >= min && v < 1_000_000;
+
+/** A part as it may be kept, or AbReviewError. */
+export function cleanPart(v: unknown): AbPart {
+  if (!isObj(v)) throw new AbReviewError("part must be the part of the page you clicked.");
+  if (v.viewport !== "desktop" && v.viewport !== "mobile") throw new AbReviewError("part.viewport must be desktop or mobile.");
+  const type = str(v.type);
+  if (!type || type.length > 80) throw new AbReviewError("part.type must be the part's type.");
+  if (!whole(v.index) || !whole(v.top) || !whole(v.height, 1)) throw new AbReviewError("part.index, part.top and part.height must be whole numbers.");
+  if (v.blockId != null && !isUuid(v.blockId)) throw new AbReviewError("part.blockId must be a part's id.");
+  const elementId = str(v.elementId);
+  return {
+    blockId: v.blockId == null ? null : String(v.blockId),
+    pageUrl: webAddress(v.pageUrl, "the part's page"),
+    viewport: v.viewport,
+    elementId: elementId ? elementId.slice(0, 300) : null,
+    type,
+    index: v.index as number,
+    top: v.top as number,
+    height: v.height as number,
+    text: (typeof v.text === "string" ? v.text.replace(/\s+/g, " ").trim() : "").slice(0, 400),
+  };
+}
 
 /**
  * An answer as it may be kept, or AbReviewError: the test's id, a verdict, a reason for "cannot" and only for it, a
@@ -545,21 +656,44 @@ export function cleanAnswer(input: Record<string, unknown>): CleanAnswer {
     reason = input.reason;
   }
   let pageUrl: string | null = null;
-  if (verdict === "can") {
-    const raw = typeof input.pageUrl === "string" ? input.pageUrl.trim() : "";
-    let url: URL | null = null;
-    try { url = raw ? new URL(raw) : null; } catch { url = null; }
-    if (!url || !/^https?:$/.test(url.protocol)) throw new AbReviewError("Give the page to picture, as a web address.");
-    if (url.href.length > AB_REVIEW_LIMITS.url) throw new AbReviewError("The page address is too long.");
-    pageUrl = url.href;
-  }
-  return { testId: input.testId, verdict, reason, pageUrl, note: note || null };
+  if (verdict === "can") pageUrl = webAddress(input.pageUrl, "the page to picture");
+  const part = input.part == null ? null : cleanPart(input.part);
+  const pictures = input.pictures == null ? [] : Array.isArray(input.pictures) ? input.pictures : null;
+  if (!pictures || !pictures.every(isUuid)) throw new AbReviewError("pictures must be the ids of your pictures.");
+  if (pictures.length > AB_PICTURE_LIMITS.perAnswer) throw new AbReviewError(`At most ${AB_PICTURE_LIMITS.perAnswer} pictures an answer.`);
+  if (verdict !== "can" && (part || pictures.length)) throw new AbReviewError("A part and pictures go with Can picture only.");
+  return { testId: input.testId, verdict, reason, pageUrl, note: note || null, part, pictures: [...new Set(pictures)] };
+}
+
+/** What a picture's first bytes say it is: PNG, JPEG or WebP, else null (never what the browser claims). */
+export function pictureType(head: Uint8Array): AbPictureType | null {
+  const at = (i: number, ...b: number[]) => b.every((x, k) => head[i + k] === x);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
+  if (at(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return "image/webp";
+  return null;
+}
+
+/**
+ * Words on the card for how the crawler's run went, from the ledger's reason (src/ab-capture-plan.ts CaptureTry), and
+ * what to do next. The ledger's own words stay for whoever looks closer.
+ */
+export function runWords(run: AbRun): { line: string; fix: string | null } {
+  const r = run.reason ?? "";
+  if (run.outcome === "pictured") return { line: `Pictured: ${run.pictures} picture(s).`, fix: null };
+  if (run.checked === "no-match") return { line: "Blimp’s pictures did not match yours.", fix: "Check the page and the part, or add clearer pictures." };
+  if (/audience|a width the crawler does not take/i.test(r)) return { line: "The test is only for some shoppers, and Blimp never pretends to be one of them.", fix: null };
+  if (/pinning stopped|preview bar|safety/i.test(r)) return { line: "A safety check stopped the run. It is tried again next time.", fix: null };
+  if (/part of the page the test changes is not on it|not on the page|target/i.test(r)) return { line: "The part of the page the test changes was not on that page.", fix: "Pick another page." };
+  if (/no block that changes|nothing to picture|changes on its own|could not tell/i.test(r)) return { line: "Blimp could not tell which part of the page the test changes.", fix: "Click the part on Blimp’s picture of the page." };
+  if (/not on this page|no test|not here|runs elsewhere/i.test(r)) return { line: "The test did not run on that page.", fix: "Pick another page." };
+  return { line: run.outcome === "partly" ? "Only some versions were pictured." : "Blimp could not picture it.", fix: "Pick another page, or click the part." };
 }
 
 // ---- The page's calls to /api/reviews/ab (staff only) ----
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { cache: "no-store", ...init, headers: { ...(init?.body ? { "content-type": "application/json" } : {}), ...init?.headers } });
+  const res = await fetch(path, { cache: "no-store", ...init, headers: { ...(typeof init?.body === "string" ? { "content-type": "application/json" } : {}), ...init?.headers } });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error ?? `The server answered ${res.status}.`);
   return body as T;
@@ -570,6 +704,14 @@ const post = <T>(body: Record<string, unknown>) => call<T>("/api/reviews/ab", { 
 export const abReviewApi = {
   list: () => call<AbReviewList>("/api/reviews/ab"),
   counts: () => call<{ counts: AbReviewCounts }>("/api/reviews/ab?counts=1").then((r) => r.counts),
-  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
+  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string; part?: AbPart; pictures?: string[] }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
   undo: (id: string) => post<{ answer: AbReviewAnswer | null }>({ action: "undo", id }),
+  /** One picture of one version, sent as it is: the server checks what it is. */
+  picture: (testId: string, versionId: string, file: Blob) => {
+    const form = new FormData();
+    form.set("testId", testId);
+    form.set("versionId", versionId);
+    form.set("file", file);
+    return call<{ picture: AbPicture }>("/api/reviews/ab/pictures", { method: "POST", body: form, headers: {} });
+  },
 };
