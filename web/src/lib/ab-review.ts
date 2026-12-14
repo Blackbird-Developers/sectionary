@@ -56,6 +56,15 @@ export type AbReviewAnswer = {
   at: string;
 };
 
+/**
+ * What a test is to the reviewer, which decides what the card asks (Ben, 14 Dec 2026): a redirect (each version is
+ * its own address), whole pages (another theme or template), a change on a page, or, by its description, nothing a
+ * shopper sees. Price, shipping and offer tests are `never` instead.
+ */
+export const AB_LOOKS = ["redirect", "pages", "change", "hidden"] as const;
+export type AbLook = (typeof AB_LOOKS)[number];
+export const AB_LOOK_LABELS: Record<AbLook, string> = { redirect: "Redirect", pages: "Whole pages", change: "Page change", hidden: "Nothing visible" };
+
 export type AbReviewTest = {
   /** Our id of the test (ab_experiments.id). */
   id: string;
@@ -65,6 +74,14 @@ export type AbReviewTest = {
   type: string;
   /** The kind in a word: Content, Redirect, Theme, Price... */
   kind: string;
+  /** What the test is to the reviewer (AB_LOOKS). */
+  look: AbLook;
+  /** What that means for this test, in one line. */
+  lookNote: string;
+  /** The test names its page (a rule, a redirect's page): the card fills it in. Otherwise the reviewer picks one. */
+  pageGiven: boolean;
+  /** Its rules or its description point at product pages: the card offers those first. */
+  productFirst: boolean;
   /** Why it is never pictured; null when it may be. */
   never: string | null;
   /** A short idea of what it changes. */
@@ -321,6 +338,89 @@ export function linksOf(t: { tool: string; toolId: string; versions: Version[]; 
   return { page: url, links: t.versions.map((v) => previewLink(url, t.toolId, v.id)), note };
 }
 
+// ---- What a test is to the reviewer (Ben, 14 Dec 2026) ----
+
+/** A description that says the version looks like the original: only where a link goes, or what is tracked, changes. */
+const LOOKS_SAME = /\blooks? (?:exactly |just )?the same\b|\bno visible\b|\bnothing (?:visible|a shopper sees)\b|\binvisible to (?:shoppers|visitors)\b|\bwithout any visible\b/i;
+const PRODUCT_WORDS = /\bproduct pages?\b/i;
+
+/**
+ * What a test is to the reviewer, and that in one line. A redirect or another theme or template is whole pages, when
+ * each version has its page; a test that only runs code, and whose every version's description says it looks the
+ * same, is nothing visible (cheershealth's Amazon link, 13 Dec 2026); anything else is a change on a page.
+ */
+export function lookOf(t: { versions: Version[]; links: (string | null)[]; page: string | null; home: string }): { look: AbLook; note: string } {
+  const all = t.versions.flatMap((v) => v.changes);
+  const whole = t.links.length > 1 && t.links.every(Boolean);
+  if (whole && all.some((c) => c.kind === "redirect")) {
+    const from = t.page ? pathWords(t.page) : "a page";
+    const to = [...new Set(t.links.filter((l): l is string => !!l && l !== t.page))];
+    return { look: "redirect", note: to.length === 1 ? `Two different pages: some shoppers who open ${from} are sent to ${pathWords(to[0])} instead.` : `Different pages: some shoppers who open ${from} are sent to another page instead.` };
+  }
+  if (whole && all.some((c) => c.kind === "theme")) return { look: "pages", note: "Each version is the whole store in another theme." };
+  if (whole && all.some((c) => c.kind === "template")) return { look: "pages", note: "Each version is the page in another template." };
+  const others = t.versions.filter((v) => !v.control);
+  const codeOnly = others.length > 0 && others.every((v) => v.changes.length > 0 && v.changes.every((c) => c.kind === "script"));
+  if (codeOnly && others.every((v) => !!v.summary && LOOKS_SAME.test(v.summary))) {
+    return { look: "hidden", note: "Its description says shoppers see nothing different: only its code changes, so there is nothing to picture." };
+  }
+  return { look: "change", note: "It edits, styles or adds to a page: say which page, and where on it." };
+}
+
+/** The test's own page: a rule names it, rather than the home page standing in for "every page". */
+export function namesPage(rules: AbPageRule[], home: string): boolean {
+  const { url, note } = pageOf(rules, home);
+  if (note) return false;
+  if (url !== home) return true;
+  return rules.some((r) => !NEGATIVE.test(r.match) && (r.on === "path" || r.on === "url") && r.match === "equals" && addressOf(r.value, home) === home);
+}
+
+/** Its rules or its description point at product pages. */
+export function pointsAtProducts(rules: AbPageRule[], versions: Version[], name: string | null): boolean {
+  const positive = rules.filter((r) => !NEGATIVE.test(r.match));
+  if (positive.some((r) => r.on === "product" || ((r.on === "path" || r.on === "url") && /(?:^|\/)products\//i.test(r.value)))) return true;
+  return versions.some((v) => !!v.summary && PRODUCT_WORDS.test(v.summary)) || (!!name && PRODUCT_WORDS.test(name));
+}
+
+export type AbPageChoice = { url: string; type: string; given: boolean };
+
+const samePlace = (a: string, b: string) => {
+  const key = (u: string) => {
+    try {
+      const x = new URL(u);
+      return `${x.hostname.replace(/^www\./, "")}${x.pathname.replace(/\/+$/, "") || "/"}${x.search}`;
+    } catch {
+      return u;
+    }
+  };
+  return key(a) === key(b);
+};
+const NOT_A_CHOICE = /\/(?:cart|checkouts?|account|search)(?:\/|$)/i;
+
+/**
+ * The pages the card offers for "Can picture": the test's own page first when it names one, then the pages Blimp
+ * captured of the store, product pages first when the test points there, else the home page first. Never the cart,
+ * the checkout or a customer's own pages; at most `max`.
+ */
+export function pageChoices(pages: { url: string; type: string }[], t: Pick<AbReviewTest, "page" | "pageGiven" | "productFirst">, max = 6): AbPageChoice[] {
+  const rank = (type: string) => (t.productFirst ? { product: 0, home: 1, collection: 2 } : { home: 0, product: 1, collection: 2 })[type as "home"] ?? 3;
+  const out: AbPageChoice[] = t.pageGiven && t.page ? [{ url: t.page, type: "test", given: true }] : [];
+  const offered = pages
+    .filter((p) => p.type !== "cart" && !NOT_A_CHOICE.test(p.url))
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => rank(a.p.type) - rank(b.p.type) || a.i - b.i);
+  for (const { p } of offered) {
+    if (out.length >= max) break;
+    if (!out.some((o) => samePlace(o.url, p.url))) out.push({ url: p.url, type: p.type, given: false });
+  }
+  return out;
+}
+
+/** Where a redirect runs, when its rules say nothing: only on the page it sends shoppers from, not "Every page". */
+function redirectWhere(rules: AbPageRule[], page: string | null): string {
+  return !rules.length && page ? `Only on ${pathWords(page)}` : whereOf(rules);
+}
+
 const rulesOf = (v: unknown): AbPageRule[] =>
   (Array.isArray(v) ? v : []).filter(isObj).map((p) => ({
     on: (typeof p.on === "string" ? p.on : "other") as AbPageRule["on"],
@@ -358,6 +458,7 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
   const live = row.live !== false;
   const never = NEVER_KINDS.has(type) || all.some((c) => NEVER_KINDS.has(c.kind)) ? "Price, shipping and offer tests are never pictured." : null;
   const links = linksOf({ tool, toolId: String(row.tool_id ?? ""), versions, rules, home });
+  const look = lookOf({ versions, links: links.links, page: links.page, home });
   return {
     id: String(row.id),
     host,
@@ -365,9 +466,13 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
     name: str(row.name),
     type,
     kind: KINDS[type] ?? "Unknown",
+    look: look.look,
+    lookNote: look.note,
+    pageGiven: look.look === "redirect" || look.look === "pages" || namesPage(rules, home),
+    productFirst: pointsAtProducts(rules, versions, str(row.name)),
     never,
     idea: ideaOf(versions, str(row.name), home),
-    where: whereOf(rules),
+    where: look.look === "redirect" ? redirectWhere(rules, links.page) : whereOf(rules),
     audience: audienceOf(row.audience),
     page: never || !live ? null : links.page,
     linkNote: never || !live ? null : [deviceNote(row.audience), links.note].filter(Boolean).join(" ") || null,

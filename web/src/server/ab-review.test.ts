@@ -2,7 +2,7 @@
 // like the live ones of 10 Dec 2026 (a redirect, a theme, a text the store fills in, a test with no changes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AbReviewError, audienceOf, cleanAnswer, countsOf, deviceNote, ideaOf, inPile, linksOf, pageOf, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
+import { AbReviewError, audienceOf, cleanAnswer, countsOf, deviceNote, ideaOf, inPile, linksOf, lookOf, namesPage, pageChoices, pageOf, pointsAtProducts, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
 import { abTile, AREA_ORDER, AREAS } from "../lib/review-steps.ts";
 import type { AbChange } from "../contracts/ab-tests.ts";
 
@@ -138,4 +138,61 @@ test("the Review home has an A/B tests tile that counts the tests to decide", ()
   assert.equal(AREAS.ab.href, "/review/ab");
   assert.deepEqual(abTile({ open: 59, all: 74 }), { count: 59, sub: "", next: "Next: 59 to decide", act: true });
   assert.equal(abTile({ open: 0, all: 74 }).next, "All answered");
+});
+
+// ---- What a test is to the reviewer (Ben, 14 Dec 2026) ----
+
+test("the label: a redirect and a theme are whole pages, a code-only test that looks the same is nothing visible, the rest a page change", () => {
+  const bundle = [v("a", [], true), v("b", [{ kind: "redirect", from: "pages/bundle", to: "https://www.shop.test/products/four-pack" }])];
+  const links = linksOf({ tool: "intelligems", toolId: "t", versions: bundle, rules: [], home });
+  const redirect = lookOf({ versions: bundle, links: links.links, page: links.page, home });
+  assert.equal(redirect.look, "redirect");
+  assert.equal(redirect.note, "Two different pages: some shoppers who open /pages/bundle are sent to /products/four-pack instead.");
+  const themes = [v("a", [{ kind: "theme", theme: "1" }], true), v("b", [{ kind: "theme", theme: "2" }])];
+  assert.equal(lookOf({ versions: themes, links: linksOf({ tool: "intelligems", toolId: "t", versions: themes, rules: [], home }).links, page: home, home }).look, "pages");
+  // Cheershealth, 13 Dec 2026: the Amazon link goes elsewhere, and nothing a shopper sees changes.
+  const amazon = [v("a", [], true), v("b", [{ kind: "script" }], false, "The \u201cShop on Amazon\u201d links look the same but send shoppers to a different Amazon destination.")];
+  assert.equal(lookOf({ versions: amazon, links: [home, home], page: home, home }).look, "hidden");
+  // Code that changes what shows, or a description that does not say it looks the same: a page change.
+  assert.equal(lookOf({ versions: [v("a", [], true), v("b", [{ kind: "script" }, { kind: "style" }], false, "Looks the same")], links: [home, home], page: home, home }).look, "change");
+  assert.equal(lookOf({ versions: [v("a", [], true), v("b", [{ kind: "script" }], false, "Adds a video to the gallery")], links: [home, home], page: home, home }).look, "change");
+  assert.equal(lookOf({ versions: [v("a", [], true), v("b", [{ kind: "script" }])], links: [home, home], page: home, home }).look, "change", "no description: never guessed");
+});
+
+test("a redirect with no rules runs only on its page; the card fills in a page only when the test names one", () => {
+  const row = (extra: Record<string, unknown>) => ({ id: "r", host: "shop.test", origin: "https://www.shop.test", tool: "intelligems", tool_id: "t-r", name: null, type: "content", pages: [], audience: {}, live: true, ...extra });
+  const redirect = reviewTest(row({ type: "redirect", variations: [{ id: "a", name: "Bundle LP", control: true, changes: [] }, { id: "b", name: "BMSM-4 Direct", control: false, changes: [{ kind: "redirect", from: "pages/bundle", to: "/products/four-pack" }] }] }));
+  assert.equal(redirect.look, "redirect");
+  assert.equal(redirect.where, "Only on /pages/bundle", "never Every page");
+  assert.equal(redirect.pageGiven, true);
+  const everywhere = reviewTest(row({ variations: [{ id: "a", name: "A", control: true, changes: [] }, { id: "b", name: "B", control: false, changes: [{ kind: "style" }], summary: "The Add to cart button on product pages turns black." }] }));
+  assert.equal(everywhere.look, "change");
+  assert.equal(everywhere.where, "Every page");
+  assert.equal(everywhere.pageGiven, false, "the home page only stands in for every page");
+  assert.equal(everywhere.productFirst, true);
+  assert.equal(everywhere.page, home, "the preview links still open somewhere");
+  assert.equal(namesPage([{ on: "path", match: "equals", value: "/" }], home), true, "a rule naming the home page");
+  assert.equal(namesPage([{ on: "path", match: "contains", value: "/pages/science" }], home), true);
+  assert.equal(namesPage([{ on: "product", match: "equals", value: "chosen products" }], home), false);
+  assert.equal(pointsAtProducts([{ on: "path", match: "contains", value: "/products/apple-stem-cell-serum" }], [], null), true);
+  assert.equal(pointsAtProducts([{ on: "path", match: "not-contains", value: "/products/" }], [], null), false);
+  assert.equal(pointsAtProducts([], [v("b", [], false, "Hides the doctor badges")], null), false);
+});
+
+test("the pages offered: the test's own first, then Blimp's, product pages first when it points there; never the cart", () => {
+  const pages = [
+    { url: "https://www.shop.test/", type: "home" },
+    { url: "https://www.shop.test/collections/all", type: "collection" },
+    { url: "https://www.shop.test/products/tee", type: "product" },
+    { url: "https://www.shop.test/cart", type: "cart" },
+    { url: "https://www.shop.test/products/gift-card", type: "product" },
+  ];
+  const urls = (c: { url: string }[]) => c.map((x) => x.url.replace("https://www.shop.test", ""));
+  assert.deepEqual(urls(pageChoices(pages, { page: home, pageGiven: false, productFirst: true })), ["/products/tee", "/products/gift-card", "/", "/collections/all"]);
+  assert.deepEqual(urls(pageChoices(pages, { page: home, pageGiven: false, productFirst: false })), ["/", "/products/tee", "/products/gift-card", "/collections/all"]);
+  const given = pageChoices(pages, { page: "https://shop.test/products/tee/", pageGiven: true, productFirst: true });
+  assert.deepEqual(urls(given), ["https://shop.test/products/tee/", "/products/gift-card", "/", "/collections/all"], "the test's page once, www or not");
+  assert.equal(given[0].given, true);
+  assert.equal(pageChoices(pages, { page: home, pageGiven: false, productFirst: false }, 2).length, 2);
+  assert.deepEqual(pageChoices([], { page: home, pageGiven: false, productFirst: false }), []);
 });
