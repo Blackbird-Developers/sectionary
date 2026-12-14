@@ -263,6 +263,11 @@ export type PageResult = {
    * changes was missing at every width captured. Absent when no such test was asked for.
    */
   abTargets?: Record<string, TargetCheck>;
+  /**
+   * With a person's pictures (ab-capture --asked), Claude's check of Blimp's pictures against them, by the tool's id
+   * (src/ab-claude.ts): "no-match" at either width wins.
+   */
+  abChecks?: Record<string, 'match' | 'no-match'>;
 };
 
 // A leading language or region segment: /gl, /en-us, /us/en, /en_GB.
@@ -1041,6 +1046,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
       });
       if (pv.versions.length) (manifest.abVersions ||= []).push(...pv.versions);
       if (pv.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pv.visits;
+      if (pv.check) (result.abChecks ||= {})[pv.check.experimentId] = result.abChecks?.[pv.check.experimentId] === 'no-match' ? 'no-match' : pv.check.result;
       if (pv.notes.length) result.lines.push(`  ${vp} A/B pinned versions: ${pv.notes.join('; ')}`);
       // Broken only where every width captured found the test's parts missing (src/ab-targets.ts).
       for (const id of pin.tests) {

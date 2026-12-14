@@ -2,7 +2,7 @@
 // like the live ones of 10 Dec 2026 (a redirect, a theme, a text the store fills in, a test with no changes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AbReviewError, audienceOf, cleanAnswer, countsOf, deviceNote, ideaOf, inPile, linksOf, pageOf, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
+import { AbReviewError, audienceOf, cleanAnswer, cleanPart, countsOf, pictureType, runWords, statusOf, deviceNote, ideaOf, inPile, linksOf, lookOf, namesPage, pageChoices, pageOf, pointsAtProducts, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
 import { abTile, AREA_ORDER, AREAS } from "../lib/review-steps.ts";
 import type { AbChange } from "../contracts/ab-tests.ts";
 
@@ -72,9 +72,9 @@ test("who sees a test, in words", () => {
 
 test("an answer: can needs a web page, cannot needs a reason, the note is trimmed and capped", () => {
   const id = "6b7c6fb9-0000-4000-8000-000000000001";
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "can", pageUrl: " https://shop.test/pages/beef ", note: " buy box " }), { testId: id, verdict: "can", reason: null, pageUrl: "https://shop.test/pages/beef", note: "buy box" });
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "cannot", reason: "no-change", pageUrl: "https://x.test/" }), { testId: id, verdict: "cannot", reason: "no-change", pageUrl: null, note: null });
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "later", reason: "login" }), { testId: id, verdict: "later", reason: null, pageUrl: null, note: null });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "can", pageUrl: " https://shop.test/pages/beef ", note: " buy box " }), { testId: id, verdict: "can", reason: null, pageUrl: "https://shop.test/pages/beef", note: "buy box", partId: null, pictures: [] });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "cannot", reason: "no-change", pageUrl: "https://x.test/" }), { testId: id, verdict: "cannot", reason: "no-change", pageUrl: null, note: null, partId: null, pictures: [] });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "later", reason: "login" }), { testId: id, verdict: "later", reason: null, pageUrl: null, note: null, partId: null, pictures: [] });
   const bad = (input: Record<string, unknown>, why: RegExp) => assert.throws(() => cleanAnswer(input), (e: unknown) => e instanceof AbReviewError && why.test(e.message));
   bad({ testId: "nope", verdict: "can" }, /testId/);
   bad({ testId: id, verdict: "maybe" }, /verdict/);
@@ -84,22 +84,54 @@ test("an answer: can needs a web page, cannot needs a reason, the note is trimme
   bad({ testId: id, verdict: "later", note: "x".repeat(1001) }, /longer than 1000/);
 });
 
-test("the piles: To decide holds the unanswered and the skipped; a price test is in All live only; a finished test in Finished only", () => {
-  const answer = (verdict: "can" | "cannot" | "later") => ({ id: "a", verdict, reason: null, pageUrl: null, note: null, by: "ben", at: "" });
+test("the piles: to answer, waiting for a run, missed, pictured, can't picture; a price test in All live only; a finished test in Finished only", () => {
+  const run = (outcome: "pictured" | "not-pictured") => ({ at: "2026-12-14T09:00:00.000Z", outcome, pictures: 0, reason: null, checked: null });
+  const answer = (verdict: "can" | "cannot" | "later", r: ReturnType<typeof run> | null = null) => ({ id: "a", verdict, reason: null, pageUrl: null, note: null, part: null, pictures: [], run: r, by: "ben", at: "" });
   const tests = [
     { never: null, answer: null, live: true },
     { never: null, answer: answer("later"), live: true },
     { never: null, answer: answer("can"), live: true },
+    { never: null, answer: answer("can", run("not-pictured")), live: true },
+    { never: null, answer: answer("can", run("pictured")), live: true },
+    { never: null, answer: null, live: true, versions: [{ pictured: true }, { pictured: true }] },
     { never: null, answer: answer("cannot"), live: true },
     { never: "never", answer: null, live: true },
     { never: null, answer: answer("cannot"), live: false },
     { never: null, answer: null, live: false },
   ];
-  assert.deepEqual(countsOf(tests), { open: 2, can: 1, cannot: 1, all: 5, archive: 2 });
-  assert.equal(inPile(tests[4], "open"), false);
-  assert.equal(inPile(tests[4], "all"), true);
-  assert.deepEqual(["open", "can", "cannot", "all"].map((pile) => inPile(tests[5], pile as "open")), [false, false, false, false], "a finished test is in no live pile");
-  assert.equal(inPile(tests[6], "archive"), true);
+  assert.deepEqual(tests.map((t) => statusOf(t)), ["open", "open", "waiting", "missed", "pictured", "pictured", "cannot", "never", "cannot", "open"]);
+  assert.deepEqual(countsOf(tests), { open: 2, waiting: 1, missed: 1, pictured: 2, cannot: 1, all: 8, archive: 2 });
+  assert.equal(inPile(tests[7], "open"), false);
+  assert.equal(inPile(tests[7], "all"), true);
+  assert.deepEqual(["open", "waiting", "cannot", "all"].map((pile) => inPile(tests[8], pile as "open")), [false, false, false, false], "a finished test is in no live pile");
+  assert.equal(inPile(tests[9], "archive"), true);
+});
+
+test("a part is kept by its place, and a picture is what its bytes say", () => {
+  const p = cleanPart({ blockId: null, pageUrl: "https://shop.test/products/tee", viewport: "mobile", elementId: " shopify-section-x ", type: "product", index: 2, top: 300, height: 400, text: " Add\n to   cart " });
+  assert.deepEqual(p, { blockId: null, pageUrl: "https://shop.test/products/tee", viewport: "mobile", elementId: "shopify-section-x", type: "product", index: 2, top: 300, height: 400, text: "Add to cart" });
+  assert.throws(() => cleanPart({ ...p, viewport: "tablet" }), /viewport/);
+  assert.throws(() => cleanPart({ ...p, index: -1 }), /whole numbers/);
+  assert.throws(() => cleanPart({ ...p, pageUrl: "javascript:x" }), /web address/);
+  const id = "6b7c6fb9-0000-4000-8000-000000000001";
+  assert.equal(cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/products/tee", partId: id, pictures: [id, id] }).pictures.length, 1, "each picture once");
+  assert.throws(() => cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/", partId: "the buy box" }), /partId/);
+  assert.throws(() => cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/", pictures: ["x"] }), /ids of your pictures/);
+  assert.throws(() => cleanAnswer({ testId: id, verdict: "later", partId: id }), /Can picture only/);
+  assert.equal(pictureType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "image/png");
+  assert.equal(pictureType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
+  assert.equal(pictureType(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])), "image/webp");
+  assert.equal(pictureType(new TextEncoder().encode("<svg onload=alert(1)>")), null, "never an SVG");
+});
+
+test("a run's outcome in plain words, with what to do next", () => {
+  const run = (outcome: "pictured" | "not-pictured" | "skipped", reason: string | null, checked: "match" | "no-match" | null = null) => ({ at: "2026-12-14T09:00:00.000Z", outcome, pictures: 4, reason, checked });
+  assert.equal(runWords(run("pictured", null)).fix, null);
+  assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes")).fix ?? "", /Click the part/);
+  assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: the part of the page the test changes is not on it: not visited")).fix ?? "", /another page/);
+  assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes"), true).line, /the part you clicked/);
+  assert.match(runWords(run("skipped", "audience: visitors from IE only")).line, /only for some shoppers/);
+  assert.match(runWords(run("not-pictured", "anything", "no-match")).line, /did not match yours/);
 });
 
 test("a finished test keeps its answer and pictures, and has no links", () => {
@@ -125,11 +157,11 @@ test("the view's rows, store by store, each store's tests in the order they went
   ]);
   assert.deepEqual(list.stores.map((s) => [s.host, s.tests.map((t) => t.id)]), [["a.test", ["3"]], ["b.test", ["1", "2"]]]);
   const t = list.stores[1].tests[0];
-  assert.deepEqual(t.answer, { id: "x", verdict: "can", reason: null, pageUrl: "https://www.b.test/", note: "hero", by: "ben", at: "2026-12-10T09:00:00.000Z" });
+  assert.deepEqual(t.answer, { id: "x", verdict: "can", reason: null, pageUrl: "https://www.b.test/", note: "hero", part: null, pictures: [], run: null, by: "ben", at: "2026-12-10T09:00:00.000Z" });
   assert.deepEqual(t.versions.map((x) => x.pictured), [false, true]);
   assert.equal(t.where, "Every page");
   assert.equal(list.stores[1].home, "https://www.b.test/");
-  assert.deepEqual(list.counts, { open: 2, can: 1, cannot: 0, all: 3, archive: 0 });
+  assert.deepEqual(list.counts, { open: 2, waiting: 1, missed: 0, pictured: 0, cannot: 0, all: 3, archive: 0 });
   assert.equal(reviewTest(row("4", "c.test", "2026-12-01", { origin: null })).page?.startsWith("https://c.test/"), true, "no site row: the host's home page");
 });
 
@@ -138,4 +170,61 @@ test("the Review home has an A/B tests tile that counts the tests to decide", ()
   assert.equal(AREAS.ab.href, "/review/ab");
   assert.deepEqual(abTile({ open: 59, all: 74 }), { count: 59, sub: "", next: "Next: 59 to decide", act: true });
   assert.equal(abTile({ open: 0, all: 74 }).next, "All answered");
+});
+
+// ---- What a test is to the reviewer (Ben, 14 Dec 2026) ----
+
+test("the label: a redirect and a theme are whole pages, a code-only test that looks the same is nothing visible, the rest a page change", () => {
+  const bundle = [v("a", [], true), v("b", [{ kind: "redirect", from: "pages/bundle", to: "https://www.shop.test/products/four-pack" }])];
+  const links = linksOf({ tool: "intelligems", toolId: "t", versions: bundle, rules: [], home });
+  const redirect = lookOf({ versions: bundle, links: links.links, page: links.page, home });
+  assert.equal(redirect.look, "redirect");
+  assert.equal(redirect.note, "Two different pages: some shoppers who open /pages/bundle are sent to /products/four-pack instead.");
+  const themes = [v("a", [{ kind: "theme", theme: "1" }], true), v("b", [{ kind: "theme", theme: "2" }])];
+  assert.equal(lookOf({ versions: themes, links: linksOf({ tool: "intelligems", toolId: "t", versions: themes, rules: [], home }).links, page: home, home }).look, "pages");
+  // Cheershealth, 13 Dec 2026: the Amazon link goes elsewhere, and nothing a shopper sees changes.
+  const amazon = [v("a", [], true), v("b", [{ kind: "script" }], false, "The \u201cShop on Amazon\u201d links look the same but send shoppers to a different Amazon destination.")];
+  assert.equal(lookOf({ versions: amazon, links: [home, home], page: home, home }).look, "hidden");
+  // Code that changes what shows, or a description that does not say it looks the same: a page change.
+  assert.equal(lookOf({ versions: [v("a", [], true), v("b", [{ kind: "script" }, { kind: "style" }], false, "Looks the same")], links: [home, home], page: home, home }).look, "change");
+  assert.equal(lookOf({ versions: [v("a", [], true), v("b", [{ kind: "script" }], false, "Adds a video to the gallery")], links: [home, home], page: home, home }).look, "change");
+  assert.equal(lookOf({ versions: [v("a", [], true), v("b", [{ kind: "script" }])], links: [home, home], page: home, home }).look, "change", "no description: never guessed");
+});
+
+test("a redirect with no rules runs only on its page; the card fills in a page only when the test names one", () => {
+  const row = (extra: Record<string, unknown>) => ({ id: "r", host: "shop.test", origin: "https://www.shop.test", tool: "intelligems", tool_id: "t-r", name: null, type: "content", pages: [], audience: {}, live: true, ...extra });
+  const redirect = reviewTest(row({ type: "redirect", variations: [{ id: "a", name: "Bundle LP", control: true, changes: [] }, { id: "b", name: "BMSM-4 Direct", control: false, changes: [{ kind: "redirect", from: "pages/bundle", to: "/products/four-pack" }] }] }));
+  assert.equal(redirect.look, "redirect");
+  assert.equal(redirect.where, "Only on /pages/bundle", "never Every page");
+  assert.equal(redirect.pageGiven, true);
+  const everywhere = reviewTest(row({ variations: [{ id: "a", name: "A", control: true, changes: [] }, { id: "b", name: "B", control: false, changes: [{ kind: "style" }], summary: "The Add to cart button on product pages turns black." }] }));
+  assert.equal(everywhere.look, "change");
+  assert.equal(everywhere.where, "Every page");
+  assert.equal(everywhere.pageGiven, false, "the home page only stands in for every page");
+  assert.equal(everywhere.productFirst, true);
+  assert.equal(everywhere.page, home, "the preview links still open somewhere");
+  assert.equal(namesPage([{ on: "path", match: "equals", value: "/" }], home), true, "a rule naming the home page");
+  assert.equal(namesPage([{ on: "path", match: "contains", value: "/pages/science" }], home), true);
+  assert.equal(namesPage([{ on: "product", match: "equals", value: "chosen products" }], home), false);
+  assert.equal(pointsAtProducts([{ on: "path", match: "contains", value: "/products/apple-stem-cell-serum" }], [], null), true);
+  assert.equal(pointsAtProducts([{ on: "path", match: "not-contains", value: "/products/" }], [], null), false);
+  assert.equal(pointsAtProducts([], [v("b", [], false, "Hides the doctor badges")], null), false);
+});
+
+test("the pages offered: the test's own first, then Blimp's, product pages first when it points there; never the cart", () => {
+  const pages = [
+    { url: "https://www.shop.test/", type: "home" },
+    { url: "https://www.shop.test/collections/all", type: "collection" },
+    { url: "https://www.shop.test/products/tee", type: "product" },
+    { url: "https://www.shop.test/cart", type: "cart" },
+    { url: "https://www.shop.test/products/gift-card", type: "product" },
+  ];
+  const urls = (c: { url: string }[]) => c.map((x) => x.url.replace("https://www.shop.test", ""));
+  assert.deepEqual(urls(pageChoices(pages, { page: home, pageGiven: false, productFirst: true })), ["/products/tee", "/products/gift-card", "/", "/collections/all"]);
+  assert.deepEqual(urls(pageChoices(pages, { page: home, pageGiven: false, productFirst: false })), ["/", "/products/tee", "/products/gift-card", "/collections/all"]);
+  const given = pageChoices(pages, { page: "https://shop.test/products/tee/", pageGiven: true, productFirst: true });
+  assert.deepEqual(urls(given), ["https://shop.test/products/tee/", "/products/gift-card", "/", "/collections/all"], "the test's page once, www or not");
+  assert.equal(given[0].given, true);
+  assert.equal(pageChoices(pages, { page: home, pageGiven: false, productFirst: false }, 2).length, 2);
+  assert.deepEqual(pageChoices([], { page: home, pageGiven: false, productFirst: false }), []);
 });

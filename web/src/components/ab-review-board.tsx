@@ -1,13 +1,17 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { Check, ExternalLink, LoaderCircle } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, ExternalLink, ImagePlus, LoaderCircle, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { pokeReviewSteps } from "@/components/review-frame";
+import { BlockImage } from "@/components/sharp-image";
+import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
+import { siteReviewApi, type SiteBlock } from "@/lib/reviews";
 import { cn } from "@/lib/utils";
 import {
-  AB_FILTER_LABELS, AB_FILTERS, AB_REASONS, AB_REVIEW_LIMITS, abReviewApi, countsOf, inPile, statusOf,
-  type AbFilter, type AbReason, type AbReviewAnswer, type AbReviewList, type AbReviewTest,
+  AB_FILTER_LABELS, AB_FILTERS, AB_LOOK_LABELS, AB_PICTURE_LIMITS, AB_REASONS, AB_REVIEW_LIMITS, abReviewApi, countsOf, inPile, pageChoices, runWords,
+  samePlace, statusOf,
+  type AbFilter, type AbPageChoice, type AbPicture, type AbReason, type AbReviewAnswer, type AbReviewList, type AbReviewTest,
 } from "@/lib/ab-review";
 
 const FIELD =
@@ -25,11 +29,41 @@ const pathOf = (url: string) => {
   }
 };
 
+/** A version's page in words: its path, and which theme or template it previews. */
+const pageWords = (url: string) => {
+  try {
+    const u = new URL(url);
+    const view = u.searchParams.get("view");
+    return `${pathOf(url)}${u.searchParams.has("preview_theme_id") ? " (other theme)" : view ? ` (template ${view})` : ""}`;
+  } catch {
+    return url;
+  }
+};
+
+/** What each pile holds, under the piles. */
+const PILE_HELP: Record<AbFilter, string> = {
+  open: "Open each version with its link and look for the change. Then say whether we can picture it and where, or why not. The version links open the testing tool’s preview, so your visits stay out of the store’s results.",
+  waiting: "Answered Can picture: the crawler pictures them on its next run.",
+  missed: "The crawler’s last run could not picture these. Each says why, and what would help.",
+  pictured: "Every version has its picture.",
+  cannot: "Answered Can’t picture.",
+  all: "Every live test, whatever its answer.",
+  archive: "Tests that have stopped, kept with their answers and pictures. The testing tool no longer shows their versions, so they have no links.",
+};
+
+/** Shown when the test is a redirect or whole pages: the reviewer only says the pages open. */
+const isWhole = (t: Pick<AbReviewTest, "look">) => t.look === "redirect" || t.look === "pages";
+
 /**
  * /review/ab (lib/ab-review.ts): every live A/B test of our stores, store by store. Each test says in short what it
  * changes and links to each version; the reviewer answers Can picture (which page, and where on it), Can't picture
- * (why) or Skip, and the next test to decide comes up. A test answered while a pile is open stays where it is until
- * another pile is picked, so the list never jumps under the reader.
+ * (why) or Skip, and the next test to decide comes up. Each test has a plain label (lib/ab-review.ts, lookOf): a redirect
+ * or whole pages only asks whether the pages open; a test Blimp reads as changing nothing visible suggests Can't
+ * picture; a page change asks for the page from Blimp's own pages, never the home page standing in for every page,
+ * then the part that changes, clicked on Blimp's picture of that page, and the reviewer's own pictures of each version
+ * (pasted, dropped or picked). Each answer then shows how the crawler's newest run went: waiting, pictured, or missed
+ * and what to fix. A test answered while a pile is open stays where it is until another pile is picked, so the list
+ * never jumps under the reader.
  */
 export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
   const [stores, setStores] = useState(initial.stores);
@@ -65,16 +99,7 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
             </Button>
           ))}
         </div>
-        {pile === "archive" ? (
-          <p className="text-[13px] text-pretty text-muted-foreground">
-            Tests that have stopped, kept with their answers and pictures. The testing tool no longer shows their versions, so they have no links.
-          </p>
-        ) : (
-          <p className="text-[13px] text-pretty text-muted-foreground">
-            Open each version with its link and look for the change. Then say whether we can picture it and where, or why not. Your answers are kept for the
-            crawler and for the learner. The version links open the testing tool’s preview, so your visits stay out of the store’s results.
-          </p>
-        )}
+        <p className="text-[13px] text-pretty text-muted-foreground">{PILE_HELP[pile]}</p>
       </div>
       {shown.length ? (
         shown.map((s) => (
@@ -107,13 +132,18 @@ function TestCard({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: Ab
   return (
     <li id={`ab-${test.id}`} className={cn("flex scroll-mt-4 flex-col gap-3 rounded-xl border bg-card px-4 py-3.5", test.never && "opacity-70")}>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{test.kind}</span>
+        <span className={cn("rounded-md px-1.5 py-0.5 text-[11px] font-semibold tracking-wide uppercase", !test.never && test.look !== "change" ? "bg-primary/15 text-link" : "bg-muted text-muted-foreground")}>
+          {test.never ? test.kind : AB_LOOK_LABELS[test.look]}
+        </span>
         {test.name && <span className="text-[14px] font-semibold text-pretty">{test.name}</span>}
         {test.live
           ? test.firstLiveAt && <span className="text-[12px] text-muted-foreground">live since {day(test.firstLiveAt)}{test.lastSeenAt && <>, still live on {day(test.lastSeenAt)}</>}</span>
           : <span className="text-[12px] text-muted-foreground">finished{test.firstLiveAt && <>, live from {day(test.firstLiveAt)}</>}{test.lastSeenAt && <> to {day(test.lastSeenAt)}</>}</span>}
       </div>
       <p className="text-[14px] leading-relaxed text-pretty">{test.idea}</p>
+      {!test.never && (
+        <p className={cn("text-[13px] text-pretty", test.look === "change" ? "text-muted-foreground" : "rounded-lg bg-muted/60 px-3 py-2")}>{test.lookNote}</p>
+      )}
       <p className="text-[12px] text-pretty text-muted-foreground">
         Where: {test.where}
         {test.audience ? ` · Who: ${test.audience}` : ""}
@@ -136,12 +166,23 @@ function TestCard({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: Ab
 }
 
 function Versions({ test }: { test: AbReviewTest }) {
+  if (isWhole(test) && !test.never) return <WholePages test={test} />;
   return (
     <div className="flex flex-col gap-1.5">
       {test.page && (
         <p className="text-[13px]">
-          <span className="text-muted-foreground">The page: </span>
-          <OutLink href={test.page}>{pathOf(test.page)}</OutLink>
+          {test.pageGiven ? (
+            <>
+              <span className="text-muted-foreground">The page: </span>
+              <OutLink href={test.page}>{pathOf(test.page)}</OutLink>
+            </>
+          ) : (
+            <>
+              <span className="text-muted-foreground">The links open on </span>
+              <OutLink href={test.page}>{pathOf(test.page)}</OutLink>
+              <span className="text-muted-foreground">: the change may be on another page.</span>
+            </>
+          )}
         </p>
       )}
       <ul className="flex flex-col gap-1">
@@ -158,6 +199,32 @@ function Versions({ test }: { test: AbReviewTest }) {
               </span>
             )}
             {v.idea && !v.control && v.idea !== test.idea && <span className="basis-full text-[12px] text-pretty text-muted-foreground">{v.idea}</span>}
+          </li>
+        ))}
+      </ul>
+      {test.linkNote && <p className="text-[12px] text-pretty text-muted-foreground">{test.linkNote}</p>}
+    </div>
+  );
+}
+
+/** A redirect's or a theme's versions side by side: each is its own page. */
+function WholePages({ test }: { test: AbReviewTest }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <ul className="grid gap-2 sm:grid-cols-2">
+        {test.versions.map((v) => (
+          <li key={v.id} className="flex min-w-0 flex-col gap-1 rounded-lg border px-3 py-2.5">
+            <span className="text-[12px] text-muted-foreground">
+              {v.control ? "Original" : "Version"}
+              {v.share !== null ? ` · ${v.share}% of shoppers` : ""}
+            </span>
+            <span className="text-[13px] font-semibold text-pretty">{v.name}</span>
+            {v.link ? <span className="text-[13px]"><OutLink href={v.link}>{pageWords(v.link)}</OutLink></span> : null}
+            {v.pictured && (
+              <span className="inline-flex items-center gap-0.5 text-[12px] text-emerald-700 dark:text-emerald-400">
+                <Check className="size-3" aria-hidden /> pictured
+              </span>
+            )}
           </li>
         ))}
       </ul>
@@ -202,7 +269,13 @@ function OutLink({ href, children }: { href: string; children: React.ReactNode }
 function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbReviewTest, a: AbReviewAnswer | null, next: boolean) => void }) {
   const [mode, setMode] = useState<"pick" | "can" | "cannot">("pick");
   const [changing, setChanging] = useState(false);
-  const [page, setPage] = useState(test.answer?.pageUrl ?? test.page ?? "");
+  // "I can see a change", on a test Blimp reads as changing nothing a shopper sees.
+  const [seen, setSeen] = useState(false);
+  // The test's own page when it names one; else none, so the reviewer picks the page where they saw the change.
+  const [page, setPage] = useState(test.answer?.pageUrl ?? (test.pageGiven ? test.page : null) ?? "");
+  const [partId, setPartId] = useState<string | null>(test.answer?.part?.blockId ?? null);
+  const [pictures, setPictures] = useState<AbPicture[]>(test.answer?.pictures ?? []);
+  const [uploading, setUploading] = useState(0);
   const [note, setNote] = useState("");
   const [reason, setReason] = useState<AbReason | null>(null);
   const [busy, setBusy] = useState(false);
@@ -225,21 +298,47 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
     }
   };
 
+  const skip = () => run(() => abReviewApi.answer({ testId: test.id, verdict: "later" }), true);
+
   const a = test.answer;
   if (a && !changing) {
+    const words = a.verdict === "can" && a.run ? runWords(a.run, !!a.part) : null;
+    const pictured = test.versions.length > 0 && test.versions.every((v) => v.pictured);
     return (
       <div className="flex flex-col gap-1.5 border-t pt-3">
         <p className="text-[13px] text-pretty">
           <span className="font-semibold">{a.verdict === "can" ? "Can picture" : a.verdict === "cannot" ? "Can’t picture" : "Skipped for now"}</span>
           {a.verdict === "can" && a.pageUrl ? <> on <OutLink href={a.pageUrl}>{pathOf(a.pageUrl)}</OutLink></> : null}
           {a.verdict === "cannot" && a.reason ? `: ${AB_REASONS[a.reason]}` : null}
+          {a.part ? <span className="text-muted-foreground"> · the part: {labelFor(a.part.type)}, {a.part.index + 1}{ordinal(a.part.index + 1)} on the page ({a.part.viewport === "mobile" ? "mobile" : "web"})</span> : null}
           {a.note ? <span className="text-muted-foreground"> · “{a.note}”</span> : null}
         </p>
+        {a.pictures.length > 0 && <PictureRow test={test} pictures={a.pictures} />}
+        {a.verdict === "can" && !isWhole(test) && (
+          <p className={cn("rounded-lg px-3 py-2 text-[13px] text-pretty", pictured || a.run?.outcome === "pictured" ? "bg-emerald-500/10" : words ? "bg-amber-500/10" : "bg-muted/60")} role="status">
+            {pictured ? (
+              <span className="font-medium">Pictured.</span>
+            ) : words ? (
+              <>
+                <span className="font-medium">{a.run && day(a.run.at)}: </span>
+                {words.line}
+                {words.fix && <span className="text-muted-foreground"> {words.fix}</span>}
+              </>
+            ) : (
+              <span className="text-muted-foreground">Waiting for the crawler’s next run.</span>
+            )}
+          </p>
+        )}
         <p className="flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
           <span>
             {a.by}
             {a.at ? `, ${day(a.at)}` : ""}
           </span>
+          {words?.fix && !pictured && (
+            <Button size="sm" variant="outline" onClick={() => { setChanging(true); setMode("can"); }} disabled={busy}>
+              Fix it
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={() => setChanging(true)} disabled={busy}>
             Change
           </Button>
@@ -254,22 +353,47 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
 
   return (
     <div className="flex flex-col gap-2 border-t pt-3">
-      {mode === "pick" && (
+      {mode === "pick" && isWhole(test) && (
+        <div className="flex flex-col gap-2">
+          <p className="text-[13px] font-medium">Do {test.versions.length === 2 ? "both pages" : "the pages"} open, and look as described?</p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" onClick={() => test.page && run(() => abReviewApi.answer({ testId: test.id, verdict: "can", pageUrl: test.page! }), true)} disabled={busy || !test.page}>
+              {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null} Yes, picture {test.versions.length === 2 ? "both pages" : "the pages"}
+            </Button>
+            <PickRest busy={busy} changing={changing} onCannot={() => setMode("cannot")} onSkip={skip} onCancel={() => setChanging(false)} />
+          </div>
+        </div>
+      )}
+      {mode === "pick" && test.look === "hidden" && !seen && (
+        <div className="flex flex-col gap-2">
+          <p className="text-[13px] text-pretty">
+            <span className="font-semibold">Blimp suggests: Can’t picture.</span>{" "}
+            <span className="text-muted-foreground">Open the versions to check. If you see a difference, say so.</span>
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" onClick={() => run(() => abReviewApi.answer({ testId: test.id, verdict: "cannot", reason: "no-change" }), true)} disabled={busy}>
+              {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null} Agree
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setSeen(true)} disabled={busy}>
+              I can see a change
+            </Button>
+            <Button size="sm" variant="ghost" onClick={skip} disabled={busy}>
+              Skip
+            </Button>
+            {changing && (
+              <Button size="sm" variant="ghost" onClick={() => setChanging(false)} disabled={busy}>
+                Cancel
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {mode === "pick" && !isWhole(test) && (test.look !== "hidden" || seen) && (
         <div className="flex flex-wrap items-center gap-1.5">
           <Button size="sm" onClick={() => setMode("can")} disabled={busy}>
             Can picture
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setMode("cannot")} disabled={busy}>
-            Can’t picture
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => run(() => abReviewApi.answer({ testId: test.id, verdict: "later" }), true)} disabled={busy}>
-            {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null} Skip
-          </Button>
-          {changing && (
-            <Button size="sm" variant="ghost" onClick={() => setChanging(false)} disabled={busy}>
-              Cancel
-            </Button>
-          )}
+          <PickRest busy={busy} changing={changing} onCannot={() => setMode("cannot")} onSkip={skip} onCancel={() => setChanging(false)} />
         </div>
       )}
       {mode === "can" && (
@@ -277,24 +401,27 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
           className="flex flex-col gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            run(() => abReviewApi.answer({ testId: test.id, verdict: "can", pageUrl: page.trim(), note: note.trim() || undefined }), true);
+            if (!page.trim()) return setError("Pick the page where you saw the change.");
+            if (uploading) return setError("Wait for your pictures to finish.");
+            run(() => abReviewApi.answer({
+              testId: test.id, verdict: "can", pageUrl: page.trim(), note: note.trim() || undefined, partId: partId ?? undefined, pictures: pictures.map((p) => p.id),
+            }), true);
           }}
         >
+          <PagePicker test={test} value={page} onChange={(url) => { setPage(url); setPartId(null); }} />
+          {page.trim() && <PartPicker host={test.host} page={page.trim()} value={partId} onChange={setPartId} />}
+          <PicturesField test={test} pictures={pictures} onChange={setPictures} onUploading={(n) => setUploading((u) => u + n)} />
           <label className="flex flex-col gap-1 text-[12px] font-medium">
-            The page to picture
-            <input className={cn(FIELD, "h-8")} type="url" required value={page} onChange={(e) => setPage(e.target.value)} maxLength={AB_REVIEW_LIMITS.url} placeholder="https://" />
-          </label>
-          <label className="flex flex-col gap-1 text-[12px] font-medium">
-            Where on the page is the change?
+            Anything else that would help? (optional)
             <textarea
-              className={cn(FIELD, "min-h-16 py-1.5")}
+              className={cn(FIELD, "min-h-14 py-1.5")}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               maxLength={AB_REVIEW_LIMITS.note}
-              placeholder="For example: the cart drawer, after adding a product. Or: the third section, under the hero."
+              placeholder="For example: only in the cart drawer, after adding a product."
             />
           </label>
-          <FormButtons busy={busy} onCancel={() => setMode("pick")} />
+          <FormButtons busy={busy || uploading > 0} onCancel={() => setMode("pick")} />
         </form>
       )}
       {mode === "cannot" && (
@@ -322,6 +449,335 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
       )}
       {error && <p className="text-[12px] text-destructive" role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** Can't picture, Skip, and Cancel while an answer is being changed: the buttons every first question ends with. */
+function PickRest({ busy, changing, onCannot, onSkip, onCancel }: { busy: boolean; changing: boolean; onCannot: () => void; onSkip: () => void; onCancel: () => void }) {
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={onCannot} disabled={busy}>
+        Can’t picture
+      </Button>
+      <Button size="sm" variant="ghost" onClick={onSkip} disabled={busy}>
+        {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null} Skip
+      </Button>
+      {changing && (
+        <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+      )}
+    </>
+  );
+}
+
+const ordinal = (n: number) => (n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th");
+
+/** The parts Blimp captured of each store, page by page in page order, asked for once a store (the site reviews' list). */
+const storeBlocksBy = new Map<string, Promise<SiteBlock[]>>();
+function storeBlocks(host: string) {
+  let blocks = storeBlocksBy.get(host);
+  if (!blocks) {
+    blocks = siteReviewApi.blocksOf(host);
+    blocks.catch(() => storeBlocksBy.delete(host));
+    storeBlocksBy.set(host, blocks);
+  }
+  return blocks;
+}
+const storePages = (host: string) =>
+  storeBlocks(host).then((blocks) => {
+    const by = new Map<string, { url: string; type: string }>();
+    for (const b of blocks) if (!by.has(b.pageUrl)) by.set(b.pageUrl, { url: b.pageUrl, type: b.pageType });
+    return [...by.values()];
+  });
+
+function useStoreBlocks(host: string): SiteBlock[] | null {
+  const [blocks, setBlocks] = useState<{ host: string; blocks: SiteBlock[] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    storeBlocks(host).then((b) => live && setBlocks({ host, blocks: b }), () => live && setBlocks({ host, blocks: [] }));
+    return () => {
+      live = false;
+    };
+  }, [host]);
+  return blocks?.host === host ? blocks.blocks : null;
+}
+
+/**
+ * The part of the page that changes, clicked on Blimp's own picture of the page, web or mobile: the crawler then
+ * pictures that part, found again by its place (lib/ab-review.ts AbPart). Optional: with none, the crawler looks for
+ * the part that differs between the versions, or the one that looks like the reviewer's pictures.
+ */
+function PartPicker({ host, page, value, onChange }: { host: string; page: string; value: string | null; onChange: (id: string | null) => void }) {
+  const all = useStoreBlocks(host);
+  const blocks = useMemo(() => (all ?? []).filter((b) => samePlace(b.pageUrl, page)), [all, page]);
+  const viewports = [...new Set(blocks.map((b) => b.viewport))].sort();
+  const [viewport, setViewport] = useState<string | null>(null);
+  const shownViewport = viewport && viewports.includes(viewport) ? viewport : (blocks.find((b) => b.id === value)?.viewport ?? viewports[0]);
+  const shown = blocks.filter((b) => b.viewport === shownViewport);
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="mb-1 text-[12px] font-medium">The part that changes (optional)</legend>
+      {all === null ? (
+        <p className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+          <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> Blimp’s picture of the page…
+        </p>
+      ) : !blocks.length ? (
+        <p className="text-[12px] text-pretty text-muted-foreground">Blimp has no picture of this page yet. Add your pictures below, so it can find the part.</p>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <p className="text-[12px] text-pretty text-muted-foreground">Click it on Blimp’s picture of the page.</p>
+            {viewports.length > 1 &&
+              viewports.map((v) => (
+                <Button key={v} size="sm" variant="outline" active={shownViewport === v} aria-pressed={shownViewport === v} onClick={() => setViewport(v)}>
+                  {v === "mobile" ? "Mobile" : "Web"}
+                </Button>
+              ))}
+            {value && (
+              <Button size="sm" variant="ghost" onClick={() => onChange(null)}>
+                Clear
+              </Button>
+            )}
+          </div>
+          <ol className="grid max-h-[420px] grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2 overflow-y-auto rounded-lg border bg-muted/30 p-2" aria-label="The page’s parts, top to bottom">
+            {shown.map((b, i) => {
+              const on = value === b.id;
+              return (
+                <li key={b.id}>
+                  <button
+                    type="button"
+                    onClick={() => onChange(on ? null : b.id)}
+                    aria-pressed={on}
+                    aria-label={`${labelFor(b.type)}, ${i + 1}${ordinal(i + 1)} on the page`}
+                    className={cn(
+                      "group relative block w-full overflow-hidden rounded-md border bg-background text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+                      on ? "border-primary ring-2 ring-primary" : "hover:border-foreground/30",
+                    )}
+                    style={{ backgroundColor: b.bg }}
+                  >
+                    <span className="block h-[110px] overflow-hidden">
+                      <BlockImage thumb={b.thumb} src={b.src} w={b.w} h={b.h} fromTop className={cn("block h-full w-full", b.w / b.h > 1.5 ? "object-contain" : "object-cover object-top")} />
+                    </span>
+                    <span className="flex items-center justify-between gap-1 border-t bg-card px-1.5 py-1 text-[11px]">
+                      <span className="truncate">{i + 1}. {labelFor(b.type)}</span>
+                      {on && <Check className="size-3.5 shrink-0 text-link" aria-hidden />}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+/**
+ * The reviewer's own pictures of each version: pasted (click a version's box, then Ctrl+V), dropped, or picked. Each is
+ * kept as soon as it is given (POST /api/reviews/ab/pictures), at most two a version. Optional; with them, Blimp checks
+ * its own pictures look like these before it keeps them.
+ */
+function PicturesField({ test, pictures, onChange, onUploading }: {
+  test: AbReviewTest;
+  pictures: AbPicture[];
+  onChange: React.Dispatch<React.SetStateAction<AbPicture[]>>;
+  onUploading: (n: number) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busyOn, setBusyOn] = useState<ReadonlySet<string>>(new Set());
+  const add = async (versionId: string, files: File[]) => {
+    setError(null);
+    if (busyOn.has(versionId)) return;
+    const room = AB_PICTURE_LIMITS.perVersion - pictures.filter((p) => p.versionId === versionId).length;
+    const take = files.filter((f) => (AB_PICTURE_LIMITS.types as readonly string[]).includes(f.type)).slice(0, Math.max(0, room));
+    if (!take.length) return setError(room <= 0 ? `At most ${AB_PICTURE_LIMITS.perVersion} pictures of each version.` : "Pictures must be PNG, JPEG or WebP.");
+    if (take.some((f) => f.size > AB_PICTURE_LIMITS.bytes)) return setError("A picture may be at most 5 MB.");
+    setBusyOn((s) => new Set(s).add(versionId));
+    onUploading(take.length);
+    try {
+      for (const f of take) {
+        const { picture } = await abReviewApi.picture(test.id, versionId, f);
+        onChange((all) => [...all, picture]);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The picture could not be kept. Try again.");
+    } finally {
+      onUploading(-take.length);
+      setBusyOn((s) => {
+        const n = new Set(s);
+        n.delete(versionId);
+        return n;
+      });
+    }
+  };
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="mb-1 text-[12px] font-medium">Your pictures of each version (optional)</legend>
+      <p className="text-[12px] text-pretty text-muted-foreground">Take a screenshot of the change in each version. Click a box and paste it, drop it there, or pick a file.</p>
+      <ul className="grid gap-2 sm:grid-cols-2">
+        {test.versions.map((v) => {
+          const mine = pictures.filter((p) => p.versionId === v.id);
+          const busy = busyOn.has(v.id);
+          return (
+            <li key={v.id}>
+              <div
+                tabIndex={0}
+                role="group"
+                aria-label={`Pictures of ${v.name}`}
+                onPaste={(e) => {
+                  const files = [...e.clipboardData.files];
+                  if (files.length) {
+                    e.preventDefault();
+                    add(v.id, files);
+                  }
+                }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  add(v.id, [...e.dataTransfer.files]);
+                }}
+                className="flex min-h-[92px] flex-col gap-1.5 rounded-lg border border-dashed px-2.5 py-2 outline-none focus-visible:border-solid focus-visible:ring-3 focus-visible:ring-ring/50"
+              >
+                <span className="text-[12px]">
+                  <span className="font-medium">{v.name}</span> <span className="text-muted-foreground">{v.control ? "original" : "version"}</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {mine.map((p) => (
+                    <span key={p.id} className="relative">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- staff-only pictures from our own route */}
+                      <img src={p.url} alt="" className="h-14 w-20 rounded border object-cover object-top" />
+                      <button
+                        type="button"
+                        onClick={() => onChange((all) => all.filter((x) => x.id !== p.id))}
+                        className="absolute -top-1.5 -right-1.5 grid size-5 place-items-center rounded-full border bg-card outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                        aria-label="Leave this picture out"
+                      >
+                        <X className="size-3" aria-hidden />
+                      </button>
+                    </span>
+                  ))}
+                  {busy && <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Keeping the picture" />}
+                  {mine.length < AB_PICTURE_LIMITS.perVersion && (
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-link hover:bg-muted focus-within:ring-2 focus-within:ring-ring">
+                      <ImagePlus className="size-3.5" aria-hidden /> Pick a file
+                      <input
+                        type="file"
+                        accept={AB_PICTURE_LIMITS.types.join(",")}
+                        multiple
+                        className="sr-only"
+                        onChange={(e) => {
+                          add(v.id, [...(e.target.files ?? [])]);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {error && <p className="text-[12px] text-destructive" role="alert">{error}</p>}
+    </fieldset>
+  );
+}
+
+/** An answer's pictures, small, each opening full size. */
+function PictureRow({ test, pictures }: { test: AbReviewTest; pictures: AbPicture[] }) {
+  const name = (id: string) => test.versions.find((v) => v.id === id)?.name ?? "a version";
+  return (
+    <ul className="flex flex-wrap gap-2" aria-label="Your pictures">
+      {pictures.map((p) => (
+        <li key={p.id} className="flex flex-col gap-0.5">
+          <a href={p.url} target="_blank" rel="noreferrer noopener" className="rounded outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {/* eslint-disable-next-line @next/next/no-img-element -- staff-only pictures from our own route */}
+            <img src={p.url} alt={`Your picture of ${name(p.versionId)}`} className="h-14 w-20 rounded border object-cover object-top" />
+          </a>
+          <span className="max-w-20 truncate text-[11px] text-muted-foreground">{name(p.versionId)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The page to picture: the test's own page when it names one, then the store's pages Blimp has (lib/ab-review.ts,
+ * pageChoices), product pages first when the test points there, or another page by its address. Never the home page
+ * filled in for a test that runs everywhere: the change is seldom there (alyahealth and baserange, 13 Dec 2026).
+ */
+function PagePicker({ test, value, onChange }: { test: AbReviewTest; value: string; onChange: (url: string) => void }) {
+  const [pages, setPages] = useState<{ url: string; type: string }[] | null>(null);
+  const [other, setOther] = useState(false);
+  useEffect(() => {
+    let live = true;
+    storePages(test.host).then((p) => live && setPages(p), () => live && setPages([]));
+    return () => {
+      live = false;
+    };
+  }, [test.host]);
+  const choices: AbPageChoice[] = pageChoices(pages ?? [], test);
+  const picked = !other && choices.some((c) => c.url === value);
+  const typing = other || (!!value && !picked) || (pages !== null && !choices.length);
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="mb-1 text-[12px] font-medium">The page where you saw the change</legend>
+      {!test.pageGiven && (
+        <p className="text-[12px] text-pretty text-muted-foreground">
+          {test.productFirst ? "Its description points at product pages: pick one where you saw it." : "The test does not name a page: pick the one where you saw it."}
+        </p>
+      )}
+      {pages === null && !test.pageGiven ? (
+        <p className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+          <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> Blimp’s pages of {test.host}…
+        </p>
+      ) : null}
+      {choices.map((c) => (
+        <label key={c.url} className="flex min-w-0 items-baseline gap-2 text-[13px]">
+          <input
+            type="radio"
+            name={`ab-page-${test.id}`}
+            className="translate-y-0.5 accent-[var(--primary)]"
+            checked={!typing && value === c.url}
+            onChange={() => {
+              setOther(false);
+              onChange(c.url);
+            }}
+          />
+          <span className="min-w-0 break-all">{pathOf(c.url)}</span>
+          <span className="shrink-0 text-[11px] text-muted-foreground">{c.given ? "the test’s page" : (PAGE_TYPE_LABEL[c.type] ?? c.type)}</span>
+        </label>
+      ))}
+      {(choices.length > 0 || pages !== null) && (
+        <label className="flex items-baseline gap-2 text-[13px]">
+          <input
+            type="radio"
+            name={`ab-page-${test.id}`}
+            className="translate-y-0.5 accent-[var(--primary)]"
+            checked={typing}
+            onChange={() => {
+              setOther(true);
+              onChange("");
+            }}
+          />
+          Another page
+        </label>
+      )}
+      {typing && (
+        <input
+          className={cn(FIELD, "h-8")}
+          type="url"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          maxLength={AB_REVIEW_LIMITS.url}
+          placeholder={`https://${test.host}/products/…`}
+          aria-label="The page’s address"
+          autoFocus={other}
+        />
+      )}
+    </fieldset>
   );
 }
 

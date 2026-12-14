@@ -26,8 +26,9 @@ export async function GET(request: Request) {
 /**
  * POST /api/reviews/ab · staff only. One of:
  *   `{ action: "answer", testId, verdict: "can" | "cannot" | "later", reason?, pageUrl?, note? }`  answer for a live test:
- *       "can" needs the page to picture (pageUrl) and may say where on it (note); "cannot" needs a reason
- *       (no-change, cart-or-checkout, login, other)
+ *       "can" needs the page to picture (pageUrl) and may say where on it (note), name the part clicked on Blimp's
+ *       picture of that page (`part`, lib/ab-review.ts AbPart) and bring pictures (`pictures`: ids from
+ *       POST /api/reviews/ab/pictures); "cannot" needs a reason (no-change, cart-or-checkout, login, other)
  *   `{ action: "undo", id }`  take back one of your own answers: `{ answer }` is the test's answer after it
  */
 export async function POST(request: Request) {
