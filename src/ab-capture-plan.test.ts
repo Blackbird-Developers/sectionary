@@ -390,6 +390,35 @@ test('asked: once a day, two tries an answer, counted from the answer; pictured 
   assert.equal(planAsk([ie], [answer('p1')]).skips.length, 1);
 });
 
+test('asked: a redirect answered "Can picture" is pictured page by page, on the page it runs on, whatever page the answer gave', () => {
+  // Craftmix, 13 Dec 2026: /pages/variety-bundle sends half its visitors to /products/variety-pack.
+  const moves = experiment('r1', { type: 'redirect', toolType: 'redirect' });
+  moves.variations[0].changes = [];
+  moves.variations[1].changes = [{ kind: 'redirect', from: 'https://shop.test/pages/old', to: 'https://shop.test/pages/new' }];
+  const o = observation('shop.test', moves);
+  const p = planAsk([o], [answer('r1', { url: 'https://shop.test/', note: 'the whole page is another one' })]);
+  assert.deepEqual(urls(p.asks), ['https://shop.test/pages/old r1']);
+  assert.equal(p.asks[0].tests[0].pages, true);
+  assert.equal(p.asks[0].tests[0].pinned, undefined);
+  assert.equal(p.asks[0].tests[0].hints, undefined, 'each version is its own page: no hints');
+  assert.equal(p.counts.nowhere, 0);
+  // Its visits are the store's pinned visits: six used, four needed.
+  assert.equal(planAsk([o], [answer('r1')], [{ ...tried('old', DAY, 'pictured'), visits: 6 }]).counts.later, 1);
+  // Tried on its own page today: not again today.
+  const there: CaptureTry = { ...tried('r1', DAY, 'not-pictured'), url: 'https://shop.test/pages/old', at: `${DAY}T09:00:00.000Z` };
+  assert.equal(planAsk([o], [answer('r1')], [there]).counts.today, 1);
+  // Pictured by an earlier capture of its page: done.
+  const shot: KnownPage = { host: 'shop.test', url: 'https://shop.test/pages/old', shots: [{ experimentId: 'r1', variationId: 'r1-a' }, { experimentId: 'r1', variationId: 'r1-b' }] };
+  assert.equal(planAsk([o], [answer('r1')], [], [shot]).counts.pictured, 1);
+  // A redirect from no address the crawler can tell stays on no page.
+  const lost = experiment('r2', { type: 'redirect', toolType: 'redirect' });
+  lost.variations[0].changes = [];
+  lost.variations[1].changes = [{ kind: 'redirect', from: 'rmktest', to: 'https://shop.test/pages/new' }];
+  const none = planAsk([observation('shop.test', lost)], [answer('r2')]);
+  assert.deepEqual(none.asks, []);
+  assert.equal(none.counts.nowhere, 1);
+});
+
 // ---- Tests that cannot show (src/ab-targets.ts, Ben, 11 Dec 2026) ----
 
 /** A pinned test on its product page, whose version's one edit aims at `selector`, as the tests pass reads it. */
