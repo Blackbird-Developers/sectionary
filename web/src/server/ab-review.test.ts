@@ -27,16 +27,25 @@ test("links: the preview link of each version, on the test's page", () => {
   assert.deepEqual(out.links, ["https://www.shop.test/pages/beef?ig-preview=t1&igTg=a", "https://www.shop.test/pages/beef?ig-preview=t1&igTg=b"]);
 });
 
-test("links: a redirect's own pages, a theme's preview, the home page's template; none for a price test", () => {
+test("links: a redirect's own pages, a theme's preview, a template's on the tool's preview; none for a price test", () => {
   const redirect = linksOf({ tool: "intelligems", toolId: "t", rules: [], home, versions: [v("a", [], true), v("b", [{ kind: "redirect", from: "/pages/og-fb-7d", to: "/pages/og-fb-7m" }])] });
   assert.deepEqual(redirect, { page: "https://www.shop.test/pages/og-fb-7d", links: ["https://www.shop.test/pages/og-fb-7d", "https://www.shop.test/pages/og-fb-7m"], note: null });
   const theme = linksOf({ tool: "intelligems", toolId: "t", rules: [], home, versions: [v("a", [{ kind: "theme", theme: "1" }], true), v("b", [{ kind: "theme", theme: "194407956523" }])] });
   assert.deepEqual(theme.links, [home, `${home}?preview_theme_id=194407956523`]);
   const template = linksOf({ tool: "intelligems", toolId: "t", rules: [], home, versions: [v("a", [], true), v("b", [{ kind: "template", template: "index", view: "video_index" }])] });
-  assert.deepEqual(template.links, [home, `${home}?view=video_index`]);
+  // Intelligems' preview link: its script undoes a plain ?view= link (cocofloss, 14 Dec 2026).
+  assert.deepEqual(template.links, [`${home}?ig-preview=t&igTg=a`, `${home}?ig-preview=t&igTg=b`]);
   const product = linksOf({ tool: "intelligems", toolId: "t", rules: [], home, versions: [v("a", [], true), v("b", [{ kind: "template", template: "product", view: "x" }])] });
   assert.deepEqual(product.links, [null, null]);
   assert.match(product.note ?? "", /pages that use it/);
+  // Cocofloss: a product template on chosen products, whose pages the tests pass found.
+  const rules = [{ on: "path" as const, match: "equals", value: "/products/cherry-dental-floss" }, { on: "path" as const, match: "equals", value: "/products/mint-floss" }];
+  const coco = linksOf({ tool: "intelligems", toolId: "t", rules, home, versions: [v("a", [{ kind: "template", template: "product", view: null }], true), v("b", [{ kind: "template", template: "product", view: "floss-refresh" }])] });
+  assert.deepEqual(coco, { page: `${home}products/cherry-dental-floss`, links: [`${home}products/cherry-dental-floss?ig-preview=t&igTg=a`, `${home}products/cherry-dental-floss?ig-preview=t&igTg=b`], note: null });
+  assert.equal(lookOf({ versions: [v("a", [{ kind: "template", template: "product", view: null }], true), v("b", [{ kind: "template", template: "product", view: "floss-refresh" }])], links: coco.links, page: coco.page, home }).look, "pages");
+  // Another tool: Shopify's ?view= on that page.
+  const other = linksOf({ tool: "other", toolId: "t", rules, home, versions: [v("a", [], true), v("b", [{ kind: "template", template: "product", view: "floss-refresh" }])] });
+  assert.deepEqual(other.links, [`${home}products/cherry-dental-floss`, `${home}products/cherry-dental-floss?view=floss-refresh`]);
   const price = linksOf({ tool: "intelligems", toolId: "t", rules: [], home, versions: [v("a", [{ kind: "price" }], true), v("b", [{ kind: "price" }])] });
   assert.deepEqual(price.links, [null, null]);
 });
@@ -54,6 +63,8 @@ test("where a test runs, in words", () => {
   assert.equal(whereOf([{ on: "path", match: "equals", value: "https://shop.test/pages/foundation-shade-finder" }]), "/pages/foundation-shade-finder");
   assert.equal(whereOf([{ on: "path", match: "equals", value: "/" }, { on: "other", match: "equals", value: "" }]), "Home page");
   assert.equal(whereOf([{ on: "path", match: "doesNotStartWith", value: "/a/" }]), "Pages not matching “/a/”");
+  const eleven = Array.from({ length: 11 }, (_, k) => ({ on: "path" as const, match: "equals", value: `/products/p${k}` }));
+  assert.equal(whereOf(eleven), "/products/p0; /products/p1; /products/p2; /products/p3; /products/p4; and 6 more");
 });
 
 test("a test for one kind of device says where to open it", () => {

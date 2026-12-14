@@ -34,7 +34,8 @@ const pageWords = (url: string) => {
   try {
     const u = new URL(url);
     const view = u.searchParams.get("view");
-    return `${pathOf(url)}${u.searchParams.has("preview_theme_id") ? " (other theme)" : view ? ` (template ${view})` : ""}`;
+    const mark = u.searchParams.has("preview_theme_id") ? " (other theme)" : view ? ` (template ${view})` : u.searchParams.has("igTg") ? " (the tool’s preview)" : "";
+    return `${pathOf(url)}${mark}`;
   } catch {
     return url;
   }
