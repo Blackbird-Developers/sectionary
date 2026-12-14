@@ -35,6 +35,13 @@
 // that width: the tool would change nothing there (TARGET_GONE).
 // A visit that ends on another page, or takes longer than AB_PIN_LIMITS.visitMs, is thrown away too. The bot page
 // says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 1.0).
+//
+// A "Can picture" answer (ab-capture --asked, Ben, 14 Dec 2026) may name the part the reviewer clicked on Blimp's
+// picture of the page (PinAsk.parts): it is found again by its section id, else the same type nearest the same place
+// (placeOfPart), pictured first on every visit, and it is the part chosen, whatever the reading says. With the
+// reviewer's own pictures (PinAsk.pictures) and Claude (src/ab-claude.ts): when no part was clicked and nothing reads
+// as changed, Claude says which part shows what the pictures show; and before anything is kept, Claude checks Blimp's
+// pictures of each version show what the reviewer's do. On "no-match" nothing is kept (PinResult.check).
 import type { BrowserContext, Page } from 'playwright';
 import { copyFile, mkdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -51,6 +58,8 @@ import type { CollectResult } from './page-script.js';
 import { blurLine, type BlurCount } from './people-blur.js';
 import type { Lane, Politeness } from './polite.js';
 import { TARGET_GONE, type TargetCheck } from './ab-targets.js';
+import type { AskedPart } from './ab-capture-plan.js';
+import { FIND_CANDIDATES, type ClaudeLooks, type PictureFile } from './ab-claude.js';
 
 type ViewportName = 'desktop' | 'mobile';
 
@@ -64,6 +73,12 @@ export type PinAsk = {
   pages?: AbExperiment[];
   /** Hints a person gave for a test, by its id: the words of a "Can picture" answer (ab-capture --asked, noteHints). */
   hints?: Readonly<Record<string, readonly string[]>>;
+  /** The part a person clicked for a test, by its id (ab-capture --asked). */
+  parts?: Readonly<Record<string, AskedPart>>;
+  /** A person's pictures of a test's versions, by its id, on disk (ab-capture --asked downloads them). */
+  pictures?: Readonly<Record<string, readonly { versionId: string; file: string }[]>>;
+  /** Claude, to find the part from those pictures and check Blimp's against them; absent without a key. */
+  claude?: ClaudeLooks | null;
 };
 
 /** What opening a page came to (src/capture-page.ts openAndSettle). */
@@ -87,7 +102,25 @@ export type PinHooks = {
 };
 
 /** A block of the capture: where it sits, and its picture. */
-export type CapturedPlace = BlockPlace & { file: string | null; width: number; height: number; text: string };
+export type CapturedPlace = BlockPlace & { file: string | null; width: number; height: number; text: string; /** The element's own id (a Shopify section's). */ id?: string | null };
+
+/**
+ * The capture's part that is the one a person clicked: the section's id when it has one (the same at both widths),
+ * else, at the width it was clicked at, the same type nearest its place, no more than two places away.
+ */
+export function placeOfPart(places: readonly CapturedPlace[], part: AskedPart, vp: ViewportName): CapturedPlace | null {
+  if (part.elementId) {
+    const byId = places.find((p) => p.id === part.elementId);
+    if (byId) return byId;
+  }
+  if (part.viewport !== vp) return null;
+  const near = (p: CapturedPlace) => Math.abs(p.index - part.index);
+  const best = places.filter((p) => p.typeHint === part.type).sort((a, b) => near(a) - near(b) || Math.abs(a.top - part.top) - Math.abs(b.top - part.top))[0];
+  return best && near(best) <= 2 ? best : null;
+}
+
+/** What Claude said of Blimp's pictures against a person's (PinAsk.pictures). */
+export type PictureCheck = { experimentId: string; result: 'match' | 'no-match'; reason: string };
 
 export type PinInput = {
   vp: ViewportName;
@@ -121,7 +154,7 @@ export type PinInput = {
   targets?: Readonly<Record<string, TargetCheck>> | null;
 };
 
-export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits: number };
+export type PinResult = { versions: CrawlerAbVersion[]; notes: string[]; visits: number; check?: PictureCheck };
 
 type Shot = { file: string; width: number; height: number; text: string; error?: string };
 type Visit =
@@ -146,7 +179,7 @@ const surveyFileOf = (vp: ViewportName, index: number, key: string, k: number, p
 /** The test's own hints and a person's words, together. */
 const withHints = (h: Hints, words: readonly string[] | undefined): Hints => (words?.length ? { texts: [...new Set([...h.texts, ...words])], pictures: h.pictures } : h);
 
-async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: CapturedPlace[], hints: Hints, others: Hints, written: Set<string>): Promise<Visit> {
+async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: CapturedPlace[], hints: Hints, others: Hints, written: Set<string>, part: CapturedPlace | null): Promise<Visit> {
   const url = pinUrl(input.pageUrl, test, test.variations[k].id);
   // robots.txt and the block list, on the very address asked for.
   const verdict = await input.polite.allowed(url, input.lane);
@@ -257,7 +290,8 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     const key = testKey(test.id);
     // Every block, those that read differently first, so they are pictured whatever the time left; version 1's twice,
     // at least PIXEL_LIMITS.againMs apart (see the top of this file). A run's first pictures are the ones it may keep.
-    const all = [...differ, ...places.filter((p) => !differ.includes(p))].filter((p) => match.has(p.ref)).slice(0, PIXEL_LIMITS.blocks);
+    // The part a person clicked before all, so it is pictured whatever the time left.
+    const all = [...(part ? [part] : []), ...differ.filter((p) => p !== part), ...places.filter((p) => !differ.includes(p) && p !== part)].filter((p) => match.has(p.ref)).slice(0, PIXEL_LIMITS.blocks);
     let rescan = true;
     const pass = async (which: 'a' | 'b') => {
       for (const p of all) {
@@ -356,6 +390,9 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
   const places = input.blocks.filter((b) => ordinary[b.ref]);
   const hints = withHints(testHints(test), ask.hints?.[test.id]);
   const others = otherHints(reading, test, input.pageUrl);
+  const asked = ask.parts?.[test.id];
+  const part = asked ? placeOfPart(places, asked, vp) : null;
+  const theirs = ask.pictures?.[test.id] ?? [];
   const written = new Set<string>();
   const used = new Set<string>();
   const visits: Visit[] = [];
@@ -363,7 +400,7 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
   const notes: string[] = [];
   try {
     for (const k of test.variations.keys()) {
-      const visit = await pinVisit(input, test, k, places, hints, others, written);
+      const visit = await pinVisit(input, test, k, places, hints, others, written, part);
       visits.push(visit);
       if (survey) {
         // Every version, whatever the one before came to, unless a visit could not be made at all.
@@ -393,6 +430,8 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
     // The blocks the test changes, by the reading; when it sees none, by the pictures (see the top of this file).
     const choose = () => {
       const reading = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: (visits as Extract<Visit, { ok: true }>[]).map((v) => v.looks), hints, others });
+      // The part a person clicked, whatever the reading says: they saw it change.
+      if (part) return { ...reading, refs: [part.ref], note: null, by: 'part' as const };
       if (reading.refs.length) return { ...reading, by: 'reading' as const };
       const pixels = choosePictured(pictures, { hints: hints.texts.length + hints.pictures.length > 0, blocks: AB_PIN_LIMITS.blocks, unhinted: AB_PIN_LIMITS.unhinted });
       if (pixels.refs.length) return { ...pixels, by: 'pictures' as const };
@@ -416,8 +455,31 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
     if (!every) return { versions, notes, visits: made };
     const seen = visits as Extract<Visit, { ok: true }>[];
     const pinned = seen.map((v) => v.looks);
-    const choice = choose();
-    if (!choice.refs.length) return { versions, notes: [`${choice.note} (${made} visits)`], visits: made };
+    let choice: ReturnType<typeof choose> | (Omit<ReturnType<typeof choose>, 'by'> & { by: 'claude' }) = choose();
+    const lost = asked && !part ? 'the part you clicked was not found on the page' : null;
+    const shotOf = (k: number, ref: string): PictureFile | null => {
+      const shot = seen[k].shots.get(ref);
+      const file = shot && !shot.error ? shot.file : places.find((p) => p.ref === ref)?.file;
+      return file ? { label: test.variations[k].name, file: path.join(input.pageDir, file) } : null;
+    };
+    const mine = (k: number): PictureFile[] => theirs.filter((t) => t.versionId === test.variations[k].id).map((t) => ({ label: test.variations[k].name, file: t.file }));
+    // No part clicked, none read as changed: Claude looks for the one the person's pictures show, in a version that changes.
+    if (!choice.refs.length && !part && theirs.length && input.ask.claude?.findPart) {
+      const k = Math.max(0, test.variations.findIndex((v) => !v.control && theirs.some((t) => t.versionId === v.id)));
+      const candidates = places.flatMap((p) => { const f = shotOf(k, p.ref); return f ? [{ ...f, ref: p.ref }] : []; }).slice(0, FIND_CANDIDATES);
+      const found = await input.ask.claude.findPart({ test: test.name ?? test.id, idea: null, reviewer: theirs.map((t) => ({ label: test.variations.find((v) => v.id === t.versionId)?.name ?? t.versionId, file: t.file })), candidates });
+      if (found?.ref) choice = { ...choice, refs: [found.ref], note: null, by: 'claude' };
+      else if (found) notes.push(`Claude found no part like your pictures: ${found.reason}`);
+    }
+    if (!choice.refs.length) return { versions, notes: [`${[lost, choice.note].filter(Boolean).join('; ')} (${made} visits)`], visits: made };
+    // Blimp's pictures against the person's, before anything is kept.
+    let check: PictureCheck | undefined;
+    if (theirs.length && input.ask.claude?.check) {
+      const ref = choice.refs[0];
+      const said = await input.ask.claude.check({ test: test.name ?? test.id, idea: null, versions: test.variations.map((v, k) => ({ name: v.name, reviewer: mine(k), blimp: shotOf(k, ref) })) });
+      if (said) check = { experimentId: test.id, result: said.match ? 'match' : 'no-match', reason: said.reason };
+      if (check?.result === 'no-match') return { versions: [], notes: [`Claude: Blimp’s pictures did not match yours: ${check.reason} (${made} visits)`], visits: made, check };
+    }
     const key = testKey(test.id);
     for (const [k, v] of test.variations.entries()) {
       for (const ref of choice.refs) {
@@ -445,8 +507,9 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
     const total = (c: BlurCount | null) => (c ? c.names + c.photos + c.frames : 0);
     const most = seen.map((v) => v.people).reduce<BlurCount | null>((a, b) => (total(b) > total(a) ? b : a), null);
     const left = seen.some((v) => v.leftParam) ? `, the tool's script left ${PIN_VERSION_PARAM} in the address (its reports marked as a preview)` : '';
-    notes.push(`${pictured} picture(s) of ${test.variations.length} versions, ${choice.refs.length} block(s)${choice.by === 'pictures' ? ' chosen by their pictures' : ''}, ${made} visits${choice.dealt === null ? '' : `, the capture shows "${test.variations[choice.dealt].name}"`}${most && total(most) ? `, people: ${blurLine(most)}` : ''}${left}`);
-    return { versions, notes, visits: made };
+    const by = choice.by === 'pictures' ? ' chosen by their pictures' : choice.by === 'part' ? ' (the part you clicked)' : choice.by === 'claude' ? ' (found by Claude from your pictures)' : '';
+    notes.push(`${pictured} picture(s) of ${test.variations.length} versions, ${choice.refs.length} block(s)${by}${check ? `, Claude: ${check.result}` : ''}, ${made} visits${choice.dealt === null ? '' : `, the capture shows "${test.variations[choice.dealt].name}"`}${most && total(most) ? `, people: ${blurLine(most)}` : ''}${left}`);
+    return { versions, notes, visits: made, ...(check ? { check } : {}) };
   } catch (e) {
     used.clear();
     notes.push(`failed: ${(e as Error).message.split('\n')[0]}`);

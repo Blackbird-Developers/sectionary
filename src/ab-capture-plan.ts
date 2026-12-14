@@ -80,13 +80,21 @@ export type CaptureTry = {
    * and whether every part was missing at every width captured (gone: the test changes nothing there).
    */
   target?: TargetCheck;
+  /** With --asked, the "Can picture" answer this try was for (ab_test_reviews.id): ab-outcomes keeps how it went. */
+  answer?: string;
+  /** With the reviewer's pictures, whether Claude found Blimp's pictures of the versions look like them (src/ab-claude.ts). */
+  check?: 'match' | 'no-match';
 };
 
 /** A page to capture, for these tests. */
 export type CaptureAsk = {
   host: string;
   url: string;
-  tests: { experimentId: string; name: string | null; variations: string[]; pinned?: boolean; pages?: boolean; hints?: string[] }[];
+  tests: {
+    experimentId: string; name: string | null; variations: string[]; pinned?: boolean; pages?: boolean; hints?: string[];
+    /** With --asked: the answer, the part the reviewer clicked, and their pictures of the versions (AskedPage). */
+    answer?: string; part?: AskedPart; pictures?: AskedPicture[];
+  }[];
 };
 
 export type CapturePlan = {
@@ -389,6 +397,8 @@ export type CaptureDone = {
   visits?: number;
   /** With --pin, the tests whose parts were looked for, by the tool's id (src/capture-page.ts PageResult.abTargets). */
   targets?: Record<string, TargetCheck>;
+  /** With the reviewer's pictures, Claude's check of Blimp's pictures against them, by the tool's id (src/ab-claude.ts). */
+  checks?: Record<string, 'match' | 'no-match'>;
 };
 
 /** One ledger line for each test the page was asked for. */
@@ -397,7 +407,11 @@ export function judgeCapture(ask: CaptureAsk, done: CaptureDone, when: Date): Ca
   const at = when.toISOString();
   return ask.tests.map((t): CaptureTry => {
     const target = done.targets?.[t.experimentId];
-    const base = { day, at, host: ask.host, experimentId: t.experimentId, url: ask.url, ...((t.pinned || t.pages) && done.visits ? { visits: done.visits } : {}), ...(target ? { target } : {}) };
+    const check = done.checks?.[t.experimentId];
+    const base = {
+      day, at, host: ask.host, experimentId: t.experimentId, url: ask.url, ...((t.pinned || t.pages) && done.visits ? { visits: done.visits } : {}), ...(target ? { target } : {}),
+      ...(t.answer ? { answer: t.answer } : {}), ...(check ? { check } : {}),
+    };
     if (done.status === 'skipped') return { ...base, outcome: 'skipped', pictures: 0, reason: done.reason ?? 'not asked for' };
     if (done.status === 'failed' || done.blocks === 0) return { ...base, outcome: 'failed', pictures: 0, reason: done.reason ?? 'no block could be captured' };
     const mine = done.shots.filter((s) => s.experimentId === t.experimentId);
@@ -418,6 +432,16 @@ export const worthKeeping = (lines: CaptureTry[]) => lines.some((l) => l.outcome
 // as any pinned test (src/ab-pin-visit.ts), with the words of the answer as hints to which block is the test's.
 // A test whose versions are other pages (a redirect) is pictured page by page on the page it runs on, as with --pin.
 
+/**
+ * The part of the page a reviewer clicked on Blimp's picture of it (web/src/lib/ab-review.ts AbPart): kept by its
+ * place, as Blimp's parts have no id that lasts from one capture to the next. The crawler finds it again by the
+ * section's id when the store gives one, else the same type nearest the same place (src/ab-pin-visit.ts placeOfPart).
+ */
+export type AskedPart = { viewport: 'desktop' | 'mobile'; elementId: string | null; type: string; index: number; top: number; text: string };
+
+/** A reviewer's picture of one version: where it is kept in the private bucket of review pictures. */
+export type AskedPicture = { versionId: string; key: string };
+
 /** One "Can picture" answer, as platform/src/ab-asked.ts writes it. */
 export type AskedPage = {
   /** The store, as the tests pass knows it (actandacre.com). */
@@ -430,7 +454,25 @@ export type AskedPage = {
   note: string | null;
   /** When they answered: tries before it do not count against it. */
   at: string;
+  /** The answer's id (since 14 Dec 2026): the ledger's lines name it. */
+  answerId?: string;
+  part?: AskedPart | null;
+  pictures?: AskedPicture[];
 };
+
+const partOf = (v: unknown): AskedPart | null => {
+  if (!v || typeof v !== 'object') return null;
+  const p = v as Record<string, unknown>;
+  if (p.viewport !== 'desktop' && p.viewport !== 'mobile') return null;
+  if (typeof p.type !== 'string' || !p.type || typeof p.index !== 'number' || typeof p.top !== 'number') return null;
+  return { viewport: p.viewport, elementId: typeof p.elementId === 'string' && p.elementId ? p.elementId : null, type: p.type, index: p.index, top: p.top, text: typeof p.text === 'string' ? p.text : '' };
+};
+const picturesOf = (v: unknown): AskedPicture[] =>
+  (Array.isArray(v) ? v : [])
+    .filter((x): x is { versionId: string; key: string } => !!x && typeof x === 'object' && typeof (x as AskedPicture).versionId === 'string' && typeof (x as AskedPicture).key === 'string')
+    // Only keys ab-review writes: no way out of the bucket's own folder.
+    .filter((x) => /^ab-review\/[a-z0-9.-]+\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(?:png|jpg|webp)$/i.test(x.key))
+    .map((x) => ({ versionId: x.versionId, key: x.key }));
 
 /** The file ab-asked writes, read leniently: anything that is not an answer is left out. */
 export function readAsked(raw: unknown): AskedPage[] {
@@ -440,7 +482,12 @@ export function readAsked(raw: unknown): AskedPage[] {
     if (!x || typeof x !== 'object') continue;
     const r = x as Record<string, unknown>;
     if (typeof r.host !== 'string' || typeof r.experimentId !== 'string' || typeof r.url !== 'string' || !/^https?:\/\//i.test(r.url)) continue;
-    out.push({ host: plainHost(r.host), experimentId: r.experimentId, url: r.url, note: typeof r.note === 'string' ? r.note : null, at: typeof r.at === 'string' ? r.at : '' });
+    const extra = {
+      ...(typeof r.answerId === 'string' && r.answerId ? { answerId: r.answerId } : {}),
+      ...(partOf(r.part) ? { part: partOf(r.part) } : {}),
+      ...(picturesOf(r.pictures).length ? { pictures: picturesOf(r.pictures) } : {}),
+    };
+    out.push({ host: plainHost(r.host), experimentId: r.experimentId, url: r.url, note: typeof r.note === 'string' ? r.note : null, at: typeof r.at === 'string' ? r.at : '', ...extra });
   }
   return out;
 }
@@ -594,7 +641,9 @@ export function planAsked(input: {
     }
     // A redirect's pages need no hint: each version is its own page, pictured whole.
     const hints = paged ? [] : noteHints(a.note);
-    const test = { experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinned ? { pinned: true } : paged ? { pages: true } : {}), ...(hints.length ? { hints } : {}) };
+    // The answer, and with a page of its own (not a redirect's): the part clicked and the reviewer's pictures.
+    const given = { ...(a.answerId ? { answer: a.answerId } : {}), ...(!paged && a.part ? { part: a.part } : {}), ...(!paged && a.pictures?.length ? { pictures: a.pictures } : {}) };
+    const test = { experimentId: e.id, name: e.name, variations: e.variations.map((v) => v.id), ...(pinned ? { pinned: true } : paged ? { pages: true } : {}), ...(hints.length ? { hints } : {}), ...given };
     if (page) page.tests.push(test);
     else {
       asks.push({ host, url, tests: [test] });

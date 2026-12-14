@@ -472,3 +472,22 @@ test('the ledger line says what the capture found of the test\'s parts', () => {
   assert.equal(line.visits, undefined, 'no pinned visit was made');
   assert.equal(other.target, undefined);
 });
+
+test('asked: the answer, the part clicked and the pictures ride with the test, and each ledger line names the answer and Claude\'s check', () => {
+  const id = '6b7c6fb9-0000-4000-8000-0000000000aa';
+  const key = `ab-review/shop.test/${id}/${id.replace('aa', 'bb')}.png`;
+  const part = { viewport: 'desktop', elementId: 'shopify-section-buy', type: 'product', index: 3, top: 640, text: 'Add to cart' } as const;
+  const file = { version: 2, picturesBucket: 'pictures', asked: [
+    { ...answer('p1'), answerId: id, part, pictures: [{ versionId: 'p1-b', key }, { versionId: 'p1-b', key: '../../etc/passwd' }] },
+    { ...answer('p2'), part: { viewport: 'tablet', type: 'x', index: 1, top: 0 } },
+  ] };
+  const read = readAsked(file);
+  assert.deepEqual(read[0].part, part);
+  assert.deepEqual(read[0].pictures, [{ versionId: 'p1-b', key }], 'only keys of the review pictures');
+  assert.equal(read[1].part, undefined, 'a part that is not one is left out');
+  const p = planAsk([observation('shop.test', needsTool('p1'))], read);
+  const t = p.asks[0].tests[0];
+  assert.deepEqual([t.answer, t.part, t.pictures], [id, part, [{ versionId: 'p1-b', key }]]);
+  const lines = judgeCapture(p.asks[0], { status: 'captured', reason: null, blocks: 9, notes: [], shots: [], checks: { p1: 'no-match' } }, new Date(`${DAY}T09:00:00Z`));
+  assert.deepEqual([lines[0].answer, lines[0].check], [id, 'no-match']);
+});
