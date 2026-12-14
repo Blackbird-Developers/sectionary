@@ -4,8 +4,8 @@
 import { randomUUID } from "node:crypto";
 import type postgres from "postgres";
 import {
-  AB_PICTURE_LIMITS, AbReviewError, answerOf, cleanAnswer, isUuid, pictureType, pictureUrl, reviewList, samePlace,
-  type AbPicture, type AbReviewAnswer, type AbReviewList,
+  AB_PICTURE_LIMITS, AbReviewError, answerOf, cleanAnswer, cleanPart, isUuid, pictureType, pictureUrl, reviewList, samePlace,
+  type AbPart, type AbPicture, type AbReviewAnswer, type AbReviewList,
 } from "../lib/ab-review.ts";
 
 type Sql = postgres.Sql | postgres.TransactionSql;
@@ -45,14 +45,26 @@ export async function abAnswerIn(tx: Sql, by: AbReviewer, input: Record<string, 
   const a = cleanAnswer(input);
   const [test] = await tx`SELECT id, host, tool, tool_id FROM ab_tests_review WHERE id = ${a.testId} AND live`;
   if (!test) throw new AbReviewError("That test has finished: it is under Finished now.", 404, "NOT_FOUND");
-  if (a.part && a.pageUrl && !samePlace(a.part.pageUrl, a.pageUrl)) throw new AbReviewError("The part you clicked is on another page than the page to picture.");
+  let part: AbPart | null = null;
+  if (a.partId) {
+    // Blimp's own part of the test's store, kept by its place: the crawler finds it again by these, whatever capture it is in.
+    const [b] = await tx`SELECT b.id, b.viewport, b.element_id, b.type_hint, b.block_index, b.top, b.height, b.text, p.url
+      FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+      WHERE b.id = ${a.partId} AND regexp_replace(s.host, '^www\.', '') = regexp_replace(${test.host as string}, '^www\.', '')`;
+    if (!b) throw new AbReviewError("That part is not one of this store’s.");
+    if (!a.pageUrl || !samePlace(String(b.url), a.pageUrl)) throw new AbReviewError("The part you clicked is on another page than the page to picture.");
+    part = cleanPart({
+      blockId: b.id, pageUrl: b.url, viewport: b.viewport, elementId: b.element_id, type: b.type_hint,
+      index: b.block_index, top: Math.max(0, Math.round(Number(b.top))), height: Math.max(1, Math.round(Number(b.height))), text: b.text,
+    });
+  }
   if (a.pictures.length) {
     const [{ n }] = await tx`SELECT count(*)::int AS n FROM ab_review_pictures WHERE id = ANY(${a.pictures}::uuid[]) AND experiment_id = ${test.id}`;
     if (n !== a.pictures.length) throw new AbReviewError("A picture is not one given for this test.");
   }
   const [row] = await tx`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, part, pictures, reviewer_id, reviewer_label)
     VALUES (${test.id}, ${test.host}, ${test.tool}, ${test.tool_id}, ${a.verdict}, ${a.reason}, ${a.pageUrl}, ${a.note},
-      ${a.part ? tx.json(a.part as unknown as postgres.JSONValue) : null}, ${a.pictures}::uuid[], ${by.id}, ${by.label})
+      ${part ? tx.json(part as unknown as postgres.JSONValue) : null}, ${a.pictures}::uuid[], ${by.id}, ${by.label})
     RETURNING id`;
   const answer = await answerById(tx, row.id as string);
   if (!answer) throw new AbReviewError("The answer could not be kept.", 500, "INTERNAL");

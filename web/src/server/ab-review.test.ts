@@ -72,9 +72,9 @@ test("who sees a test, in words", () => {
 
 test("an answer: can needs a web page, cannot needs a reason, the note is trimmed and capped", () => {
   const id = "6b7c6fb9-0000-4000-8000-000000000001";
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "can", pageUrl: " https://shop.test/pages/beef ", note: " buy box " }), { testId: id, verdict: "can", reason: null, pageUrl: "https://shop.test/pages/beef", note: "buy box", part: null, pictures: [] });
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "cannot", reason: "no-change", pageUrl: "https://x.test/" }), { testId: id, verdict: "cannot", reason: "no-change", pageUrl: null, note: null, part: null, pictures: [] });
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "later", reason: "login" }), { testId: id, verdict: "later", reason: null, pageUrl: null, note: null, part: null, pictures: [] });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "can", pageUrl: " https://shop.test/pages/beef ", note: " buy box " }), { testId: id, verdict: "can", reason: null, pageUrl: "https://shop.test/pages/beef", note: "buy box", partId: null, pictures: [] });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "cannot", reason: "no-change", pageUrl: "https://x.test/" }), { testId: id, verdict: "cannot", reason: "no-change", pageUrl: null, note: null, partId: null, pictures: [] });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "later", reason: "login" }), { testId: id, verdict: "later", reason: null, pageUrl: null, note: null, partId: null, pictures: [] });
   const bad = (input: Record<string, unknown>, why: RegExp) => assert.throws(() => cleanAnswer(input), (e: unknown) => e instanceof AbReviewError && why.test(e.message));
   bad({ testId: "nope", verdict: "can" }, /testId/);
   bad({ testId: id, verdict: "maybe" }, /verdict/);
@@ -114,9 +114,10 @@ test("a part is kept by its place, and a picture is what its bytes say", () => {
   assert.throws(() => cleanPart({ ...p, index: -1 }), /whole numbers/);
   assert.throws(() => cleanPart({ ...p, pageUrl: "javascript:x" }), /web address/);
   const id = "6b7c6fb9-0000-4000-8000-000000000001";
-  assert.equal(cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/products/tee", part: p, pictures: [id, id] }).pictures.length, 1, "each picture once");
+  assert.equal(cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/products/tee", partId: id, pictures: [id, id] }).pictures.length, 1, "each picture once");
+  assert.throws(() => cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/", partId: "the buy box" }), /partId/);
   assert.throws(() => cleanAnswer({ testId: id, verdict: "can", pageUrl: "https://shop.test/", pictures: ["x"] }), /ids of your pictures/);
-  assert.throws(() => cleanAnswer({ testId: id, verdict: "later", part: p }), /Can picture only/);
+  assert.throws(() => cleanAnswer({ testId: id, verdict: "later", partId: id }), /Can picture only/);
   assert.equal(pictureType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), "image/png");
   assert.equal(pictureType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), "image/jpeg");
   assert.equal(pictureType(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])), "image/webp");
@@ -128,6 +129,7 @@ test("a run's outcome in plain words, with what to do next", () => {
   assert.equal(runWords(run("pictured", null)).fix, null);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes")).fix ?? "", /Click the part/);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: the part of the page the test changes is not on it: not visited")).fix ?? "", /another page/);
+  assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes"), true).line, /the part you clicked/);
   assert.match(runWords(run("skipped", "audience: visitors from IE only")).line, /only for some shoppers/);
   assert.match(runWords(run("not-pictured", "anything", "no-match")).line, /did not match yours/);
 });

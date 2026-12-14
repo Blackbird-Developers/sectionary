@@ -190,7 +190,15 @@ test("ab-broken keeps Blimp's answer for a test whose part of the page was missi
 // ---- The part, the pictures and the outcome of an answer (migration 0047, Ben, 14 Dec 2026) ----
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3]);
-const part = { blockId: null, pageUrl: "https://www.dogs.test/pages/beef", viewport: "desktop", elementId: "shopify-section-template--1__buy", type: "product", index: 3, top: 640, height: 520, text: "Beef  jerky\n 5 jars" };
+/** One of Blimp's parts of a store's page, as the crawler kept it. */
+async function blimpPart(host: string, url: string, o: { elementId: string | null; index: number; text: string }) {
+  const [site] = await sql`SELECT id FROM sites WHERE host = ${host}`;
+  const [p] = await sql`INSERT INTO pages (site_id, url, type, slug) VALUES (${site.id}, ${url}, 'other', ${`p-${o.index}-${randomUUID().slice(0, 8)}`}) RETURNING id`;
+  const [c] = await sql`INSERT INTO captures (page_id, captured_at, desktop, mobile) VALUES (${p.id}, now(), ${sql.json({ fullHeight: 4000 })}, ${sql.json({ fullHeight: 6000 })}) RETURNING id`;
+  const [b] = await sql`INSERT INTO blocks (capture_id, ref, block_index, viewport, type_hint, element_id, top, height, width, text, text_length, buttons, images, videos, background)
+    VALUES (${c.id}, ${`b${o.index}`}, ${o.index}, 'desktop', 'product', ${o.elementId}, 640.4, 520, 1440, ${o.text}, ${o.text.length}, 1, 1, 0, '#fff') RETURNING id`;
+  return b.id as string;
+}
 
 test("a picture is kept in the bucket first, then written down; the answer names it with the part it clicked", async () => {
   await sql`DELETE FROM ab_test_reviews`;
@@ -213,15 +221,22 @@ test("a picture is kept in the bucket first, then written down; the answer names
   assert.deepEqual(await asApp(() => abPictureFileIn(sql, b.picture.id)), { key: put[1].key, type: "image/png" });
   assert.equal(await asApp(() => abPictureFileIn(sql, "nope")), null);
 
-  // A picture of another test, or a part on another page than the one to picture, is refused.
+  // A picture of another test, a part of another store, or a part on another page than the one to picture, is refused.
   const other = await keep(ids.price, "ig-p-b");
+  const partId = await blimpPart("dogs.test", "https://www.dogs.test/pages/beef", { elementId: "shopify-section-template--1__buy", index: 3, text: "Beef  jerky\n 5 jars" });
+  const homePart = await blimpPart("dogs.test", "https://www.dogs.test/", { elementId: null, index: 0, text: "Hero" });
+  await sql`INSERT INTO sites (host, origin) VALUES ('cats.test', 'https://cats.test') ON CONFLICT DO NOTHING`;
+  const catsPart = await blimpPart("cats.test", "https://cats.test/pages/beef", { elementId: null, index: 1, text: "Fish" });
   const answer = (more: Record<string, unknown>) => tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "can", pageUrl: "https://dogs.test/pages/beef/", ...more }));
   await refused(answer({ pictures: [other.picture.id] }), 400, /not one given for this test/);
-  await refused(answer({ part: { ...part, pageUrl: "https://www.dogs.test/" } }), 400, /another page/);
-  await refused(tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot", reason: "login", part })), 400, /Can picture only/);
+  await refused(answer({ partId: homePart }), 400, /another page/);
+  await refused(answer({ partId: catsPart }), 400, /not one of this store/);
+  await refused(tx((t) => abAnswerIn(t, ana, { testId: ids.content, verdict: "cannot", reason: "login", partId })), 400, /Can picture only/);
 
-  const kept = await answer({ part, pictures: [a.picture.id, b.picture.id] });
-  assert.equal(kept.answer.part?.text, "Beef jerky 5 jars");
+  const kept = await answer({ partId, pictures: [a.picture.id, b.picture.id] });
+  assert.deepEqual(kept.answer.part, {
+    blockId: partId, pageUrl: "https://www.dogs.test/pages/beef", viewport: "desktop", elementId: "shopify-section-template--1__buy", type: "product", index: 3, top: 640, height: 520, text: "Beef jerky 5 jars",
+  }, "kept by its place, from Blimp's own part");
   assert.deepEqual(kept.answer.pictures.map((p) => p.versionId), ["ig-v-a", "ig-v-b"]);
   assert.equal(kept.answer.run, null);
   const t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;

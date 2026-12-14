@@ -606,7 +606,8 @@ export function reviewList(rows: Record<string, unknown>[]): AbReviewList {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
 
-export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null; part: AbPart | null; pictures: string[] };
+/** `partId`: the part clicked on Blimp's picture of the page; the server keeps it by its place (AbPart). */
+export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null; partId: string | null; pictures: string[] };
 
 const webAddress = (v: unknown, what: string): string => {
   const raw = typeof v === "string" ? v.trim() : "";
@@ -618,7 +619,7 @@ const webAddress = (v: unknown, what: string): string => {
 };
 const whole = (v: unknown, min = 0) => typeof v === "number" && Number.isInteger(v) && v >= min && v < 1_000_000;
 
-/** A part as it may be kept, or AbReviewError. */
+/** A part as it is kept, or AbReviewError: the server makes it from Blimp's own part (ab-review-store.ts), never the browser. */
 export function cleanPart(v: unknown): AbPart {
   if (!isObj(v)) throw new AbReviewError("part must be the part of the page you clicked.");
   if (v.viewport !== "desktop" && v.viewport !== "mobile") throw new AbReviewError("part.viewport must be desktop or mobile.");
@@ -657,12 +658,13 @@ export function cleanAnswer(input: Record<string, unknown>): CleanAnswer {
   }
   let pageUrl: string | null = null;
   if (verdict === "can") pageUrl = webAddress(input.pageUrl, "the page to picture");
-  const part = input.part == null ? null : cleanPart(input.part);
+  if (input.partId != null && !isUuid(input.partId)) throw new AbReviewError("partId must be a part of the page.");
+  const partId = input.partId == null ? null : String(input.partId);
   const pictures = input.pictures == null ? [] : Array.isArray(input.pictures) ? input.pictures : null;
   if (!pictures || !pictures.every(isUuid)) throw new AbReviewError("pictures must be the ids of your pictures.");
   if (pictures.length > AB_PICTURE_LIMITS.perAnswer) throw new AbReviewError(`At most ${AB_PICTURE_LIMITS.perAnswer} pictures an answer.`);
-  if (verdict !== "can" && (part || pictures.length)) throw new AbReviewError("A part and pictures go with Can picture only.");
-  return { testId: input.testId, verdict, reason, pageUrl, note: note || null, part, pictures: [...new Set(pictures)] };
+  if (verdict !== "can" && (partId || pictures.length)) throw new AbReviewError("A part and pictures go with Can picture only.");
+  return { testId: input.testId, verdict, reason, pageUrl, note: note || null, partId, pictures: [...new Set(pictures as string[])] };
 }
 
 /** What a picture's first bytes say it is: PNG, JPEG or WebP, else null (never what the browser claims). */
@@ -678,14 +680,18 @@ export function pictureType(head: Uint8Array): AbPictureType | null {
  * Words on the card for how the crawler's run went, from the ledger's reason (src/ab-capture-plan.ts CaptureTry), and
  * what to do next. The ledger's own words stay for whoever looks closer.
  */
-export function runWords(run: AbRun): { line: string; fix: string | null } {
+export function runWords(run: AbRun, clicked = false): { line: string; fix: string | null } {
   const r = run.reason ?? "";
   if (run.outcome === "pictured") return { line: `Pictured: ${run.pictures} picture(s).`, fix: null };
   if (run.checked === "no-match") return { line: "Blimp’s pictures did not match yours.", fix: "Check the page and the part, or add clearer pictures." };
   if (/audience|a width the crawler does not take/i.test(r)) return { line: "The test is only for some shoppers, and Blimp never pretends to be one of them.", fix: null };
   if (/pinning stopped|preview bar|safety/i.test(r)) return { line: "A safety check stopped the run. It is tried again next time.", fix: null };
   if (/part of the page the test changes is not on it|not on the page|target/i.test(r)) return { line: "The part of the page the test changes was not on that page.", fix: "Pick another page." };
-  if (/no block that changes|nothing to picture|changes on its own|could not tell/i.test(r)) return { line: "Blimp could not tell which part of the page the test changes.", fix: "Click the part on Blimp’s picture of the page." };
+  if (/no block that changes|nothing to picture|changes on its own|could not tell|part you clicked/i.test(r)) {
+    return clicked
+      ? { line: "Blimp could not find the part you clicked on that page.", fix: "Click the part again, or add your pictures." }
+      : { line: "Blimp could not tell which part of the page the test changes.", fix: "Click the part on Blimp’s picture of the page." };
+  }
   if (/not on this page|no test|not here|runs elsewhere/i.test(r)) return { line: "The test did not run on that page.", fix: "Pick another page." };
   return { line: run.outcome === "partly" ? "Only some versions were pictured." : "Blimp could not picture it.", fix: "Pick another page, or click the part." };
 }
@@ -704,7 +710,7 @@ const post = <T>(body: Record<string, unknown>) => call<T>("/api/reviews/ab", { 
 export const abReviewApi = {
   list: () => call<AbReviewList>("/api/reviews/ab"),
   counts: () => call<{ counts: AbReviewCounts }>("/api/reviews/ab?counts=1").then((r) => r.counts),
-  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string; part?: AbPart; pictures?: string[] }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
+  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string; partId?: string; pictures?: string[] }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
   undo: (id: string) => post<{ answer: AbReviewAnswer | null }>({ action: "undo", id }),
   /** One picture of one version, sent as it is: the server checks what it is. */
   picture: (testId: string, versionId: string, file: Blob) => {
