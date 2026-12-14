@@ -3,7 +3,7 @@
 // (ab_test_reviews, migration 0043). The crawler knows nothing of Postgres (src/queue.ts), so this is the bridge, as
 // retakes.ts is for retakes: it reads the newest answer of each test still live and, for the "Can picture" ones,
 // writes the store, the tool's id of the test, the page and the words to a file that `ab-capture --asked` reads
-// (src/ab-capture-plan.ts AskedPage, planAsked). Since migration 0047 an answer may also name the part of the page
+// (src/ab-capture-plan.ts AskedPage, planAsked). Since migration 0049 an answer may also name the part of the page
 // the reviewer clicked and bring their pictures of each version: the file carries the part, and where each picture is
 // kept in the private bucket of review pictures, which the crawler's task may read (ops/aws/ab-pictures-setup.sh).
 //

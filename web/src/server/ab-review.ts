@@ -1,4 +1,4 @@
-// The A/B tests review at /review/ab (migrations 0043, 0047), on the app's database. Staff only: the page and the
+// The A/B tests review at /review/ab (migrations 0043, 0049), on the app's database. Staff only: the page and the
 // routes check before calling anything here. What it reads and writes is in server/ab-review-store.ts.
 //
 // Reviewers' pictures are kept in their own private bucket (AB_PICTURES_BUCKET, ops/aws/ab-pictures-setup.sh), never

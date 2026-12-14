@@ -2,7 +2,7 @@
 // a ledger line for each answered test it tried (<out>/ab-captures.jsonl, src/ab-capture-plan.ts CaptureTry), naming
 // the answer (`answer`) and, when Claude looked, whether the crawler's pictures match the reviewer's (`check`). The
 // crawler knows nothing of Postgres (src/queue.ts), so this is the bridge, as ab-broken is: it keeps each such line
-// as a row of ab_answer_runs (migration 0047), and the card shows the newest: pictured, or missed and why.
+// as a row of ab_answer_runs (migration 0049), and the card shows the newest: pictured, or missed and why.
 //
 //   npm run ab-outcomes                                                  the runs, kept (the ledger: ../data/ab-captures.jsonl)
 //   npm run ab-outcomes -- --ledger ../data/ab-captures.jsonl           the same, from the ledger given

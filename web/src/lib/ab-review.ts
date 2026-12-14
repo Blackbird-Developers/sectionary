@@ -40,7 +40,7 @@ export const AB_PICTURE_LIMITS = { bytes: 5 * 1024 * 1024, perVersion: 2, perAns
 export type AbPictureType = (typeof AB_PICTURE_LIMITS.types)[number];
 
 /**
- * The part of the page a reviewer clicked on Blimp's picture of it (migration 0047). Blimp's parts have no id that
+ * The part of the page a reviewer clicked on Blimp's picture of it (migration 0049). Blimp's parts have no id that
  * lasts from one capture to the next, so it is kept by its place: the section's id when the store gives one, its type,
  * its order on the page and where it starts (never its words: they may name people). The crawler finds it again by these.
  */

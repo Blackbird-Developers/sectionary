@@ -1,4 +1,4 @@
--- Migration 47: the part, the pictures and the outcome of an A/B review answer (Ben, 14 Dec 2026).
+-- Migration 49: the part, the pictures and the outcome of an A/B review answer (Ben, 14 Dec 2026).
 --
 -- None of the six "Can picture" answers of 13 Dec came to a picture: three named the wrong page, the crawler had only
 -- the reviewer's words to find the part by, and nobody could see how a run went. So an answer now says which part of
@@ -12,7 +12,10 @@
 --
 --   ab_review_pictures        A picture a reviewer gave of one version of a test: where it is kept (a key in the private
 --                             bucket of review pictures, never the public one of block pictures), its type and size.
---                             Kept for the test, not for one answer, so a changed answer may keep its pictures.
+--                             Kept for the test, not for one answer, so a changed answer may keep its pictures. It
+--                             goes with its test: removing a store (migration 48, docs/STORE-REMOVAL.md) deletes the
+--                             store's tests, and with them these rows. The pictures themselves are under
+--                             ab-review/<host>/ in the bucket, for the removal to delete.
 --
 --   ab_answer_runs            How each run of the crawler went for an answer: the ledger's line for it
 --                             (src/ab-capture-plan.ts CaptureTry), kept by platform's `npm run ab-outcomes`, as
@@ -28,7 +31,7 @@ ALTER TABLE ab_test_reviews
 
 CREATE TABLE ab_review_pictures (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  experiment_id uuid REFERENCES ab_experiments(id) ON DELETE SET NULL,
+  experiment_id uuid REFERENCES ab_experiments(id) ON DELETE CASCADE,
   host text NOT NULL,
   experiment_tool_id text NOT NULL,
   variation_tool_id text NOT NULL CHECK (length(variation_tool_id) <= 200),

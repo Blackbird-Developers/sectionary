@@ -187,7 +187,7 @@ test("ab-broken keeps Blimp's answer for a test whose part of the page was missi
   await sql`DELETE FROM ab_test_reviews`;
 });
 
-// ---- The part, the pictures and the outcome of an answer (migration 0047, Ben, 14 Dec 2026) ----
+// ---- The part, the pictures and the outcome of an answer (migration 0049, Ben, 14 Dec 2026) ----
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3]);
 /** One of Blimp's parts of a store's page, as the crawler kept it. */
@@ -282,4 +282,12 @@ test("ab-outcomes keeps each run of an answer once, and the card shows the newes
   assert.deepEqual(await status(), ["not-pictured", "missed"]);
   await outcomesIn(sql, outcomesOf(line("2026-12-15T09:00:00.000Z", "pictured", { pictures: 4, check: "match" })));
   assert.deepEqual(await status(), ["pictured", "pictured"]);
+});
+
+test("a reviewer's pictures go with their test: removing a store's tests leaves none of their rows behind", async () => {
+  const [{ n: before }] = await sql`SELECT count(*)::int AS n FROM ab_review_pictures WHERE experiment_id = ${ids.price}`;
+  assert.ok(before > 0, "the price test has a picture from the test above");
+  await sql`DELETE FROM ab_experiments WHERE id = ${ids.price}`;
+  const [{ n }] = await sql`SELECT count(*)::int AS n FROM ab_review_pictures WHERE experiment_tool_id = 'ig-test-2' OR experiment_id IS NULL`;
+  assert.equal(n, 0);
 });

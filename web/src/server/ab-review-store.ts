@@ -13,7 +13,7 @@ type Sql = postgres.Sql | postgres.TransactionSql;
 /** A person who answers: their user id and their email, as the other reviews keep them. */
 export type AbReviewer = { id: string | null; label: string };
 
-/** An answer's pictures ([{ id, version }]) and the crawler's newest run for it, as answerOf reads them (migration 0047). */
+/** An answer's pictures ([{ id, version }]) and the crawler's newest run for it, as answerOf reads them (migration 0049). */
 const extras = (sql: Sql, alias: string) => sql`
   (SELECT coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'version', p.variation_tool_id) ORDER BY p.created_at, p.id), '[]'::jsonb)
     FROM ab_review_pictures p WHERE p.id = ANY(${sql(alias)}.pictures)) AS pictures,
