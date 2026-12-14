@@ -200,7 +200,8 @@ width is captured as usual.
 - **Tests whose versions are other pages.** A redirect, a template or a theme
   test changes no block: each version is another page (`src/ab-page-versions.ts`,
   Ben, 9 December 2026). With `--pin`, such a test is asked for on the page it
-  runs on (a redirect's "from" page, the home page for its template or theme),
+  runs on (a redirect's "from" page, the home page for its theme or the home
+  page's template, the page its rules name for any other template),
   and after each width of that capture every version's page is opened by its
   own address (the page itself, the redirect's destination, the page with
   Shopify's `?view=<template>`, or with Shopify's theme preview), each in a
@@ -215,9 +216,11 @@ width is captured as usual.
   is pictured only where a store allows them. Only the store's own addresses
   (its host, its subdomains, the host its home page lands on); a page that
   answers with an error or sends the browser on is not pictured. A template is
-  pictured only for the home page, the one page its kind names; a page or
-  product template runs on the pages that use it, which nothing read so far
-  says. The visits count against the store's eight a day, and one such test a
+  pictured on the home page for the home page's template, and for a page or
+  product template on the first page of its kind its rules name exactly: for a
+  test on chosen products, the first of them whose page the tests pass found
+  in the store's product list (`src/ab-products.ts`, cocofloss, 14 December
+  2026). Otherwise it is not pictured. The visits count against the store's eight a day, and one such test a
   page, on a page with no pinned test. Never in a survey.
 - **People blurred.** Reviewers' names and photos, faces in testimonial and
   gallery sections and embedded posts are blurred in a pinned page before its
@@ -239,7 +242,11 @@ Review → **A/B tests** (`/review/ab`, staff only) lists every live test of the
 stores we have, store by store. Each test says in short what it changes (the
 version's description, else its changes in our words), where it runs, and links
 to see each version: the tool's preview link on the test's page, a redirect's
-own pages, a theme's preview or the home page's template. Price, shipping and
+own pages or a theme's preview. A template test's links are the tool's preview
+link too, on the home page for its template or on the page its rules name (a
+chosen product's): a plain `?view=` link is undone by the tool's script, which
+keeps the visitor in the version it dealt them, so both links showed one page
+(cocofloss, 14 December 2026). Price, shipping and
 offer tests show greyed out and are never pictured. The reviewer answers **Can
 picture** (the page, and where on it in their own words), **Can't picture** (no
 visible change, only in the cart or checkout, needs a login, something else) or

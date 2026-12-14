@@ -239,7 +239,9 @@ export function whereOf(rules: AbPageRule[]): string {
       default: return NEGATIVE.test(r.match) ? `Pages not matching “${value}”` : "Pages matching a pattern";
     }
   };
-  return [...new Set(rules.filter((r) => !(r.on === "other" && !r.value.trim())).map(words))].slice(0, 5).join("; ") || "Every page";
+  const all = [...new Set(rules.filter((r) => !(r.on === "other" && !r.value.trim())).map(words))];
+  // A test on eleven chosen products (src/ab-products.ts) names eleven pages: five, and how many more.
+  return [...all.slice(0, 5), ...(all.length > 5 ? [`and ${all.length - 5} more`] : [])].join("; ") || "Every page";
 }
 
 const changesOf = (v: unknown): AbChange[] => (Array.isArray(v) ? v.filter((c): c is AbChange => isObj(c) && typeof c.kind === "string") : []);
@@ -334,6 +336,14 @@ export function deviceNote(a: unknown): string | null {
 const PREVIEW = "ig-preview";
 const VERSION = "igTg";
 
+/** The page with Shopify's ?view=<template>, or the page itself for the usual template. */
+function withView(page: string, view: string | null): string {
+  if (!view) return page;
+  const u = new URL(page);
+  u.searchParams.set("view", view);
+  return u.href;
+}
+
 /** The tool's preview link of one version: the page with the version switched on, marked as a preview. */
 export function previewLink(page: string, testId: string, versionId: string): string {
   const u = new URL(page);
@@ -369,8 +379,15 @@ export function linksOf(t: { tool: string; toolId: string; versions: Version[]; 
   }
   if (all.some((c) => c.kind === "template")) {
     const shows = (v: Version) => v.changes.find((c): c is Extract<AbChange, { kind: "template" }> => c.kind === "template");
-    if (t.versions.some((v) => shows(v) && shows(v)!.template !== "index")) return none(t.home, "A template on the pages that use it: find one of those pages.");
-    return { page: t.home, links: t.versions.map((v) => (shows(v)?.view ? `${t.home}?view=${encodeURIComponent(shows(v)!.view!)}` : t.home)), note: null };
+    const types = new Set(t.versions.map((v) => shows(v)?.template).filter(Boolean));
+    // The home page's template shows on the home page; any other on a page the rules name, such as one of the test's
+    // chosen products, whose pages the tests pass finds (src/ab-products.ts). None named: the reviewer finds one.
+    const named = pageOf(t.rules, t.home).url;
+    const page = types.size === 1 && types.has("index") ? t.home : namesPage(t.rules, t.home) && named !== t.home ? named : null;
+    if (!page) return none(t.home, "A template on the pages that use it: find one of those pages.");
+    // Intelligems' own preview link: its script undoes a plain ?view= link, keeping the visitor in the version it dealt
+    // them, so both links showed one page (cocofloss, 14 Dec 2026).
+    return { page, links: t.versions.map((v) => (t.tool === "intelligems" ? previewLink(page, t.toolId, v.id) : withView(page, shows(v)?.view ?? null))), note: null };
   }
   const { url, note } = pageOf(t.rules, t.home);
   if (t.tool !== "intelligems") return none(url, "Open the page: the tool picks the version.");

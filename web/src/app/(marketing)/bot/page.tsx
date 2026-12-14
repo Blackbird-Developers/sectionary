@@ -22,7 +22,7 @@ const DOES = [
   "Records short silent clips of sections that move, never downloading your videos",
   "May scroll, open the menu, a size guide, a question or the filters, move a slideshow, pick a product option, rest the pointer on a product, press play on a video, and record how the page reacts",
   "Where robots.txt allows it, adds one product to a cart, photographs it and empties it again",
-  "Once a day at most, reads the home page and the A/B testing tool it loads (two requests, plus robots.txt) to record which tests are running",
+  "Once a day at most, reads the home page and the A/B testing tool it loads (two requests, plus robots.txt) to record which tests are running; when a test runs on chosen products, also the store's public product list (at most two more) to find those products' pages",
   "Captures a page where a new A/B test runs once, to picture each version, and does not come back for that test",
   "For a test only the testing tool can show, opens that page once per version with the tool's preview link, at most eight times per store a day; the tool marks these visits as a preview, so the store's results leave them out",
   "For a test that sends visitors to another page, template or theme, may open each version's page by its own address with the testing tool turned off, within the same eight visits",

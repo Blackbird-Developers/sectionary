@@ -62,7 +62,9 @@ export const BOT_NAME = 'SectionaryBot';
 // and, during a capture, a screenshot of each version of a test the page already holds (src/ab-versions.ts), with no request.
 // 1.0 (9 Dec 2026): ab-capture --pin may open a page once per version of a test with the testing tool's preview link,
 // marked as a preview so the store's results leave it out, and never reports the visit (AB-09, src/ab-pin-visit.ts).
-export const BOT_VERSION = '1.0';
+// 1.1 (14 Dec 2026): when a test runs on chosen products, the daily A/B tests check also reads the store's public
+// product list (/products.json, up to two requests) to find those products' pages (src/ab-products.ts).
+export const BOT_VERSION = '1.1';
 /** Set SECTIONARY_BOT_URL once the /bot page exists on the real domain. */
 export const BOT_INFO_URL = process.env.SECTIONARY_BOT_URL || '';
 export const BOT_TOKEN = `${BOT_NAME}/${BOT_VERSION}${BOT_INFO_URL ? ` (+${BOT_INFO_URL})` : ''}`;
