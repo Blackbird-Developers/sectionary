@@ -298,8 +298,8 @@ change, Nothing visible), and "Can picture" asks three things:
 2. **The part (optional).** The page's parts as Blimp captured them, web or
    mobile, top to bottom: the reviewer clicks the one that changes. The server
    keeps it by its place (`ab_test_reviews.part`, migration 0047): the section's
-   id when the store gives one, its type, its order, where it starts and a few
-   of its words, from Blimp's own part, never from the browser. The crawler
+   id when the store gives one, its type, its order and where it starts (never
+   its words), from Blimp's own part, never from the browser. The crawler
    finds it again by the id, else the same type nearest the same place at the
    width it was clicked at (`src/ab-pin-visit.ts` placeOfPart), pictures it
    first on every visit and chooses it, whatever the reading says.

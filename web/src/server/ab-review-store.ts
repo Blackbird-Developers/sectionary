@@ -48,14 +48,15 @@ export async function abAnswerIn(tx: Sql, by: AbReviewer, input: Record<string, 
   let part: AbPart | null = null;
   if (a.partId) {
     // Blimp's own part of the test's store, kept by its place: the crawler finds it again by these, whatever capture it is in.
-    const [b] = await tx`SELECT b.id, b.viewport, b.element_id, b.type_hint, b.block_index, b.top, b.height, b.text, p.url
+    // Never its text: a part's words may name people, and only the people rules may read them (server/people-data.test.ts).
+    const [b] = await tx`SELECT b.id, b.viewport, b.element_id, b.type_hint, b.block_index, b.top, b.height, p.url
       FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
       WHERE b.id = ${a.partId} AND regexp_replace(s.host, '^www\.', '') = regexp_replace(${test.host as string}, '^www\.', '')`;
     if (!b) throw new AbReviewError("That part is not one of this store’s.");
     if (!a.pageUrl || !samePlace(String(b.url), a.pageUrl)) throw new AbReviewError("The part you clicked is on another page than the page to picture.");
     part = cleanPart({
       blockId: b.id, pageUrl: b.url, viewport: b.viewport, elementId: b.element_id, type: b.type_hint,
-      index: b.block_index, top: Math.max(0, Math.round(Number(b.top))), height: Math.max(1, Math.round(Number(b.height))), text: b.text,
+      index: b.block_index, top: Math.max(0, Math.round(Number(b.top))), height: Math.max(1, Math.round(Number(b.height))), text: "",
     });
   }
   if (a.pictures.length) {

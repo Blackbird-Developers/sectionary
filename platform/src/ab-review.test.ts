@@ -235,8 +235,8 @@ test("a picture is kept in the bucket first, then written down; the answer names
 
   const kept = await answer({ partId, pictures: [a.picture.id, b.picture.id] });
   assert.deepEqual(kept.answer.part, {
-    blockId: partId, pageUrl: "https://www.dogs.test/pages/beef", viewport: "desktop", elementId: "shopify-section-template--1__buy", type: "product", index: 3, top: 640, height: 520, text: "Beef jerky 5 jars",
-  }, "kept by its place, from Blimp's own part");
+    blockId: partId, pageUrl: "https://www.dogs.test/pages/beef", viewport: "desktop", elementId: "shopify-section-template--1__buy", type: "product", index: 3, top: 640, height: 520, text: "",
+  }, "kept by its place, from Blimp's own part, never its words");
   assert.deepEqual(kept.answer.pictures.map((p) => p.versionId), ["ig-v-a", "ig-v-b"]);
   assert.equal(kept.answer.run, null);
   const t = (await asApp(() => abReviewListIn(sql))).stores[0].tests.find((x) => x.id === ids.content)!;
