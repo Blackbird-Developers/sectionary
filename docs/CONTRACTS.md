@@ -395,7 +395,11 @@ These come later, with the work that needs them:
 From the A/B test tracking brief (AB-01 to AB-05). The tests pass
 (`src/ab-pass.ts`) reads each store's home page and, when that page loads a
 testing tool we can read, the tool's configuration file: two requests through
-`src/polite.ts`, nothing else. It writes one `AbObservation` per store per
+`src/polite.ts`, and, only when a test runs on chosen products, up to two pages
+of the store's public product list (`src/ab-products.ts`), nothing else. Such a
+test's `product` page rule then becomes a `path` rule equal to each chosen
+product's page (`/products/<handle>`); a test none of whose products the list
+names keeps its `product` rule. It writes one `AbObservation` per store per
 day, as a line of `data/ab-tests/<YYYY-MM-DD>.jsonl` (UTC day). The importer
 (`platform/src/ab-import.ts`) turns the lines into the `ab_observations`,
 `ab_experiments` and `ab_variations` tables (migration 0033). A new file and

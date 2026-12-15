@@ -27,7 +27,9 @@ never types into a field, and the only form it sends is a product's add to cart.
 Once a day at most, it also checks whether a store runs A/B tests: it reads the
 home page and, if that page loads a testing tool we can read (today Intelligems
 only), that tool's public configuration file: two requests, plus robots.txt.
-Nothing is run, clicked or typed, so it never joins or skews a test. When it
+When a test runs on chosen products, which the tool names by number only, it
+also reads the store's public product list to find those products' pages: at
+most two more requests. Nothing is run, clicked or typed, so it never joins or skews a test. When it
 finds a new test, it may capture a page that test runs on, at most two pages
 per store a day, and does not return for that test once it has pictures. For a
 test whose versions only the testing tool can show, it may then open that same
