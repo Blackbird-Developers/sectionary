@@ -245,6 +245,16 @@ present: the wall reserves the block's aspect ratio before the image loads.
 - `GET /api/stores` with `StoresQuery` returns `StoresResponse`.
 - `GET /api/sites/[host]` returns `SiteProfile`.
 
+A page's optional `name` (`SiteProfile.pages`) and a block's optional
+`pageName` say what the page is when its type is only `page` or `other`, or
+when a person has named it: `about`, `how-it-works`, `faq`, `legal` and so on.
+The list is `PAGE_NAMES` in `web/src/lib/page-names.ts`. Both are absent when
+nobody knows more than the type. `type` and `pageType` are unchanged, and the
+`page` filter goes by them.
+
+Public lists are cached for a minute (`max-age=60, s-maxage=60`) and never
+served older than that.
+
 Cursor pagination everywhere (`Page<T>`): an opaque `cursor` in, `nextCursor`
 or null out, plus `total`. Multi-value filters are comma-separated
 (`platform=shopify,woocommerce`). Errors are `{ error, code? }` with a fitting

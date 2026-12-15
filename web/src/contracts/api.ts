@@ -37,7 +37,8 @@ export type StoresResponse = Page<Store>;
 /** GET /api/sites/[host] */
 export type SiteProfile = {
   store: Store;
-  pages: { url: string; type: string; title: string | null; capturedAt: string; desktop: string | null; mobile: string | null; blocks: number }[];
+  /** `name`: what the page is when its type does not say ("about", "landing": lib/page-names.ts PAGE_NAMES). Absent when nobody knows more than its type. */
+  pages: { url: string; type: string; name?: string; title: string | null; capturedAt: string; desktop: string | null; mobile: string | null; blocks: number }[];
   captures: { capturedAt: string; pages: number }[];
 };
 

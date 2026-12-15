@@ -5,7 +5,8 @@ import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { BlockImage } from "@/components/sharp-image";
-import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
+import { labelFor } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { siteReviewApi, type SiteBlock } from "@/lib/reviews";
 
 const PAGE_ORDER = ["home", "collection", "product", "cart"];
@@ -47,9 +48,9 @@ export function SiteBlockPicker({ host, chosen, onChange, className }: { host: s
 
   // Page by page, the home page first; web before mobile on each.
   const pages = useMemo(() => {
-    const groups = new Map<string, { url: string; type: string; blocks: SiteBlock[] }>();
+    const groups = new Map<string, { url: string; type: string; name?: string; blocks: SiteBlock[] }>();
     for (const b of blocks ?? []) {
-      const g = groups.get(b.pageUrl) ?? { url: b.pageUrl, type: b.pageType, blocks: [] };
+      const g = groups.get(b.pageUrl) ?? { url: b.pageUrl, type: b.pageType, name: b.pageName, blocks: [] };
       g.blocks.push(b);
       groups.set(b.pageUrl, g);
     }
@@ -67,7 +68,7 @@ export function SiteBlockPicker({ host, chosen, onChange, className }: { host: s
         <section key={page.url} className="flex flex-col gap-1.5">
           <div className="flex items-baseline justify-between gap-2 text-[12px]">
             <p className="min-w-0 truncate">
-              <span className="font-medium">{PAGE_TYPE_LABEL[page.type] ?? page.type}</span>
+              <span className="font-medium">{pageLabel(page)}</span>
               <span className="font-mono text-[11px] text-muted-foreground"> {pathOf(page.url)}</span>
             </p>
             <ChooseAll blocks={page.blocks} chosen={chosen} onChange={onChange} />

@@ -2,6 +2,7 @@ import type postgres from "postgres";
 import { LIVE as LIVE_CAPTURE, UUID } from "@/server/blocks";
 import { database, limited, pgArray } from "@/server/db";
 import { latestPages, toStore } from "@/server/sites";
+import { NAMED, rowName } from "@/server/page-named";
 import { contentChanged } from "@/server/content-version";
 import { ReviewError, type Reviewer } from "@/server/reviews";
 import {
@@ -412,14 +413,17 @@ export async function siteBlockList(value: string): Promise<SiteBlock[] | null> 
   const sql = database();
   const [site] = await sql`SELECT id FROM sites WHERE host=${host} LIMIT 1`;
   if (!site) return null;
-  const rows = await sql`SELECT b.id, b.viewport, b.width, b.height, b.background, b.thumbnail_key, b.image_key, coalesce(b.block_type, b.type_hint) AS type, p.url, p.type AS page_type
+  const rows = await sql`SELECT b.id, b.viewport, b.width, b.height, b.background, b.thumbnail_key, b.image_key, coalesce(b.block_type, b.type_hint) AS type, p.url, p.type AS page_type, p.title, ${NAMED(sql)} AS named
     FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
     WHERE p.site_id=${site.id} AND ${LIVE_CAPTURE(sql)} AND NOT b.wall_hidden
     ORDER BY p.type, p.url, b.viewport, b.block_index LIMIT 1000`;
-  return rows.map((r) => ({
-    id: r.id as string, type: r.type as string, viewport: r.viewport as string, pageUrl: r.url as string, pageType: r.page_type as string,
-    thumb: (r.thumbnail_key as string | null) ?? null, src: (r.image_key as string | null) ?? null, w: r.width as number, h: r.height as number, bg: r.background as string,
-  }));
+  return rows.map((r) => {
+    const named = rowName({ url: r.url, type: r.page_type, title: r.title, named: r.named });
+    return {
+      id: r.id as string, type: r.type as string, viewport: r.viewport as string, pageUrl: r.url as string, pageType: r.page_type as string, ...(named && { pageName: named.name }),
+      thumb: (r.thumbnail_key as string | null) ?? null, src: (r.image_key as string | null) ?? null, w: r.width as number, h: r.height as number, bg: r.background as string,
+    };
+  });
 }
 
 /** The sites with a review waiting, for the marker staff see on the Sites page. */

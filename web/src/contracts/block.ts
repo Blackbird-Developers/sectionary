@@ -13,6 +13,8 @@ export type Block = {
   id: string;
   host: string;
   pageType: string;
+  /** What the page is when its type does not say ("about", "landing": lib/page-names.ts PAGE_NAMES). Absent when nobody knows more than its type. */
+  pageName?: string;
   pageUrl: string;
   pageTitle: string | null;
   viewport: Viewport;

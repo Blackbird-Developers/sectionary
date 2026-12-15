@@ -20,6 +20,7 @@ import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
+import { asPage } from "@/lib/page-names";
 import {
   ABOUT_LABEL, ABOUT_WORDS, actionLabel, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, saidIssue, SCREEN_HEIGHT, STATUS_LABEL,
   type Issue, type ReviewRecord, type ReviewRegion, type SiteReviewRecord,
@@ -480,7 +481,7 @@ function whyOf(e: Entry): string {
     return [what, waiting.issue ? saidIssue(waiting.issue) : waiting.action === "hide" ? "no reason given" : null, waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
   }
   if (e.hidden) return `Hidden${e.hiddenReason ? ` · ${e.hiddenReason.replace(/^review: /, "")}` : ""}`;
-  return `${PAGE_TYPE_LABEL[e.block.pageType] ?? e.block.pageType} page · ${e.block.viewport === "mobile" ? "Mobile" : "Web"}`;
+  return `${asPage({ type: e.block.pageType, name: e.block.pageName })} · ${e.block.viewport === "mobile" ? "Mobile" : "Web"}`;
 }
 
 /**
@@ -1171,7 +1172,7 @@ function About({ item }: { item: Entry }) {
         </span>
       </p>
       <p className="text-muted-foreground">
-        {PAGE_TYPE_LABEL[b.pageType] ?? b.pageType} page · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
+        {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
         <span className="font-mono text-[12px] tabular-nums">
           {b.w}×{b.h}
         </span>

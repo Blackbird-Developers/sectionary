@@ -9,7 +9,8 @@ import { useSlidingThumb } from "@/components/viewport-switch";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { PREVIEW_BLUR, usePreviewOnly } from "@/lib/account";
-import { labelFor, typeOf, PAGE_TYPE_LABEL, thumbOf, type Block } from "@/lib/blocks";
+import { labelFor, typeOf, thumbOf, type Block } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { industryLabel, platformLabel } from "@/lib/stores";
 import { loadSiteView } from "@/lib/load-blocks";
 import type { SavedTab } from "@/lib/boards";
@@ -121,7 +122,7 @@ export function SavedBlockCard({ block, onOpen, actions }: { block: Block; onOpe
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13px] font-medium">{name}</span>
           <span className="block truncate font-mono text-[11px] text-muted-foreground">
-            {block.host} · {PAGE_TYPE_LABEL[block.pageType] ?? block.pageType}
+            {block.host} · {pageLabel({ type: block.pageType, name: block.pageName })}
           </span>
         </span>
       </div>
