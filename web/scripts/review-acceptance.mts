@@ -714,6 +714,17 @@ try {
     const learned = async (id: string) => (await learner.loadDecisions(database())).find((d) => d.id === id);
     let retakesNow = await answeredRetakes();
     check("a retake the import answered has no outcome until someone decides the new capture", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === null && r.answer_capture_id === null), JSON.stringify(retakesNow));
+    // "Back from a retake" says how many there are in the harvest run that is picked, like the piles beside it.
+    // A page of another run, waiting too, for as long as this is looked at.
+    const other = (await one<{ id: string; was: string; run: string | null }>("SELECT c.id, c.review_status AS was, c.import_run AS run FROM captures c WHERE c.page_id<>(SELECT page_id FROM captures WHERE id=$1) AND c.review_status='approved' ORDER BY c.id LIMIT 1", [newCapture]))!;
+    await rows("UPDATE captures SET review_status='pending', import_run='another run' WHERE id=$1", [other.id]);
+    const backBy = await incoming("?summary=1");
+    const backLists = await Promise.all(backBy.runs.map(async (r: { run: string }) => (await incoming(`?back=1&run=${encodeURIComponent(r.run)}`)).pages));
+    await rows("UPDATE captures SET review_status=$2, import_run=$3 WHERE id=$1", [other.id, other.was, other.run]);
+    const ofRun = (await one<{ run: string }>("SELECT coalesce(import_run, '') AS run FROM captures WHERE id=$1", [newCapture]))!.run;
+    check("pages back from a retake are counted run by run: each run's count is what its list holds", backBy.runs.length > 1 && JSON.stringify(backLists) === JSON.stringify(backBy.runs.map((r: { retaken: number }) => r.retaken))
+      && backBy.runs.find((r: { run: string }) => r.run === ofRun)?.retaken > 0 && backBy.runs.some((r: { retaken: number }) => r.retaken === 0)
+      && backBy.retaken === backBy.runs.reduce((n: number, r: { retaken: number }) => n + r.retaken, 0), JSON.stringify({ lists: backLists, runs: backBy.runs, ofRun }));
     const turn = await decideCapture(newCapture, { decision: "reject", note: "Not better than what is live" });
     check("rejecting the recapture changes nothing at all", turn.status === "rejected" && /Nothing changed for users/.test(turn.note) && (await liveCapture()) === liveWas && (await pageShows()) === (await blocksOf(liveWas))
       && (await decisions()) === decisionsWas, JSON.stringify(turn));

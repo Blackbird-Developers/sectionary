@@ -17,9 +17,13 @@
 export const PAGE_TYPE_LABEL: Record<string, string> = {
   home: "Home",
   collection: "Collection",
+  // /collections, /shop and /store: the way into everything a store sells, not one collection.
+  "collection-list": "Shop",
   product: "Product",
   cart: "Cart",
   checkout: "Checkout",
+  search: "Search",
+  account: "Account",
   page: "Page",
   blog: "Blog",
   article: "Article",

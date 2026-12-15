@@ -7,6 +7,40 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-16 · Ben (with Claude)
+
+**The picture of a whole page comes out whole, and three small faults of the last
+Oura retake.** Ben opened reMarkable's home page in Incoming: cream holes over the
+hero, while the hero's own picture was fine.
+
+- **Holes (src/page-picture.ts):** Chrome paints a page in tiles and has memory
+  for so many. One shot of a long page at double sharpness asks for more, and
+  the tiles that do not fit come back in the page's background colour, the same
+  ones each time. The page is now taken in parts of 2,000 CSS pixels at most, cut
+  where a block begins when one does, and joined. On made-up heavy pages the one
+  shot left 30 to 80% unpainted and the parts none, in Chromium and in Chrome.
+- **Empty stretches:** the page was pictured before its blocks, so a section that
+  loads once it is on screen was not there yet. It is now pictured after them,
+  from the top, and the blocks' `top` and `height` are measured with it: the
+  screens draw the blocks' edges over this picture. Of the 399 newest page
+  pictures, 99 had a flat part where the block's own picture shows something;
+  some of those are one of these two faults, others harmless (a carousel, a
+  popup).
+- **One template twice, where pages name none (src/discover.ts, buildOf):** pages
+  count as one template when the styles between header and footer are 80% the
+  same (90% for a landing page). Oura's two charging cases share 94%, a ring and
+  a case 11%. They had been taken as landing pages, which were never compared.
+  A new page is also compared with the store's own pages in the same folder: six
+  of those at most are read again, within the 20 reads a retake may make.
+- `/store`, `/shop` and `/collections` read "Shop" instead of "collection-list".
+- "Back from a retake" counts the harvest run that is picked, like the piles
+  beside it; it always showed every run's.
+
+**Order:** no migration. A merge builds the crawler and the site by itself. Page
+pictures taken before that keep their holes until the page is captured again.
+Waiting on Buna for web/src/server and on Leke for web/src/lib and the component.
+Not yet run in AWS on a real store.
+
 ## 2026-12-15 (night) · Ben (with Claude)
 
 **Page names save on the live site, a site retake finds the pages a store keeps in

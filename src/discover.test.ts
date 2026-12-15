@@ -3,7 +3,7 @@
 // keeps what to look for (checkPlan).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkPage, chooseNew, EXPLORE_CHECKS, EXPLORE_LIMITS, onStore, pickChecked, rankNew, readPage, readSitemaps, sitemapEntries, sitemapFiles, templateOf, type PageCheck, type PlacedLink } from './discover.js';
+import { buildOf, checkPage, chooseNew, EXPLORE_CHECKS, EXPLORE_LIMITS, onStore, pickChecked, rankNew, readPage, readSitemaps, sitemapEntries, sitemapFiles, templateOf, type PageCheck, type PlacedLink } from './discover.js';
 import type { Politeness } from './polite.js';
 import { checkPlan } from './recipe.js';
 
@@ -225,6 +225,73 @@ test('no two collections or products on one template, nor on one the store has (
   assert.deepEqual(known.urls.map((u) => new URL(u).pathname), ['/collections/gifts', '/products/floss-refresh-trio'], 'only templates the store does not have');
 });
 
+// ---- Pages that name no template: how they are built ----
+
+/** A page of a store's own code: a header and a footer every page shares, and `names` as the styles of what is between them. */
+const ownCode = (names: string[], words = 'Charge your ring wherever you are. '.repeat(12)) =>
+  `<html><body class="nojs"><header class="top bar"><nav class="menu wide"><a class="link" href="/">Home</a></nav></header><main class="main">${names.map((n, i) => `<section class="${n}"><p class="text-${i % 3}">${i % 5 ? '' : words}</p></section>`).join('')}</main><footer class="foot"></footer><script>var a = '<div class="not-on-the-page">'</script></body></html>`;
+const styles = (from: number, n: number) => Array.from({ length: n }, (_, i) => `part-${String.fromCharCode(97 + Math.floor((from + i) / 26))}${String.fromCharCode(97 + ((from + i) % 26))}`);
+
+test('buildOf: the styles between header and footer, a product\'s own number left out; a shell a script fills in says nothing', () => {
+  const build = buildOf(ownCode([...styles(0, 50), 'post-48213 featured']))!;
+  assert.ok(build.includes('part-aa') && build.includes('post-#') && build.includes('featured'));
+  for (const name of ['top', 'menu', 'link', 'foot', 'nojs', 'not-on-the-page']) assert.ok(!build.includes(name), `${name} is not part of it`);
+  assert.deepEqual(buildOf(ownCode([...styles(0, 50), 'post-99 featured'].reverse()))!.filter((n) => !/^post/.test(n)), build.filter((n) => !/^post/.test(n)), 'the order says nothing');
+  assert.equal(buildOf('<html><body class="app"><div id="root"></div></body></html>'), null);
+  assert.equal(buildOf(ownCode(styles(0, 12))), null, 'too few names to tell pages apart');
+  assert.equal(buildOf(ownCode(styles(0, 60), '')), null, 'grey boxes without a word: the page is not there yet');
+});
+
+test('two products built the same way count as one template where no template is named, also when taken as landing pages (ouraring.com, 15 Dec 2026)', async () => {
+  const shop = 'https://ouraring.com/store';
+  const pages: Record<string, string> = {
+    [`${shop}/accessories/oura-ring-4-charging-case`]: ownCode(styles(0, 60)),
+    [`${shop}/accessories/oura-ring-5-charging-case`]: ownCode([...styles(0, 58), 'badge-new']),
+    [`${shop}/rings/oura-ring-4`]: ownCode(styles(200, 90)),
+    [`${shop}/accessories/oura-ring-4-charger`]: ownCode(styles(30, 60)),
+  };
+  const asked: string[] = [];
+  const check = async (url: string): Promise<PageCheck> => {
+    asked.push(new URL(url).pathname.split('/').pop()!);
+    const r = readPage(pages[url], new URL(url));
+    return { state: 'ok', ...r, build: r.template ? null : buildOf(pages[url]) };
+  };
+  const links: PlacedLink[] = Object.keys(pages).map((url) => ({ url, place: 'menu' }));
+  const pick = (known: string[]) => pickChecked(rankNew(links, { hosts: ['ouraring.com'], known }), { explore: 'whole', check, known });
+  const last = (urls: string[]) => urls.map((u) => new URL(u).pathname.split('/').pop());
+  const got = await pick([]);
+  assert.deepEqual(last(got.urls), ['oura-ring-4-charging-case', 'oura-ring-4', 'oura-ring-4-charger'], 'one charging case, the ring and the charger');
+  assert.equal(got.sameTemplate, 1);
+  assert.equal(asked.length, 4);
+
+  // The store has one charging case already: it is read again beside the first new accessory, and the other is left out.
+  asked.length = 0;
+  const later = await pick(['https://ouraring.com/', `${shop}/accessories/oura-ring-5-charging-case`]);
+  assert.deepEqual(last(later.urls), ['oura-ring-4', 'oura-ring-4-charger']);
+  assert.equal(later.sameTemplate, 1);
+  assert.deepEqual(asked, ['oura-ring-4-charging-case', 'oura-ring-5-charging-case', 'oura-ring-4', 'oura-ring-4-charger'], 'and only that one, once');
+});
+
+test('the store\'s own pages read again to compare are few, and count as checks', async () => {
+  const known = ['a', 'b', 'c', 'd', 'e'].flatMap((f) => Array.from({ length: 5 }, (_, i) => `https://shop.test/${f}/known-${i}`));
+  const links = ['a', 'b', 'c', 'd', 'e'].map((f) => ({ url: `https://shop.test/${f}/new`, place: 'menu' as const }));
+  let n = 0;
+  const { asked, check } = answers({});
+  const got = await pickChecked(rankNew(links, { hosts: ['shop.test'], known }), {
+    explore: 'whole', known, check: async (url) => ({ ...(await check(url)), build: styles(100 * n++, 50) }),
+  });
+  const mine = asked.filter((u) => /known/.test(u));
+  assert.equal(mine.length, EXPLORE_CHECKS.ownMax);
+  assert.ok(mine.filter((u) => u.includes('/a/')).length === EXPLORE_CHECKS.ownBeside);
+  assert.equal(got.checks, asked.length);
+});
+
+test('a store whose pages name their template is never read again to compare', async () => {
+  const { asked, check } = answers({ 'https://cocolab.com/products/new': ok('product', 'shopify:1') });
+  await pickChecked(rankNew(['https://cocolab.com/products/new'], { hosts: ['cocolab.com'], known: ['https://cocolab.com/products/old'] }), { explore: 'more', known: ['https://cocolab.com/products/old'], check });
+  assert.deepEqual(asked, ['https://cocolab.com/products/new']);
+});
+
 test('landing pages are never compared by template; a "Landing pages" retake never takes a grid or a product', async () => {
   const links: PlacedLink[] = [
     { url: 'https://www.nike.com/ie/w/best-76m50', place: 'body' },
@@ -307,7 +374,7 @@ test('checkPage: 404 and a page that sends visitors home are gone; a refused req
   assert.deepEqual(await checkPage(polite, 'https://store.com/pages/old-sale', 'shopify'), { state: 'gone', kind: null, strong: false, template: null, reason: 'sends visitors to /' });
   assert.equal((await checkPage(polite, 'https://store.com/pages/walled', 'shopify')).state, 'unchecked');
   assert.equal((await checkPage(polite, 'https://store.com/pages/files', 'shopify')).state, 'gone');
-  assert.deepEqual(await checkPage(polite, 'https://store.com/pages/summer', 'shopify'), { state: 'ok', kind: 'page', strong: true, template: 'shopify:7' });
+  assert.deepEqual(await checkPage(polite, 'https://store.com/pages/summer', 'shopify'), { state: 'ok', kind: 'page', strong: true, template: 'shopify:7', build: null });
 });
 
 test('sitemapEntries: the most recently changed first; sitemapFiles: an index\'s files', () => {

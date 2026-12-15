@@ -160,7 +160,7 @@ export function IncomingQueue() {
             label="Incoming piles"
             todo={[...((summary?.retaken ?? 0) > 0 || pile === "back" ? [PILE_CARDS.back] : []), ...INCOMING_PILES.map((p) => PILE_CARDS[p])]}
             value={pile}
-            counts={shown ? { back: summary?.retaken ?? 0, problems: shown.problems, unsure: shown.unsure, clean: shown.clean } : null}
+            counts={shown ? { back: shown.retaken, problems: shown.problems, unsure: shown.unsure, clean: shown.clean } : null}
             onPick={setPile}
           />
           <div className="flex flex-wrap items-start justify-between gap-3">

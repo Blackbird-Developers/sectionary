@@ -447,7 +447,8 @@ async function retakePage(ctx: Ctx, p: RetakePlanPage, madeAt: string): Promise<
  * A site retake that looks for pages the store does not have yet (RetakePlanPage.explore): the home page just captured
  * gives its links with where each sits, Shopify its catalogue feed and the store its sitemap (src/discover.ts,
  * rankNew); each candidate is read once as plain HTML before it is chosen (pickChecked), so a page that is gone, the
- * wrong kind, or a collection or product on a template the store has (RetakePlanPage.knownTemplates) is left out.
+ * wrong kind, a collection or product on a template the store has (RetakePlanPage.knownTemplates), or a page built like
+ * one just found or one of its own where pages name no template, is left out.
  * The chosen pages are captured beside it, with no recipe. Each page's line in the log says which page it was found
  * from (explore.from), as does one line with how many were found, so the retake run can say so on the job.
  */
@@ -477,7 +478,7 @@ async function explorePages(ctx: Ctx, p: RetakePlanPage, home: PageResult, madeA
   links.push(...fromSitemap);
   const tally: Tally = { pages: 0, known: 0, skipped: 0 };
   const ranked = rankNew(links, { hosts, known: [...(p.known ?? []), p.url], tally });
-  const pick = await pickChecked(ranked, { explore, knownTemplates: p.knownTemplates, check: (url) => checkPage(ctx.polite, url, lane), stopping: ctx.stopping });
+  const pick = await pickChecked(ranked, { explore, knownTemplates: p.knownTemplates, known: p.known, check: (url) => checkPage(ctx.polite, url, lane), stopping: ctx.stopping });
   const found = pick.urls;
   const what = explore === 'more' ? 'more shop pages' : explore === 'landing' ? 'landing pages' : 'more shop and landing pages';
   const checked = `${pick.checks} checked${pick.blind ? ' (then by address: the store refuses plain requests)' : ''}, ${pick.sameTemplate} on a template it has, ${pick.gone} gone`;

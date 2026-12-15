@@ -39,7 +39,9 @@ export type IncomingPage = {
   reviewedBy: string | null; reviewedAt: string | null; reviewNote: string | null;
 };
 export type IncomingStore = { host: string; brand: string; /** No page of the store is shown yet. */ newStore: boolean; pages: IncomingPage[] };
-export type IncomingRun = { run: string; pages: number; stores: number; problems: number; unsure: number; clean: number; since: string; overdue: number };
+export type IncomingRun = { run: string; pages: number; stores: number; problems: number; unsure: number; clean: number;
+  /** Its pages that are back from a retake nobody has judged yet, whatever their pile. */
+  retaken: number; since: string; overdue: number };
 export type IncomingSummary = {
   waiting: number; problems: number; unsure: number; clean: number;
   /** Waiting pages that are the crawler's answer to a retake nobody has judged yet: shown first. */
