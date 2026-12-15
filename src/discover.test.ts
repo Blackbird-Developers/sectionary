@@ -294,9 +294,9 @@ test('sitemapEntries: the most recently changed first; sitemapFiles: an index\'s
   const xml = `<urlset>
     <url><loc>https://store.com/pages/about</loc><lastmod>2024-01-01T00:00:00Z</lastmod></url>
     <url><loc>https://store.com/pages/no-date</loc></url>
-    <url><loc>https://store.com/pages/black-friday?a=1&amp;b=2</loc><lastmod>2026-11-20</lastmod></url>
+    <url><loc>https://store.com/pages/black-friday?a=1&amp;b=2&amp;c=&amp;lt;</loc><lastmod>2026-11-20</lastmod></url>
   </urlset>`;
-  assert.deepEqual(sitemapEntries(xml), ['https://store.com/pages/black-friday?a=1&b=2', 'https://store.com/pages/about', 'https://store.com/pages/no-date']);
+  assert.deepEqual(sitemapEntries(xml), ['https://store.com/pages/black-friday?a=1&b=2&c=&lt;', 'https://store.com/pages/about', 'https://store.com/pages/no-date'], 'unescaped once');
   assert.deepEqual(sitemapFiles('<sitemapindex><sitemap><loc><![CDATA[https://store.com/sitemap_pages_1.xml]]></loc></sitemap></sitemapindex>'), ['https://store.com/sitemap_pages_1.xml']);
 });
 

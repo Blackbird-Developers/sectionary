@@ -403,7 +403,9 @@ const PAGES_FILE = /(sitemap[_-]pages?(?![a-z])|(^|\/)pages?[_-]sitemap|posts-pa
 /** A sitemap file of collections or categories. */
 const COLLECTIONS_FILE = /(sitemap[_-]collections|(^|\/)collections?[_-]sitemap|categor(y|ies)|product_cat|type=categories)/i;
 
-const unXml = (s: string) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+const XML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** One pass, so an escaped entity (&amp;lt;) stays the text it was (&lt;). */
+const unXml = (s: string) => s.replace(/&(amp|lt|gt|quot|apos);/g, (_, e: string) => XML_ENTITIES[e]);
 const locOf = (block: string) => block.match(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)/i)?.[1];
 
 /** A sitemap's own addresses (an index's files), in order. */
