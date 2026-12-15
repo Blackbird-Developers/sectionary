@@ -7,6 +7,31 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-15 (evening) · Ben (with Claude)
+
+**Merged crawler fixes reach page retakes by themselves, a site retake says how
+many new pages it found, and legal notices are skipped.** Two whole-site retakes
+of ouraring.com on 15 Dec still ran the 14 Dec image: only a hand-started
+Crawler run built a new one. They brought 10 new pages, several of them legal
+notices, and the page never mentioned them.
+
+- A merge into `main` that touches the Crawler workflow's `paths` now builds the
+  image and registers the task definition, and runs no command
+  (docs/CRAWLER-AWS.md, After a merge). Merges build one at a time.
+- **A migration the crawler needs must be run before the merge.** The crawler has
+  no check like the web app's, so retakes would fail until it is run.
+- ECR keeps 10 images, and `main` had up to 15 such merges a day last week, so the
+  always-on dispatcher's image could be deleted within a day. The setup script now
+  tags that image `dispatch`, which ECR keeps.
+- The page's line, the site's line and the toast say "the new capture and 7 new
+  pages wait in Incoming" (web/src/lib/retake-progress.ts, newPagesOf, read from
+  the note the run already leaves).
+- The search for new pages skips intellectual property, conformity, trust center,
+  patents, CCPA and similar notices (src/discover.ts, LEGAL).
+- Waiting: Leke's review (web/src/lib, web/src/components), and Ben's yes to push.
+  After the merge, run `bash crawler-setup.sh` the same day, so ECR keeps the
+  dispatcher's image. The tag and the push build have not run in AWS yet.
+
 ## 2026-12-15 · Ben (with Claude)
 
 **Site retakes find landing pages, and no two pages on one template.** A "More

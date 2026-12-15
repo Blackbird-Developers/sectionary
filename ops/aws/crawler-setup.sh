@@ -28,7 +28,8 @@
 #   - instant retakes: role sectionary-retake-dispatch (may start the crawler task, and nothing else) and the always-on
 #     ECS service sectionary-retake-dispatch (0.25 vCPU, 1 GB, about $14 a month), which starts a retake run within
 #     seconds of a page being sent for a retake. It runs the newest sectionary-crawler image: so the Crawler workflow
-#     must have run once since the retake code was merged, and this script runs again to move it to a newer image.
+#     must have run once since the retake code was merged, and this script runs again to move it to a newer image. That
+#     image is tagged dispatch, so ECR, which keeps the last 10, never deletes the one it runs.
 # Then it prints the four repository variables the Crawler workflow needs.
 set -euo pipefail
 export AWS_REGION=eu-west-1 AWS_DEFAULT_REGION=eu-west-1 AWS_PAGER=""
@@ -336,8 +337,8 @@ else
   note "ECR repository $NAME made, scanned on push"
 fi
 aws ecr put-lifecycle-policy --repository-name "$NAME" --lifecycle-policy-text \
-  '{"rules":[{"rulePriority":1,"description":"Keep the last 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}' >/dev/null
-note "it keeps the last 10 images"
+  '{"rules":[{"rulePriority":1,"description":"Keep the image the dispatcher runs","selection":{"tagStatus":"tagged","tagPrefixList":["dispatch"],"countType":"imageCountMoreThan","countNumber":1},"action":{"type":"expire"}},{"rulePriority":2,"description":"Keep the last 10 images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},"action":{"type":"expire"}}]}' >/dev/null
+note "it keeps the last 10 images, and the one the dispatcher runs"
 [ "$has_logs" = yes ] || aws logs create-log-group --log-group-name "$LOG_GROUP"
 aws logs put-retention-policy --log-group-name "$LOG_GROUP" --retention-in-days 30
 note "log group $LOG_GROUP, kept 30 days"
@@ -429,6 +430,20 @@ inline "$DISPATCH" "$NAME-dispatch-policy"
 if [ "$crawler_image" = None ] || [ -z "$crawler_image" ]; then
   note "there is no $NAME task yet: run the Crawler workflow once (crawl --report), then this again, to start the dispatcher"
 else
+  # Every merge that changes the crawler builds an image, and ECR keeps the last 10. ECS pulls the dispatcher's image
+  # again whenever it restarts the service, so that one is tagged dispatch, which the first lifecycle rule above keeps.
+  keep_image() {
+    aws ecr batch-get-image --repository-name "$NAME" --image-ids imageTag="${crawler_image##*:}" --query 'images[0]' --output json > "$DIR/image.json" &&
+      jq -j .imageManifest "$DIR/image.json" > "$DIR/image-manifest" &&
+      aws ecr put-image --repository-name "$NAME" --image-tag dispatch --image-manifest "file://$DIR/image-manifest" \
+        --image-manifest-media-type "$(jq -r .imageManifestMediaType "$DIR/image.json")" \
+        --image-digest "$(jq -r .imageId.imageDigest "$DIR/image.json")" >/dev/null
+  }
+  if kept=$(keep_image 2>&1) || grep -q ImageAlreadyExistsException <<<"$kept"; then
+    note "image ${crawler_image##*:} tagged dispatch: ECR keeps it for as long as the dispatcher runs it"
+  else
+    note "WARNING: that image could not be tagged dispatch, so ECR deletes it after 10 newer ones: $kept"
+  fi
   secret_arn=$(aws secretsmanager describe-secret --secret-id "$SECRET" --query ARN --output text)
   # The crawler's image and execution role, its own role, and no file system: CRAWLER_STATE points at a scratch
   # folder, not /mnt/crawler. A new IAM role can take a few seconds to be usable, hence the retries.

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check, CircleAlert, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { fractionDone, isActive, pageKey, progressLine, sameSite, shortPage, siteRetakes, type RetakeJob, type RetakeStatus } from "@/lib/retake-progress";
+import { fractionDone, isActive, newPagesOf, pageKey, progressLine, sameSite, shortPage, siteRetakes, waitingLine, type RetakeJob, type RetakeStatus } from "@/lib/retake-progress";
 
 /**
  * Instant retakes (migration 0035), as the review screens show them. Pressing Retake opens a retake review; the
@@ -15,7 +15,8 @@ import { fractionDone, isActive, pageKey, progressLine, sameSite, shortPage, sit
  * while the tab is in front.
  *
  *   - <RetakeWatcher /> keeps the asking going while it is on the page, and draws the toasts: one when a retake
- *     this tab saw on its way is done (the new capture waits in Incoming) or failed (with Try again).
+ *     this tab saw on its way is done (the new capture, and any new pages it found, wait in Incoming) or failed
+ *     (with Try again).
  *   - <RetakeProgress host url /> is a page's line: the step, the time left and a bar while its retake is on its
  *     way, then done or failed. Compact for a card (nothing in it can be clicked: cards are buttons).
  *   - <SiteRetakeProgress host /> is the same for a whole site in the Sites pile: how many of its pages are on
@@ -232,7 +233,7 @@ function ToastCard({ toast }: { toast: Toast }) {
         <p className="truncate font-mono text-[12px] text-muted-foreground" title={job.url}>
           {shortPage(job.host, job.url)}
         </p>
-        <p className="text-pretty text-muted-foreground">{done ? "The new capture waits in Incoming." : (job.note ?? "The crawler could not capture the page.")}</p>
+        <p className="text-pretty text-muted-foreground first-letter:uppercase">{done ? waitingLine(1, newPagesOf(job)) : (job.note ?? "The crawler could not capture the page.")}</p>
         {toast.error && <p className="text-pretty text-destructive">{toast.error}</p>}
         <div className="mt-1 flex gap-1.5">
           {done ? (
