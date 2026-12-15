@@ -12,7 +12,7 @@ after `npm run` on a computer. The workflow (`.github/workflows/crawler.yml`)
 does three things:
 
 1. It builds the image of the commit (`ops/crawler/Dockerfile`), unless ECR
-   already has it.
+   already has it, as it does soon after a merge ([After a merge](#after-a-merge)).
 2. It starts the `sectionary-crawler` task in the `sectionary` cluster with your
    command.
 3. It prints the command's output as it comes, and fails when the command fails.
@@ -71,6 +71,38 @@ After that the run ends green with a note, and the task carries on by itself:
 stops a crawl. The pages in flight finish first. ECS waits two minutes at most,
 then ends the task, and the stores still running go back in line at the next
 start.
+
+## After a merge
+
+A merge into `main` that changes what goes into the crawler's image (the
+workflow's `paths`) builds the image and registers it as the newest revision of
+`sectionary-crawler`. It starts no crawl and runs no command. Nobody has to run
+the workflow for it.
+
+- **Page retakes use it from then on.** Wait for the merge's Crawler run to end
+  green before you retake a page to try a fix. A retake run that is already
+  going keeps its image, and takes the pages sent while it goes.
+- **The dispatcher does not.** It keeps the image it was set up with until
+  `bash crawler-setup.sh` runs again (Setting it up, step 6). Do that after a
+  change to `retake-dispatch`.
+- **A migration goes in before the merge** (`cd platform && npm run
+  db:migrate`). Nothing here waits for it. The web app refuses to start on a
+  database that lacks a migration, and ECS rolls it back; the crawler has no such
+  check. Three cases to know:
+  - merged code that reads or writes a new table or column: every retake fails
+    from the minute the image is registered until the migration runs;
+  - a column added in `platform/src/schema.ts` to a table the importer writes
+    (`sites`, `pages`, `captures`, `blocks`, `capture_diffs`) is enough, even if
+    no crawler code uses it: every insert names all the columns in that file;
+  - the web deploy failing for a missing migration does not stop the crawler's
+    image. The two workflows do not wait for each other.
+
+  To put it right, run the migration and press Try again on the failed retakes.
+- **Merges build one at a time.** When several wait, only the newest is built,
+  and GitHub shows the ones it skipped as cancelled.
+- **The last image registered is the one retakes use.** Running an old Crawler
+  run again (Re-run jobs) therefore puts its older code back. Run the workflow on
+  `main` (`crawl --report` will do) to return to the newest.
 
 ## Instant retakes
 
@@ -252,7 +284,7 @@ roles, security groups and file systems.
    store and no database.
 5. **Carry the computer's queue over** before the first crawl (above).
 6. **Instant retakes.** Once the Crawler workflow has run on a commit with the
-   retake code (any command, `crawl --report` will do), run
+   retake code (a merge, or any command: `crawl --report` will do), run
    `bash crawler-setup.sh` again. It makes the role and the service
    `sectionary-retake-dispatch` on that image. Migration 0035 must be applied
    first (`cd platform && npm run db:migrate`).
@@ -289,7 +321,7 @@ roles, security groups and file systems.
   versions are sent, cents a day. Each run prints its tokens and about what
   they cost, and sends 100 versions at most (`--limit`).
 - **The rest is small:** ECR keeps the last 10 images, about 1.5 GB each, and
-  the logs are kept 30 days.
+  the one the dispatcher runs (tagged `dispatch`). The logs are kept 30 days.
 
 ## Who runs it
 

@@ -8,12 +8,12 @@ import path from "node:path";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
 import { look } from "./retake-dispatch.js";
-import { capturedAtIn, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
+import { capturedAtIn, exploreNote, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
 import {
   captureAt, claimQueued, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, setJobs,
   startLater,
 } from "../../web/src/server/retake-jobs.ts";
-import { pageKey } from "../../web/src/lib/retake-progress.ts";
+import { newPagesOf, pageKey, progressLine } from "../../web/src/lib/retake-progress.ts";
 
 let local: LocalDb;
 let sql: postgres.Sql;
@@ -168,6 +168,16 @@ test("asking for a page's retake now starts the one already waiting for later", 
   assert.equal(await queuedCount(sql), 0);
   await sql`UPDATE block_reviews SET retake_later = false WHERE id = ${r.id}`;
   assert.equal(await queuedCount(sql), 1);
+});
+
+test("the app reads the number of new pages from the note a run leaves", () => {
+  const done = (found: number, captured: number) => ({ state: "done" as const, note: exploreNote({ found, captured }, false) });
+  for (const [found, captured] of [[7, 7], [1, 1], [10, 3], [4, 0], [0, 0]]) {
+    assert.equal(newPagesOf(done(found, captured)), captured, done(found, captured).note);
+  }
+  assert.equal(newPagesOf({ state: "capturing", note: exploreNote({ found: 7, captured: 2 }, true) }), 0, "not while it goes");
+  const job = { id: "j", host: HOST, url: URL2, attempt: 1, recipe: null, captureId: "c", requestedAt: "2026-12-15T14:00:00.000Z", startedAt: null, etaAt: null, finishedAt: null, updatedAt: "2026-12-15T14:00:00.000Z" };
+  assert.equal(progressLine({ ...job, ...done(7, 7) }, null, 0), "Retake done: the new capture and 7 new pages wait in Incoming.");
 });
 
 test("the run's helpers: its folder and label, a page's log lines, its manifest and its part of a plan", () => {

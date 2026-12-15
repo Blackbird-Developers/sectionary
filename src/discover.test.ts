@@ -45,6 +45,26 @@ test('landing: /pages/ first, never legal, contact, cart, account, blog or files
   assert.deepEqual(got, ['https://shop.example.com/pages/about-us', 'https://shop.example.com/pages/lookbook-spring']);
 });
 
+test('legal notices are never a new page, whatever they are called; a page that only shares a word with one is kept', () => {
+  const paths = (list: string[]) => rankNew(list.map((p) => `https://ouraring.com${p}`), { hosts: ['ouraring.com'], known: [] });
+  const notices = [
+    '/intellectual-property-notice', '/declarations-of-conformity', '/trust-center', // what a retake captured, 15 Dec 2026
+    '/intellectual-property', '/pages/declaration-of-conformity', '/eu-declaration-of-conformity/', '/en-gb/trust-centre', '/trustcenter/overview', '/patents', '/pages/trademarks',
+    '/copyright-notice', '/dmca', '/regulatory-information', '/ccpa-notice', '/hipaa-notice', '/do-not-sell-my-info', '/notice-at-collection', '/pages/data-protection',
+    '/modern-slavery-statement', '/california-supply-chains-act', '/whistleblowing', '/responsible-disclosure', '/pages/privacy-policy', '/legal/terms-of-use',
+  ];
+  assert.deepEqual(paths(notices), { collection: [], product: [], landing: [] });
+
+  const pages = [
+    '/collections/patent-leather', '/collections/property-of-allbirds', '/products/trust-me-serum', '/products/notice-me-lipstick', '/products/center-stage-dress',
+    '/pages/why-people-trust-us', '/pages/our-supply-chain', '/pages/data-driven-sleep', '/pages/intellectual-wellness', '/pages/security-of-sleep',
+    '/pages/learning-center', '/pages/slavery-free-chocolate', '/pages/disclosure-sale', '/why-oura', '/oura-ring-5', '/holiday-gift-guide',
+  ];
+  const kept = paths(pages);
+  const taken = new Set([...kept.collection, ...kept.product, ...kept.landing].map((c) => new URL(c.url).pathname));
+  assert.deepEqual(pages.filter((p) => !taken.has(p)), [], 'every one of these is still a candidate');
+});
+
 test('whole: shop pages then landing pages, within the limits', () => {
   const got = chooseNew(shopify, { hosts: ['shop.example.com'], known: [], explore: 'whole' });
   assert.equal(got.length, 6);

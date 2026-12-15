@@ -139,8 +139,20 @@ export type Ranked = Record<Slot, Candidate[]>;
 
 /** Page types that are never a new page worth capturing: the cart and checkout, search, accounts, the blog. */
 const NEVER = new Set(['home', 'cart', 'checkout', 'search', 'account', 'blog', 'article']);
-/** Legal and policy pages, wherever the word sits in the path (/pages/privacy-policy, /legal/terms-of-use). */
-const LEGAL = /(^|[/_-])(privacy|terms|cookies?|polic(y|ies)|legal|imprint|impressum|accessibility|gdpr|disclaimer)([/_.-]|$)/i;
+/**
+ * Legal and policy pages, wherever the word sits in the path (/pages/privacy-policy, /legal/terms-of-use), and the
+ * notices a store must publish (ouraring.com, 15 Dec 2026: /intellectual-property-notice, /declarations-of-conformity,
+ * /trust-center). Only words a shop or campaign page would not use: "patents", not /collections/patent-leather; "trust
+ * center", not /pages/why-people-trust-us; never "notice", "compliance" or "security" alone.
+ */
+const LEGAL = new RegExp(`(^|[/_-])(${[
+  'privacy|terms|cookies?|polic(y|ies)|legal|imprint|impressum|accessibility|gdpr|disclaimer',
+  'intellectual[_-]property|patents|trademarks?|copyright|dmca|eula',
+  'declarations?[_-]of[_-]conformity|conformity[_-]declarations?|regulatory',
+  'trust[_-]?cent(er|re)|(responsible|vulnerability)[_-]disclosure',
+  'ccpa|hipaa|do[_-]not[_-]sell|notice[_-](at|of)[_-]collection|data[_-]protection',
+  'modern[_-]slavery|supply[_-]chains?[_-]act|whistle-?blow(er|ers|ing)',
+].join('|')})([/_.-]|$)`, 'i');
 /** Service pages, when a whole segment of the path is one of these (/help, /contact-us/, /pages/faq); not /track-pants. */
 const SERVICE = /(^|\/)(customer_authentication|customers?|auth|oauth|help|support|faqs?|contact|contact-us|customer-service|customer-care|careers|jobs|store-locator|stores|find-a-store|sitemap|login|logout|sign-?in|sign-?up|register|account|my-account|orders?|order-status|track|track-order|tracking|returns?|refunds?|shipping|delivery|gift-?cards?|wishlist|compare|affiliates?|press|investors?|newsroom|unsubscribe|password|membership)(\/|$)/i;
 /** A store's subdomains that are never a store page: checkout, accounts, help, careers, mail links, files. */
