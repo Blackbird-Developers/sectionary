@@ -10,7 +10,8 @@ import { startLocalDb, type LocalDb } from "./local-db.js";
 import { look } from "./retake-dispatch.js";
 import { capturedAtIn, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
 import {
-  captureAt, claimQueued, finishJob, finishRun, heartbeat, liveRun, openRun, queuedCount, requestRetake, retakeStatus, setJobs,
+  captureAt, claimQueued, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, setJobs,
+  startLater,
 } from "../../web/src/server/retake-jobs.ts";
 import { pageKey } from "../../web/src/lib/retake-progress.ts";
 
@@ -129,6 +130,44 @@ test("a task that stops before it starts closes its run, saying why; a start tha
   const [job] = await sql`SELECT state, note FROM retake_jobs`;
   assert.equal(job.state, "queued");
   assert.match(job.note, /AccessDenied/);
+});
+
+test("a retake left for later queues nothing until Start all, which queues every one (migration 47)", async () => {
+  await sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later)
+    VALUES (${sql.json({ host: HOST, url: URL1, viewport: "desktop" })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true),
+           (${sql.json({ host: HOST, url: URL2, viewport: "desktop" })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true)`;
+  assert.equal(await queuedCount(sql), 0);
+  assert.deepEqual((await laterRetakes(sql)).map((r) => r.url).sort(), [URL1, URL2].sort());
+  assert.equal(await startLater(sql), 2);
+  assert.equal(await queuedCount(sql), 2);
+  assert.equal((await laterRetakes(sql)).length, 0);
+  assert.equal(await startLater(sql), 0, "nothing left to start");
+});
+
+test("the night starts the retakes left for later before 02:00 UTC, in the dispatcher's look; later ones wait", async () => {
+  assert.equal(lastNightly(new Date("2026-12-14T09:30:00Z"), 2).toISOString(), "2026-12-14T02:00:00.000Z");
+  assert.equal(lastNightly(new Date("2026-12-14T01:59:00Z"), 2).toISOString(), "2026-12-13T02:00:00.000Z");
+  await sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later, created_at)
+    VALUES (${sql.json({ host: HOST, url: URL1 })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true, '2026-12-13T22:00:00Z'),
+           (${sql.json({ host: HOST, url: URL2 })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true, '2026-12-14T03:00:00Z')`;
+  const started: string[] = [];
+  const start = async (id: string) => { started.push(id); return `arn:task/${id}`; };
+  const state = async () => ({ stopped: false, reason: null });
+  // Before the night: nothing starts.
+  assert.equal(await look(sql, start, state, Date.parse("2026-12-14T01:00:00Z")), "idle");
+  // Past 02:00 UTC: the one opened before then starts, in a run; the one opened after waits for the next night.
+  assert.equal(await look(sql, start, state, Date.parse("2026-12-14T04:00:00Z")), "started");
+  const jobs = await sql`SELECT url FROM retake_jobs`;
+  assert.deepEqual(jobs.map((j) => j.url), [URL1]);
+  assert.deepEqual((await laterRetakes(sql)).map((r) => r.url), [URL2]);
+});
+
+test("asking for a page's retake now starts the one already waiting for later", async () => {
+  const [r] = await sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later)
+    VALUES (${sql.json({ host: HOST, url: URL1 })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true) RETURNING id`;
+  assert.equal(await queuedCount(sql), 0);
+  await sql`UPDATE block_reviews SET retake_later = false WHERE id = ${r.id}`;
+  assert.equal(await queuedCount(sql), 1);
 });
 
 test("the run's helpers: its folder and label, a page's log lines, its manifest and its part of a plan", () => {

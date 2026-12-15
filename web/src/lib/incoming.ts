@@ -66,7 +66,7 @@ export type IncomingDetail = {
 
 export type IncomingDecision =
   | { decision: "approve"; note?: string }
-  | { decision: "reject" | "retake"; note: string; confirm?: string[] }
+  | { decision: "reject" | "retake"; note: string; confirm?: string[]; /** A retake: start it now (the default) or leave it in Retakes to start (migration 0047). */ retake?: "now" | "later" }
   /** Put a rejected capture, or one sent for a retake, back in the pile. */
   | { decision: "reopen" };
 export type IncomingOutcome = { id: string; status: CaptureStatus; was: CaptureStatus; live: boolean; note: string; checks: ReviewCheck[] };

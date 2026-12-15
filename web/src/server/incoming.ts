@@ -296,7 +296,7 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     // A page retake this capture answered did not fix the page (migration 0029): the learner reads why.
     await settleRetakes(tx, id, decision === "retake" ? "retaken" : "rejected", note);
     // Who the retake waits for: the crawler, or a person when this page's retakes did not fix it before (migration 0030).
-    let retake: "crawler" | "person" | null = null;
+    let retake: "crawler" | "person" | "later" | null = null;
     if (decision === "retake") {
       // The page goes on the crawler's list with the reviewer's words, as a page retake like any other (the Retakes pile, npm run retakes).
       const [b] = await tx`SELECT id, viewport, block_index, top, height, coalesce(block_type, type_hint) AS type FROM blocks
@@ -304,8 +304,8 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       const key: CaptureKey = b
         ? { host: c.host as string, url: c.url as string, viewport: b.viewport as string, index: b.block_index as number, top: b.top as number, height: b.height as number, type: b.type as string }
         : { host: c.host as string, url: c.url as string, viewport: "desktop", index: 0, top: 0, height: 0, type: "page" };
-      const opened = await openRetake(tx, by, { blockId: (b?.id as string | undefined) ?? null, key, issue: isIssue(input.issue) ? input.issue : null, comment: note, parentId: null });
-      retake = opened ? (opened.status === "needs_person" ? "person" : "crawler") : null;
+      const opened = await openRetake(tx, by, { about: "page", said: true, blockId: (b?.id as string | undefined) ?? null, key, issue: isIssue(input.issue) ? input.issue : null, comment: note, parentId: null, later: input.retake === "later" });
+      retake = opened ? (opened.status === "needs_person" ? "person" : opened.later ? "later" : "crawler") : null;
     }
     // What shows now: an older capture of the page, under this address or another one of the same page (migration 0045).
     const [back] = await tx`SELECT l.captured_at, g.url FROM pages me JOIN pages g ON g.site_id=me.site_id AND g.match_key=me.match_key
@@ -315,9 +315,10 @@ export async function decideCapture(by: Person, id: string, input: Record<string
       : [];
     return { id, status, was, live: false, checks: recorded, note: said([
       decision === "retake"
-        ? retake === "crawler" ? "Sent for a retake: the page is on the crawler's list with your note."
-          : retake === "person" ? "Sent for a retake. This page's earlier retakes did not fix it, so this one waits for a person in the review queue (Retakes waiting) before the crawler tries again."
-          : "Sent for a retake: a retake of this page was already waiting."
+        ? retake === "crawler" ? "The full page was sent for a retake: it is on the crawler's list with your note."
+          : retake === "later" ? "The full page was left for a retake: it waits in Retakes on Review (Start all, or 02:00 UTC), with your note."
+          : retake === "person" ? "The full page was sent for a retake. Its earlier retakes did not fix it, so this one waits for a person in the review queue (Retakes waiting) before the crawler tries again."
+          : "The full page was already waiting for a retake: your note was added to it."
         : "Rejected.",
       !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again${back.url !== c.url ? ` (under ${back.url as string})` : ""}.` : "Taken down: the page is not shown until a new capture is approved.",
       restored.length > 0 && `The store's older ${c.type as string} page${restored.length === 1 ? "" : "s"} from an earlier crawl ${restored.length === 1 ? "is" : "are"} shown again: ${restored.join(", ")}.`,

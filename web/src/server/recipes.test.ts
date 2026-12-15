@@ -98,7 +98,7 @@ test("a retake that worked teaches its store all of its recipe but the places on
 test("a store whose retakes keep failing waits a week per failure from the second, at most four", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 9].map(cooldownDays), [0, 0, 7, 14, 21, 28, 28]);
   assert.match(escalationNote(2), /^2 retakes of this page did not fix it, so this one waits for a person: send it back/);
-  assert.equal(retakeOpened({ status: "open" }), "A page retake was opened.");
+  assert.equal(retakeOpened({ status: "open" }), "A retake of the full page was opened.");
   assert.match(retakeOpened({ status: "needs_person" }), /waits for a person/);
 });
 

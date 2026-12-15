@@ -171,6 +171,9 @@ export const captureDiffs = pgTable("capture_diffs", {
 export const blockReviews = pgTable("block_reviews", {
   id: uuid("id").primaryKey().defaultRandom(), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
   captureKey: jsonb("capture_key").notNull(), scope: text("scope").notNull().default("block"), parentId: uuid("parent_id"),
+  // What the review is about (migration 0050): 'block', 'page' or 'site'. Left out, the database fills it from the scope (review_about).
+  // A retake is always scope 'page'; asked because of one block it is about 'block'.
+  about: text("about").notNull(),
   reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
   action: text("action").notNull(), issue: text("issue"), score: integer("score"), comment: text("comment"),
   proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),

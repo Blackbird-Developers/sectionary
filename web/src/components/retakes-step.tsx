@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { LaterRetakes } from "@/components/later-retakes";
 import { BlockQueue } from "@/components/review-queue";
 import { RetakeProgress, useRetakeStatus } from "@/components/retake-watcher";
 import { isActive, shortPage, type RetakeJob } from "@/lib/retake-progress";
 
 /**
- * /review/retakes · step 3 of Blocks (lib/review-steps.ts): every page retake in one place, wherever it was
- * pressed. First the ones on their way in AWS (each with its step, the time left and a bar), then the ones that
- * ended in the last 20 minutes (done ones wait in step 1, failed ones can be tried again), then the retakes that
+ * /review/retakes · the Retakes tile on Review (lib/review-steps.ts): every page retake in one place, wherever it was
+ * pressed. First the ones left for later, with Start all, then the ones on their way in AWS (each with its step, the time left and a bar), then the ones that
+ * ended in the last 20 minutes (done ones wait in Incoming, failed ones can be tried again), then the retakes that
  * wait in the block queue: those whose tries ran out come first, for a person to give one more try or close.
  */
 export function RetakesStep() {
@@ -18,6 +19,7 @@ export function RetakesStep() {
   const ended = jobs.filter((j) => !isActive(j.state));
   return (
     <div className="flex flex-col gap-6">
+      <LaterRetakes />
       <Section title="On its way in AWS" about="Each runs by itself: queued, captured, uploaded and imported in a few minutes. Nothing to do here.">
         {!status ? (
           <div className="shimmer h-16 rounded-xl border bg-muted" aria-busy />
@@ -34,7 +36,7 @@ export function RetakesStep() {
             <>
               Ended in the last 20 minutes. A done one waits in{" "}
               <Link href="/review/incoming" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-                step 1, Incoming
+                Incoming
               </Link>
               ; a failed one can be tried again.
             </>

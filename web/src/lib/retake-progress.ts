@@ -150,3 +150,6 @@ export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeco
   }
   return { total: mine.length, active: going.length, done, failed, secondsLeft: left, fraction, line };
 }
+
+/** The hour (UTC) at which the retakes left for later start by themselves (migration 0047, platform/src/retake-dispatch.ts). */
+export const LATER_HOUR_UTC = 2;

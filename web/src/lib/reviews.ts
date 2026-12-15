@@ -3,7 +3,7 @@ import type { Block } from "@/contracts/block";
 import { typeOf } from "@/lib/blocks";
 import type { Store } from "@/contracts/store";
 import type { SiteProfile } from "@/contracts/api";
-import type { RetakeReach, ReviewCheck, ReviewRecord, ReviewRegion, SiteAction, SiteReviewRecord, SiteVerdict } from "@/lib/review-rules";
+import type { RetakeReach, ReviewAbout, ReviewCheck, ReviewRecord, ReviewRegion, SiteAction, SiteReviewRecord, SiteVerdict } from "@/lib/review-rules";
 
 // Block reviews in the browser (staff only): the shapes /api/reviews answers with, and the calls.
 // Every route answers 404 to anyone who is not staff (server/staff.ts).
@@ -33,7 +33,10 @@ export type QueueItem = {
   /** Every review of the block, newest first. */
   reviews: ReviewRecord[];
   /** Where it sits on its page (1-based) and what is cut above and below it. */
-  page: { at: number; of: number; above: Neighbour | null; below: Neighbour | null };
+  page: { at: number; of: number;
+    /** The page's height (what the hide rules measure a block against); null when the capture did not record it. */
+    height: number | null;
+    above: Neighbour | null; below: Neighbour | null };
 };
 export type QueueResponse = { items: QueueItem[]; total: number };
 export type QueueCounts = Record<QueueSource, number>;
@@ -64,9 +67,13 @@ export type NewReview = {
   type?: string; tags?: string[];
   /** The parts of the block the review is about (marked in the queue). */
   regions?: ReviewRegion[];
+  /** When the page retake that comes with it starts (migration 0047): now (the default), later, or none (a hide only). */
+  retake?: RetakeWhen;
 };
+/** When a page retake starts: now, later (Start all, or 02:00 UTC), or none, for the one a hide would open by itself. */
+export type RetakeWhen = "now" | "later" | "none";
 export type Decision =
-  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; regions?: ReviewRegion[] }
+  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; regions?: ReviewRegion[]; retake?: RetakeWhen }
   /** Say what is wrong on a flag and leave it waiting. */
   | { decision: "detail"; issue?: string | null; comment?: string; regions?: ReviewRegion[] }
   | { decision: "undo"; to: "open" | "rejected" };
@@ -80,9 +87,21 @@ export const reviewApi = {
   ofBlock: (blockId: string) => call<BlockState>(`/api/reviews?block=${encodeURIComponent(blockId)}`),
   mine: (offset = 0) => call<{ items: ReviewListItem[]; total: number }>(`/api/reviews?mine=1&limit=50&offset=${offset}`),
   queue: (params: URLSearchParams, signal?: AbortSignal) => call<QueueResponse>(`/api/reviews/queue?${params}`, { signal }),
+  /** One block as the queue shows it (its page context and its waiting flag, if any), opened on its own from a site's review. Null when it is gone. */
+  queueItem: (blockId: string) => call<QueueResponse>(`/api/reviews/queue?id=${encodeURIComponent(blockId)}`).then((r) => r.items[0] ?? null),
   /** How many blocks each pile holds, and how long the waiting ones have waited: its own request, so the pills and the blocks never wait for each other. */
   counts: () => call<{ counts: QueueCounts; ages?: QueueAges }>("/api/reviews/queue?counts=1"),
   flagged: () => call<{ ids: string[]; sites?: string[] }>("/api/reviews/flags"),
+  /** Retakes to start: the page retakes left for later, oldest first. */
+  later: () => call<{ retakes: LaterRetake[] }>("/api/reviews/retakes/later").then((r) => r.retakes),
+  /** Start all: every retake left for later is queued now. How many started. */
+  startLater: () => call<{ started: number }>("/api/reviews/retakes/later", { method: "POST" }).then((r) => r.started),
+};
+/** A page retake left for later (GET /api/reviews/retakes/later). */
+export type LaterRetake = {
+  reviewId: string; host: string; url: string; issue: string | null; by: string; createdAt: string;
+  /** What it was asked for: one block of the page (`block` names it), the full page, or the whole site. */
+  about: ReviewAbout; block: { type: string; viewport: string } | null;
 };
 
 // ---------------------------------------------------------------- sites
@@ -115,9 +134,11 @@ export type SiteBlock = { id: string; type: string; viewport: string; pageUrl: s
 /** `action`: "hide" from the wall (every block, or only those in `blocks`), "retake" every page, or "show" to bring a hidden site back. */
 export type NewSiteReview = { host: string; /** A page's URL: the review is about that one page of the site. */ page?: string; verdict?: SiteVerdict; action?: SiteAction | "show"; blocks?: string[]; issue?: string | null; comment?: string;
   /** With a retake of the whole site: how far it reaches (lib/review-rules.ts, RETAKE_REACH). */
-  explore?: RetakeReach };
+  explore?: RetakeReach;
+  /** With a retake: start it now (the default) or leave it in Retakes to start (migration 0047). */
+  retake?: "now" | "later" };
 export type SiteDecision =
-  | { decision: SiteVerdict | SiteAction | "dismiss" | "needs_person"; issue?: string | null; note?: string; blocks?: string[]; explore?: RetakeReach }
+  | { decision: SiteVerdict | SiteAction | "dismiss" | "needs_person"; issue?: string | null; note?: string; blocks?: string[]; explore?: RetakeReach; retake?: "now" | "later" }
   | { decision: "detail"; issue?: string | null; comment?: string }
   | { decision: "undo"; to: "open" | "rejected" };
 

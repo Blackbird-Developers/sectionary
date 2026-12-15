@@ -67,9 +67,11 @@ Each row also says:
 
 - `raised_by`: `person`, `rule` (capture rules, retake rules, the importer) or `ai`.
 - `by_person`: a person stands behind the decision, either by raising it or by deciding it.
-- `about_block`: the review is about that block's own screenshot. A page retake sent from Incoming
-  or from a site review points at the page's first block only because it needs one, and a hide of a
-  whole site is not about any one block.
+- `about_block`: the review is about that block's own screenshot. It reads `block_reviews.about`
+  (migration `0050_review_about.sql`): `block`, `page` or `site`. A retake asked from a block's own
+  panel is about that block, though the crawler captures the whole page. A retake sent from Incoming,
+  or asked of a page or a site, points at the page's first block only because it needs one, and
+  blocks hidden together with their page or their site were not judged one by one.
 - `on_this_capture`: the decision was made on the capture the block belongs to. When a page is
   captured again, a decided review moves to the matching block of the new capture, and that
   screenshot is not the one the person judged.

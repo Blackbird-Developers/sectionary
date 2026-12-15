@@ -74,8 +74,9 @@ start.
 
 ## Instant retakes
 
-Pressing **Retake page** in the review queue (or **Retake** in Incoming) starts
-the retake in AWS at once. Nobody runs a command for it.
+Pressing **Retake this block** or **Retake the full page** in a review (or
+**Retake** in Incoming) starts the retake in AWS at once. Either way the crawler
+captures the whole page; `block_reviews.about` says which it was asked for. Nobody runs a command for it.
 
 1. The retake review opens, and the database queues a job for its page
    (migration 0035, the trigger on `block_reviews`).

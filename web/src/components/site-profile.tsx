@@ -1,7 +1,7 @@
 "use client";
 
 import { BlimpLoader } from "@/components/blimp-loader";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ExternalLink, Route } from "lucide-react";
@@ -21,6 +21,7 @@ import { BackLink } from "@/components/back-link";
 import { SaveToBoard } from "@/components/save-to-board";
 import { FollowButton } from "@/components/follow-button";
 import { SiteFlagControl } from "@/components/site-flag";
+import { samePage, useWaitingRetakes, WaitingRetakeBadge } from "@/components/later-retakes";
 import { PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { CartRevealScope, CartVeil, useCartShown, useCartState } from "@/components/cart-cover";
@@ -119,6 +120,20 @@ export function SiteProfileView({ host }: { host: string }) {
       alive = false;
     };
   }, [host]);
+
+  // Pages whose retake waits in Retakes to start (staff only): marked on their card and in the page window.
+  const waiting = useWaitingRetakes(host);
+  // ?page=<address>: open that page once the store is in (the Retakes to start list links here). Once per address.
+  const askedPage = params.get("page");
+  const openedAsked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!askedPage || !state?.view || state.host !== host || openedAsked.current === askedPage) return;
+    const page = state.view.pages.find((p) => samePage(p.url) === samePage(askedPage));
+    if (!page) return;
+    openedAsked.current = askedPage;
+    const timer = window.setTimeout(() => openPage(page, state.view!.store.host), 0);
+    return () => window.clearTimeout(timer);
+  }, [askedPage, state, host, openPage]);
 
   if (!state || state.host !== host) return <SiteProfileSkeleton />;
 
@@ -292,7 +307,7 @@ export function SiteProfileView({ host }: { host: string }) {
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
                 {pages.map((page) => (
                   <li key={page.key}>
-                    <PageCard page={page} host={store.host} busy={open?.page.key === page.key && !open.blocks} onOpen={() => openPage(page, store.host)} />
+                    <PageCard page={page} host={store.host} busy={open?.page.key === page.key && !open.blocks} waiting={waiting.has(samePage(page.url))} onOpen={() => openPage(page, store.host)} />
                   </li>
                 ))}
               </ul>
@@ -320,7 +335,12 @@ export function SiteProfileView({ host }: { host: string }) {
         pageHost={open?.host}
         coverCarts
         // Staff only (it draws nothing for anyone else): flag this one page of the store it belongs to, for the review queue.
-        actions={open && <SiteFlagControl key={`${open.host} ${open.page.url}`} host={open.host} brand={open.host === store.host ? store.brand : open.host} variant="button" page={{ url: open.page.url, type: open.page.type }} className="mr-1" />}
+        actions={open && (
+          <>
+            {open.host === store.host && waiting.has(samePage(open.page.url)) && <WaitingRetakeBadge className="mr-1" />}
+            <SiteFlagControl key={`${open.host} ${open.page.url}`} host={open.host} brand={open.host === store.host ? store.brand : open.host} variant="button" page={{ url: open.page.url, type: open.page.type }} className="mr-1" />
+          </>
+        )}
         similar={similarPages.length > 0 ? <SimilarPages pages={similarPages} onOpen={openPage} /> : undefined}
       />
       <SectionViewer
@@ -420,7 +440,7 @@ function SimilarPages({ pages, onOpen }: { pages: SimilarPage[]; onOpen: (page: 
   );
 }
 
-function PageCard({ page, host, busy, onOpen }: { page: ProfilePage; host: string; busy: boolean; onOpen: () => void }) {
+function PageCard({ page, host, busy, waiting = false, onOpen }: { page: ProfilePage; host: string; busy: boolean; waiting?: boolean; onOpen: () => void }) {
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
   return (
     <button
@@ -446,6 +466,7 @@ function PageCard({ page, host, busy, onOpen }: { page: ProfilePage; host: strin
           <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{page.blockCount} blocks</span>
         </span>
         <span className="truncate font-mono text-[11px] text-muted-foreground">{path}</span>
+        {waiting && <WaitingRetakeBadge className="mt-1" />}
       </span>
     </button>
   );
