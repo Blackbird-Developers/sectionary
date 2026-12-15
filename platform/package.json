@@ -27,6 +27,7 @@
     "ab-asked": "tsx src/ab-asked.ts",
     "ab-broken": "tsx src/ab-broken.ts",
     "ab-outcomes": "tsx src/ab-outcomes.ts",
+    "ab-run": "tsx src/ab-run.ts",
     "ab-report": "tsx src/ab-report.ts",
     "ab-describe": "tsx src/ab-describe.ts",
     "name-pages": "tsx src/name-pages.ts",

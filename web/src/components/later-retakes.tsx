@@ -13,7 +13,7 @@ import { AboutBadge } from "@/components/review-about";
 import { useIsStaff } from "@/lib/account";
 import { cn } from "@/lib/utils";
 import { pokeRetakes } from "@/components/retake-watcher";
-import { LATER_HOUR_UTC } from "@/lib/retake-progress";
+import { nightlyLocal } from "@/lib/retake-progress";
 import { labelFor } from "@/lib/blocks";
 import { saidIssue } from "@/lib/review-rules";
 import { reviewApi, type LaterRetake } from "@/lib/reviews";
@@ -23,13 +23,6 @@ const EVENT = "blimp:later-retakes";
 /** A retake was left for later (or started): the box looks again at once instead of at its next look. */
 export function pokeLaterRetakes() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(EVENT));
-}
-
-/** 02:00 UTC in the reader's own time, as "03:00". */
-function nightlyLocal(): string {
-  const at = new Date();
-  at.setUTCHours(LATER_HOUR_UTC, 0, 0, 0);
-  return at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
 /** A page's address without its scheme, "www." or a trailing slash, so the same page matches however it was written. */

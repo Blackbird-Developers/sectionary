@@ -301,7 +301,9 @@ export const abTestReviews = pgTable("ab_test_reviews", {
   undoneAt: timestamp("undone_at", { withTimezone: true }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   // Migration 0049: the part the reviewer clicked (web/src/lib/ab-review.ts AbPart) and their pictures (ab_review_pictures ids), with 'can' only.
   part: jsonb("part"), pictures: uuid("pictures").array().notNull().default([]),
-}, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId)]);
+  // Migration 0051: left for later since then, with 'can' only: it starts with Start all, or at the next 02:00 UTC.
+  laterAt: timestamp("later_at", { withTimezone: true }),
+}, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId), index("ab_test_reviews_later_idx").on(t.laterAt).where(sql`later_at IS NOT NULL`)]);
 
 // A reviewer's picture of one version of a test (migration 0049), in the private bucket of review pictures.
 export const abReviewPictures = pgTable("ab_review_pictures", {
@@ -321,6 +323,27 @@ export const abAnswerRuns = pgTable("ab_answer_runs", {
   outcome: text("outcome").notNull(), pictures: integer("pictures").notNull().default(0), reason: text("reason"), checked: text("checked"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("ab_answer_runs_review_id_at_key").on(t.reviewId, t.at)]);
+
+// A/B pictures now or later (migration 0051): a run in AWS (the sectionary-crawler task, command ab-run), one unfinished at a
+// time, and a job per "Can picture" answer on its way, as retakeRuns and retakeJobs below.
+export const abPictureRuns = pgTable("ab_picture_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), status: text("status").notNull().default("starting"), taskArn: text("task_arn"), note: text("note"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("ab_picture_runs_live_uidx").on(sql`(${t.finishedAt} IS NULL)`).where(sql`finished_at IS NULL`)]);
+
+export const abPictureJobs = pgTable("ab_picture_jobs", {
+  id: uuid("id").primaryKey().defaultRandom(), reviewId: uuid("review_id").notNull().references(() => abTestReviews.id, { onDelete: "cascade" }),
+  runId: uuid("run_id").references(() => abPictureRuns.id, { onDelete: "set null" }),
+  // 'queued', 'starting', 'capturing', 'uploading', 'importing', then 'done' (the answer's newest ab_answer_runs row says how it went) or 'failed' (note says why).
+  state: text("state").notNull().default("queued"), note: text("note"), requestedById: uuid("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(), startedAt: timestamp("started_at", { withTimezone: true }),
+  etaAt: timestamp("eta_at", { withTimezone: true }), finishedAt: timestamp("finished_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("ab_picture_jobs_active_uidx").on(t.reviewId).where(sql`state NOT IN ('done', 'failed')`),
+  index("ab_picture_jobs_queued_idx").on(t.requestedAt).where(sql`state = 'queued'`), index("ab_picture_jobs_review_idx").on(t.reviewId, t.requestedAt),
+]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

@@ -4,25 +4,28 @@
 import { randomUUID } from "node:crypto";
 import type postgres from "postgres";
 import {
-  AB_PICTURE_LIMITS, AbReviewError, answerOf, cleanAnswer, cleanPart, isUuid, pictureType, pictureUrl, reviewList, samePlace,
+  AB_PICTURE_LIMITS, AbReviewError, answerOf, cleanAnswer, cleanPart, isUuid, isWhen, pictureType, pictureUrl, reviewList, samePlace,
   type AbPart, type AbPicture, type AbReviewAnswer, type AbReviewList,
 } from "../lib/ab-review.ts";
+import { pictureLater, requestPicture, startLaterAnswers } from "./ab-jobs.ts";
 
 type Sql = postgres.Sql | postgres.TransactionSql;
 
 /** A person who answers: their user id and their email, as the other reviews keep them. */
 export type AbReviewer = { id: string | null; label: string };
 
-/** An answer's pictures ([{ id, version }]) and the crawler's newest run for it, as answerOf reads them (migration 0049). */
+/** An answer's pictures ([{ id, version }]), the crawler's newest run for it (migration 0049) and its newest job (0051), as answerOf reads them. */
 const extras = (sql: Sql, alias: string) => sql`
   (SELECT coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'version', p.variation_tool_id) ORDER BY p.created_at, p.id), '[]'::jsonb)
     FROM ab_review_pictures p WHERE p.id = ANY(${sql(alias)}.pictures)) AS pictures,
   (SELECT to_jsonb(x) FROM (SELECT u.at, u.outcome, u.pictures, u.reason, u.checked FROM ab_answer_runs u
-    WHERE u.review_id = ${sql(alias)}.id ORDER BY u.at DESC LIMIT 1) x) AS run`;
+    WHERE u.review_id = ${sql(alias)}.id ORDER BY u.at DESC LIMIT 1) x) AS run,
+  (SELECT to_jsonb(y) FROM (SELECT j.id, j.state, j.note, j.requested_at, j.eta_at, j.finished_at FROM ab_picture_jobs j
+    WHERE j.review_id = ${sql(alias)}.id ORDER BY j.requested_at DESC, j.updated_at DESC LIMIT 1) y) AS job`;
 
 /** One answer, as answerOf reads it. */
 async function answerById(sql: Sql, id: string): Promise<AbReviewAnswer | null> {
-  const [row] = await sql`SELECT a.id AS answer_id, a.verdict, a.reason, a.page_url, a.note, a.part, a.reviewer_label, a.created_at AS answered_at, ${extras(sql, "a")}
+  const [row] = await sql`SELECT a.id AS answer_id, a.verdict, a.reason, a.page_url, a.note, a.part, a.later_at, a.reviewer_label, a.created_at AS answered_at, ${extras(sql, "a")}
     FROM ab_test_reviews a WHERE a.id = ${id}`;
   return row ? answerOf(row) : null;
 }
@@ -30,17 +33,17 @@ async function answerById(sql: Sql, id: string): Promise<AbReviewAnswer | null> 
 /** Every live test of the stores we have, with its newest answer not taken back, store by store. */
 export async function abReviewListIn(sql: Sql): Promise<AbReviewList> {
   const rows = await sql`SELECT t.id, t.host, t.origin, t.tool, t.tool_id, t.name, t.type, t.pages, t.audience, t.first_live_at, t.last_seen_at, t.live, t.ended_at, t.variations, t.pictured,
-      r.id AS answer_id, r.verdict, r.reason, r.page_url, r.note, r.part, r.reviewer_label, r.created_at AS answered_at, ${extras(sql, "r")}
+      r.id AS answer_id, r.verdict, r.reason, r.page_url, r.note, r.part, r.later_at, r.reviewer_label, r.created_at AS answered_at, ${extras(sql, "r")}
     FROM ab_tests_review t
     LEFT JOIN LATERAL (
-      SELECT a.id, a.verdict, a.reason, a.page_url, a.note, a.part, a.pictures, a.reviewer_label, a.created_at FROM ab_test_reviews a
+      SELECT a.id, a.verdict, a.reason, a.page_url, a.note, a.part, a.pictures, a.later_at, a.reviewer_label, a.created_at FROM ab_test_reviews a
       WHERE a.experiment_id = t.id AND a.undone_at IS NULL ORDER BY a.created_at DESC LIMIT 1
     ) r ON true
     ORDER BY t.host, t.first_live_at, t.id`;
   return reviewList(rows as unknown as Record<string, unknown>[]);
 }
 
-/** Keep one person's answer about a live test. */
+/** Keep one person's answer about a live test. "Can picture" for now queues its job by itself (migration 0051); for later, it waits. */
 export async function abAnswerIn(tx: Sql, by: AbReviewer, input: Record<string, unknown>): Promise<{ answer: AbReviewAnswer }> {
   const a = cleanAnswer(input);
   const [test] = await tx`SELECT id, host, tool, tool_id FROM ab_tests_review WHERE id = ${a.testId} AND live`;
@@ -63,9 +66,10 @@ export async function abAnswerIn(tx: Sql, by: AbReviewer, input: Record<string, 
     const [{ n }] = await tx`SELECT count(*)::int AS n FROM ab_review_pictures WHERE id = ANY(${a.pictures}::uuid[]) AND experiment_id = ${test.id}`;
     if (n !== a.pictures.length) throw new AbReviewError("A picture is not one given for this test.");
   }
-  const [row] = await tx`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, part, pictures, reviewer_id, reviewer_label)
+  const [row] = await tx`INSERT INTO ab_test_reviews (experiment_id, host, tool, experiment_tool_id, verdict, reason, page_url, note, part, pictures, later_at, reviewer_id, reviewer_label)
     VALUES (${test.id}, ${test.host}, ${test.tool}, ${test.tool_id}, ${a.verdict}, ${a.reason}, ${a.pageUrl}, ${a.note},
-      ${part ? tx.json(part as unknown as postgres.JSONValue) : null}, ${a.pictures}::uuid[], ${by.id}, ${by.label})
+      ${part ? tx.json(part as unknown as postgres.JSONValue) : null}, ${a.pictures}::uuid[],
+      CASE WHEN ${a.verdict === "can" && a.when === "later"} THEN now() END, ${by.id}, ${by.label})
     RETURNING id`;
   const answer = await answerById(tx, row.id as string);
   if (!answer) throw new AbReviewError("The answer could not be kept.", 500, "INTERNAL");
@@ -81,6 +85,20 @@ export async function abUndoIn(tx: Sql, by: AbReviewer, id: unknown): Promise<{ 
   const [row] = await tx`SELECT id FROM ab_test_reviews WHERE experiment_id = ${done.experiment_id} AND undone_at IS NULL ORDER BY created_at DESC LIMIT 1`;
   return { answer: row ? await answerById(tx, row.id as string) : null };
 }
+
+/** Picture a "Can picture" answer again, now or later: anyone on staff may ask, for the newest answer of a live test. */
+export async function abAgainIn(tx: Sql, by: AbReviewer, input: { id: unknown; when: unknown }): Promise<{ answer: AbReviewAnswer }> {
+  if (!isUuid(input.id)) throw new AbReviewError("id must be an answer's id.");
+  if (!isWhen(input.when)) throw new AbReviewError("when must be now or later.");
+  const ok = input.when === "now" ? !!(await requestPicture(tx, input.id, by.id)) : await pictureLater(tx, input.id);
+  if (!ok) throw new AbReviewError(input.when === "now" ? "That answer was changed, or the test has finished." : "That test is on its way already, its answer was changed, or it has finished.", 409, "CONFLICT");
+  const answer = await answerById(tx, input.id);
+  if (!answer) throw new AbReviewError("No such answer.", 404, "NOT_FOUND");
+  return { answer };
+}
+
+/** Start all: every answer left for later is queued now. */
+export const abStartLaterIn = async (tx: Sql): Promise<{ started: number }> => ({ started: await startLaterAnswers(tx) });
 
 /** Keeps a picture's bytes where pictures are kept (the private bucket, server/ab-review.ts); throws when it cannot. */
 export type PutPicture = (key: string, bytes: Uint8Array, type: string) => Promise<void>;

@@ -107,6 +107,20 @@ export type CapturePlan = {
   notes: string[];
   /** Ledger lines for tests skipped without a visit: with --pin, a test whose audience the crawler never gets round. */
   skips: CaptureTry[];
+  /** With --asked: what came of each answer in the plan, for whoever sent it (ab-capture --report, platform/src/ab-run.ts). */
+  answers?: AskedState[];
+};
+
+/**
+ * An answer in an asked run's plan: `asked` for (its ledger line says how that went); `pictured` already; `today` tried
+ * already, or `givenUp` after its tries; `nowhere` (not live in the pass, or on no page the capture can picture) or
+ * `blocked`; `skipped`, as the crawler is not in its audience; `later`, as its store's pages or visits for the day are
+ * used; `again`, as this run is full or its page is taken by another test: the next run may take it the same day.
+ */
+export type AskedState = {
+  answerId: string;
+  state: 'asked' | 'pictured' | 'today' | 'givenUp' | 'nowhere' | 'blocked' | 'skipped' | 'later' | 'again';
+  note: string | null;
 };
 
 export const plainHost = (h: string) => h.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '');
@@ -458,6 +472,8 @@ export type AskedPage = {
   answerId?: string;
   part?: AskedPart | null;
   pictures?: AskedPicture[];
+  /** Blimp does not show every version's picture (platform/src/ab-run.ts checks): one an earlier run made, and that never reached it, does not end the test. */
+  fresh?: boolean;
 };
 
 const partOf = (v: unknown): AskedPart | null => {
@@ -486,6 +502,7 @@ export function readAsked(raw: unknown): AskedPage[] {
       ...(typeof r.answerId === 'string' && r.answerId ? { answerId: r.answerId } : {}),
       ...(partOf(r.part) ? { part: partOf(r.part) } : {}),
       ...(picturesOf(r.pictures).length ? { pictures: picturesOf(r.pictures) } : {}),
+      ...(r.fresh === true ? { fresh: true } : {}),
     };
     out.push({ host: plainHost(r.host), experimentId: r.experimentId, url: r.url, note: typeof r.note === 'string' ? r.note : null, at: typeof r.at === 'string' ? r.at : '', ...extra });
   }
@@ -558,6 +575,10 @@ export function planAsked(input: {
   for (const t of lines) if (t.day === input.day) pagesToday.set(plainHost(t.host), (pagesToday.get(plainHost(t.host)) ?? new Set()).add(plainUrl(t.url)));
   const budget = new Map<string, number>();
   const done = new Set<string>();
+  const answers: AskedState[] = [];
+  const say = (a: AskedPage, state: AskedState['state'], note: string | null = null) => {
+    if (a.answerId) answers.push({ answerId: a.answerId, state, note });
+  };
 
   for (const a of input.asked) {
     const host = plainHost(a.host);
@@ -569,10 +590,12 @@ export function planAsked(input: {
     if (!o || o.status !== 'ok' || !e) {
       counts.nowhere++;
       notes.push(`${host}: a test answered "Can picture" is not in this pass as live: left for a pass that finds it`);
+      say(a, 'nowhere', o?.status === 'ok' ? 'The store’s testing tool does not show this test as live now.' : 'The store’s tests could not be read today.');
       continue;
     }
     if (input.blocked?.(host)) {
       notes.push(`${host}: on the block list, left alone`);
+      say(a, 'blocked', 'The store is on the block list, so Blimp leaves it alone.');
       continue;
     }
     const pinned = 'ok' in pinCheck(e);
@@ -586,19 +609,22 @@ export function planAsked(input: {
     if (!url) {
       counts.nowhere++;
       notes.push(`${host}: the answer's page ${a.url} is not one the crawler may open`);
+      say(a, 'nowhere', 'The crawler may not open the page given. Pick another page.');
       continue;
     }
     if (!pinned && !plain && !paged) {
       counts.nowhere++;
       notes.push(`${host}: "${e.name ?? e.id}" is not a test the capture pictures on a page (pinCheck says no)`);
+      say(a, 'nowhere', 'Blimp cannot show the versions of this kind of test.');
       continue;
     }
     // Both take the store's pinned visits for the day: two widths of each version.
     const visited = pinned || !!paged;
     const tried = lines.filter((t) => !t.survey && plainHost(t.host) === host && t.experimentId === e.id);
     const pages = input.known.filter((k) => plainHost(k.host) === host);
-    if (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e))) {
+    if (!a.fresh && (tried.some((t) => t.outcome === 'pictured') || pages.some((p) => picturesAll(p.shots, e)))) {
       counts.pictured++;
+      say(a, 'pictured');
       continue;
     }
     // A try that a failed safety check cut short (PIN_STOPPED) says nothing of the person's page: it is not the
@@ -606,17 +632,21 @@ export function planAsked(input: {
     const mine = tried.filter((t) => plainUrl(t.url) === plainUrl(url) && (!a.at || t.at >= a.at) && !(t.reason ?? '').includes(`${PIN_STOPPED}:`));
     if (mine.some((t) => t.day === input.day)) {
       counts.today++;
+      say(a, 'today', 'It was tried today already.');
       continue;
     }
     if (mine.length >= limits.tries) {
       counts.givenUp++;
       notes.push(`${host}: "${e.name ?? e.id}" tried ${mine.length} times on ${url} since it was answered: change the answer's page or words to try again`);
+      say(a, 'givenUp', 'It was tried as often as Blimp tries one answer. Change its page or its part.');
       continue;
     }
     if (pinned) {
       const rule = audienceRule(e) ?? (pinViewports(e).length ? null : `audience: ${e.audience.devices.join(', ')} only, a width the crawler does not take`);
       if (rule) {
-        skips.push({ day: input.day, at: input.at ?? `${input.day}T00:00:00.000Z`, host, experimentId: e.id, url, outcome: 'skipped', pictures: 0, reason: rule });
+        // With the answer, so ab-outcomes keeps why for its card.
+        skips.push({ day: input.day, at: input.at ?? `${input.day}T00:00:00.000Z`, host, experimentId: e.id, url, outcome: 'skipped', pictures: 0, reason: rule, ...(a.answerId ? { answer: a.answerId } : {}) });
+        say(a, 'skipped');
         continue;
       }
     }
@@ -625,18 +655,21 @@ export function planAsked(input: {
     if (!again && today.size >= limits.pagesPerStore) {
       counts.later++;
       notes.push(`${host}: its ${limits.pagesPerStore} pages for today are used: "${e.name ?? e.id}" waits for the next run`);
+      say(a, 'later', 'Blimp has opened as many of this store’s pages as it may in a day.');
       continue;
     }
     const left = budget.get(host) ?? Math.max(0, limits.pinnedVisitsPerStore - (used.get(host) ?? 0));
     if (visited && pinnedVisits(e) > left) {
       counts.later++;
       notes.push(`${host}: ${pinnedVisits(e)} pinned visits needed and ${left} left today: "${e.name ?? e.id}" waits for the next run`);
+      say(a, 'later', 'Blimp has used its visits to this store for the day.');
       continue;
     }
     // One pinned test, or one test of other pages, a page: a second answer on the same page waits for the next run.
     const page = asks.find((x) => x.host === host && plainUrl(x.url) === plainUrl(url));
     if (page && visited && page.tests.some((t) => t.pinned || t.pages)) {
       counts.later++;
+      say(a, 'again');
       continue;
     }
     // A redirect's pages need no hint: each version is its own page, pictured whole.
@@ -650,12 +683,15 @@ export function planAsked(input: {
       if (!again) pagesToday.set(host, new Set(today).add(plainUrl(url)));
     }
     if (visited) budget.set(host, left - pinnedVisits(e));
+    say(a, 'asked');
   }
 
   if (asks.length > limits.pages) {
     const cut = asks.splice(limits.pages);
     counts.later += cut.reduce((n, x) => n + x.tests.length, 0);
     notes.push(`${cut.length} more page(s) left for the next run`);
+    const left = new Set(cut.flatMap((x) => x.tests.map((t) => t.answer)));
+    for (const s of answers) if (left.has(s.answerId)) s.state = 'again';
   }
-  return { asks, counts, notes, skips };
+  return { asks, counts, notes, skips, answers };
 }

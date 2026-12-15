@@ -7,6 +7,31 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-16 (morning) · Ben (with Claude): A/B pictures, now or later
+
+**"Can picture" starts the crawler by itself.** Until now an answer waited
+until someone typed the command in AWS: 9 tests were waiting since 13 December.
+Now the card asks when, as page retakes do: Now starts within seconds, Later
+waits for Start all or 02:00 UTC. A missed test has Try again, now or later. The
+card shows the step and the time left (docs/CRAWLER-AWS.md, "A/B pictures").
+
+- Database (Lane B): migration 0051 adds `ab_test_reviews.later_at`, the job and
+  run tables and their trigger. The 9 waiting answers become Later.
+- AWS (Lanes A and B): the retake dispatcher also starts A/B runs
+  (`platform/src/ab-run.ts`, command `ab-run`). `ab-capture` got `--beside` (one
+  ledger for every run) and `--report` (what came of each answer).
+- The page (Lane C): `web/src/components/ab-review-board.tsx`,
+  `web/src/lib/ab-review.ts`.
+- **To go live, in this order:** migration 0051 in production; the merge, which
+  builds the crawler and the site by itself; then `bash crawler-setup.sh` again in
+  CloudShell, with main's copy of the script: it moves the dispatcher to the new
+  image. Until then answers queue and nothing starts.
+- 0051 goes in after 0052 and 0053, which are in production already. It touches
+  nothing of theirs, and the order was tried on a database that had both.
+- Waiting on Buna for the migration, platform/ and web/src/server, and on Leke for
+  the board and web/src/lib. Not yet run in AWS.
+- Not done: the day's A/B tests pass still has no schedule.
+
 ## 2026-12-16 · Ben (with Claude)
 
 **The picture of a whole page comes out whole, and three small faults of the last
