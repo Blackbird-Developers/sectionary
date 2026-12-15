@@ -17,6 +17,7 @@ import { AbTestBadge, testsTabLabel, useBlockTests } from "@/components/block-te
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf, thumbOf, typeOf, type Block } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { useBlockType } from "@/lib/reviews";
 import { capturesOf, counterpartOf, similarTo, type DetailIndex } from "@/lib/block-detail";
 import type { FilterKey } from "@/lib/filters";
@@ -159,7 +160,8 @@ function Window({
   const block = viewport === current.viewport ? current : (pair ?? current);
   const similar = useMemo(() => (shared || !onShow ? [] : similarTo(detail, block)), [detail, block, shared, onShow]);
   const mobile = block.viewport === "mobile";
-  const pageLabel = PAGE_TYPE_LABEL[block.pageType] ?? block.pageType;
+  // Its name on the button; the filter behind it is the wall's, which goes by type.
+  const typeLabel = PAGE_TYPE_LABEL[block.pageType] ?? block.pageType;
   // The type it is named and filtered by: a reviewer's correction shows here as soon as it is made.
   const kind = useBlockType(block);
 
@@ -316,7 +318,7 @@ function Window({
                 ) : (
                   <>
                     <span className="shrink-0 text-muted-foreground">Found in</span>
-                    <FoundIn label={pageLabel} title={`Every block from ${pageLabel.toLowerCase()} pages`} onClick={onFilter && (() => onFilter("page", block.pageType))} />
+                    <FoundIn label={pageLabel({ type: block.pageType, name: block.pageName })} title={`Every block from ${typeLabel.toLowerCase()} pages`} onClick={onFilter && (() => onFilter("page", block.pageType))} />
                     <FoundIn
                       label={labelFor(kind)}
                       title={`Every ${labelFor(kind).toLowerCase()} block`}

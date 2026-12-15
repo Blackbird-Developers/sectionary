@@ -52,7 +52,7 @@ does three things:
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
   - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
-    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `retake-run` and `retake-dispatch` run in `platform/`.
+    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `name-pages`, `retake-run` and `retake-dispatch` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -242,12 +242,12 @@ are done, which failed and which wait. The captures stay on the computer.
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
-  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` (Setting it up, step
-    7). The task gets it only while the repository variable
+  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` and `name-pages`
+    (Setting it up, step 7). The task gets it only while the repository variable
     `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
     not start at all, so the key goes in first and the variable after, and to
     take it out the variable goes off first (Setting it up, step 7). Without
-    it, `ab-describe` sends nothing, says so, and does not fail.
+    it, both send nothing, say so, and do not fail.
 - **The image** is `ops/crawler/Dockerfile`, and
   `ops/crawler/Dockerfile.dockerignore` says what goes into it.
   `src/crawler-image.test.ts` checks that it holds every file the commands
@@ -315,6 +315,10 @@ roles, security groups and file systems.
 - **Instant retakes:** the dispatcher is always on, at 0.25 vCPU and 1 GB:
   about 14 dollars a month with its public address. Each retake run is a crawler task for a few
   minutes, about 1 cent a page.
+- **Claude, for `name-pages`:** what a page is when its address and title do
+  not say (about us, landing page, legal). Sonnet 5.5, about a third of a cent
+  a page, once per page. It runs by itself after a site retake that looked for
+  new pages; `name-pages --dry-run` prints the price and sends nothing.
 - **Claude, for `ab-describe`:** Opus 5.5, at 4 dollars a million tokens in and
   20 out, comes to a few cents a version. The first run, over the versions of
   the tests live now, is a few dollars; after that only new and changed

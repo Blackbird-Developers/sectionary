@@ -29,6 +29,7 @@
     "ab-outcomes": "tsx src/ab-outcomes.ts",
     "ab-report": "tsx src/ab-report.ts",
     "ab-describe": "tsx src/ab-describe.ts",
+    "name-pages": "tsx src/name-pages.ts",
     "ab-library": "tsx src/ab-library.ts",
     "search:eval": "tsx src/search-eval.ts",
     "typecheck": "tsc --noEmit",

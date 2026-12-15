@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
-import { PAGE_TYPE_LABEL } from "@/lib/blocks";
+import { asPage } from "@/lib/page-names";
 import { SITE_ACTION_LABEL, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, STATUS_LABEL, type RetakeReach, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
 import { RETAKE_BUTTON, RetakeReachPills } from "@/components/retake-reach";
 import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
@@ -440,7 +440,7 @@ function SiteFlagPanel({
         <div className="min-w-0">
           <p className="font-heading text-[17px] font-semibold tracking-[-0.01em]">{page ? "Review the full page" : "Review the whole site"}</p>
           <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
-            {page ? `${PAGE_TYPE_LABEL[page.type] ?? page.type} page · ${host}${pathOf(page.url) === "/" ? "" : pathOf(page.url)}` : `${brand} · ${host}`}
+            {page ? `${asPage(page)} · ${host}${pathOf(page.url) === "/" ? "" : pathOf(page.url)}` : `${brand} · ${host}`}
           </p>
         </div>
         <Link href="/review/sites" className="shrink-0 rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">

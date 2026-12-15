@@ -8,7 +8,8 @@ import { TimeMachineControls, type TimeMachine } from "@/components/time-machine
 import { useAccess } from "@/lib/account";
 import { PAGE_BRIEF_MAX_BLOCKS } from "@/lib/brief-limits";
 import { cn } from "@/lib/utils";
-import { labelFor, topOf, typeOf, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { labelFor, topOf, typeOf, type Block } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { platformLabel } from "@/lib/stores";
 import { bucketFor, COLOUR_LABEL } from "@/lib/colour";
 import type { ProfilePage } from "@/lib/site-profile";
@@ -73,7 +74,6 @@ export function PageInfoPanel({
   const access = useAccess();
   const list = blocks?.[viewport] ?? [];
   const first = blocks ? (blocks.desktop[0] ?? blocks.mobile[0] ?? null) : null;
-  const pageLabel = PAGE_TYPE_LABEL[page.type] ?? page.type;
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
   const size = pageSize(list);
   const colours = coloursOf(list);
@@ -154,7 +154,7 @@ export function PageInfoPanel({
         </dd>
         <dt className="text-muted-foreground">Page</dt>
         <dd className="min-w-0">
-          {pageLabel}
+          {pageLabel(page)}
           {page.title && <span className="block text-[12px] break-words text-muted-foreground">{page.title}</span>}
         </dd>
         <dt className="text-muted-foreground">Address</dt>

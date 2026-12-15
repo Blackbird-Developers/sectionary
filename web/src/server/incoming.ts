@@ -5,7 +5,9 @@ import { approveCapture, carriedLine, settleRetakes } from "@/server/recapture";
 import { OVERDUE_DAYS, openRetake, ReviewError, type Reviewer } from "@/server/reviews";
 import { shotOf, shotsOf, type StoredViewport } from "@/server/sites";
 import { contentChanged } from "@/server/content-version";
+import { NAMED, rowName } from "@/server/page-named";
 import { isIssue, takedownChecks, type CaptureKey, type ReviewCheck } from "@/lib/review-rules";
+import { BULK_PAGES } from "@/lib/incoming";
 import type {
   BulkOutcome, CaptureStatus, IncomingCut, IncomingDetail, IncomingFinding, IncomingOutcome, IncomingPage, IncomingPile, IncomingRun, IncomingStore, IncomingSummary, IncomingView,
 } from "@/lib/incoming";
@@ -74,7 +76,7 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
   if (!ids.length) return [];
   const [rows, found, diffs] = await Promise.all([
     sql`SELECT c.id, c.captured_at, c.created_at, c.import_run, c.review_status, c.reviewed_by, c.reviewed_at, c.review_note, c.desktop, c.mobile,
-        p.url, coalesce(c.incoming->'page'->>'type', p.type) AS type, coalesce(c.incoming->'page'->>'title', p.title) AS title, s.host,
+        p.url, coalesce(c.incoming->'page'->>'type', p.type) AS type, coalesce(c.incoming->'page'->>'title', p.title) AS title, s.host, ${NAMED(sql)} AS named,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=c.id) AS blocks, ${PILE(sql)} AS pile, p.live_capture_id=c.id AS is_live,
         c.review_status='pending' AND ${RETAKEN(sql)} AS retaken,
         l.id AS live_id, l.captured_at AS live_at, l.desktop AS live_desktop, l.mobile AS live_mobile,
@@ -103,8 +105,9 @@ async function pagesOf(sql: Sql, ids: string[]): Promise<IncomingPage[]> {
   const byId = new Map(rows.map((r) => {
     const d = diffBy.get(r.id as string);
     const own = findings.get(r.id as string) ?? [];
+    const named = rowName({ url: r.url, type: r.type, title: r.title, named: r.named });
     const page: IncomingPage = {
-      id: r.id as string, host: r.host as string, url: r.url as string, type: r.type as string, title: (r.title as string | null) ?? null,
+      id: r.id as string, host: r.host as string, url: r.url as string, type: r.type as string, name: named?.name ?? null, nameSource: named?.source ?? null, title: (r.title as string | null) ?? null,
       capturedAt: iso(r.captured_at)!, importedAt: iso(r.created_at)!, run: (r.import_run as string | null) ?? null,
       status: r.review_status as CaptureStatus, pile: r.pile as IncomingPile, retaken: r.retaken === true,
       findings: r.blocks === 0 ? [{ reviewId: null, blockId: null, issue: "blank", comment: "No blocks were captured on this page.", by: "incoming check", unsure: false }, ...own] : own,
@@ -331,36 +334,82 @@ export async function decideCapture(by: Person, id: string, input: Record<string
   return out;
 }
 
-/** How many captures one bulk request approves: each is its own transaction, and a request should answer in seconds. */
-const BULK = 150;
+/** How long after approving a person can take it back in one press. Later, each page is taken down with its reason (decideCapture). */
+const UNDO_HOURS = 1;
+
+/** The captures asked for, oldest first within a page (and its other addresses, pages.match_key), so the newest ends up live having replaced the rest. */
+async function chosen(sql: Sql, input: unknown): Promise<string[]> {
+  const ids = [...new Set(Array.isArray(input) ? input.filter((id): id is string => typeof id === "string" && UUID.test(id)) : [])];
+  if (!ids.length) throw new ReviewError("Say which pages.", 400, "BAD_REQUEST");
+  if (ids.length > BULK_PAGES) throw new ReviewError(`At most ${BULK_PAGES} pages at a time.`, 400, "BAD_REQUEST");
+  return (await sql`SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+    WHERE c.id=ANY(${pgArray(ids)}::uuid[]) ORDER BY s.host, p.match_key, c.captured_at`).map((r) => r.id as string);
+}
+
+/** The locks approveCapture and decideCapture take, page then store, held to the end of the transaction. */
+async function lockPage(tx: Sql, id: string): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtext(c.page_id::text)) FROM captures c WHERE c.id=${id}`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext('store ' || p.site_id::text)) FROM captures c JOIN pages p ON p.id=c.page_id WHERE c.id=${id}`;
+}
 
 /**
- * Approve the waiting pages nothing was found on, of one store or one harvest run: the "looks clean"
- * pile after a spot check. A batch per request; `left` says how many clean pages still wait, so the
- * screen asks again until none do. A page with a finding is never approved this way.
+ * Approve the pages ticked in the approve window: the "looks clean" pile of a store or a harvest run, after a look at
+ * them. Only the ones named, and each is checked again as it is approved: one decided meanwhile, or on which something
+ * was found since, is left as it is and said (`skipped`). Nothing else is approved.
  */
-export async function approveClean(by: Person, input: Record<string, unknown>): Promise<BulkOutcome> {
-  const run = typeof input.run === "string" ? input.run : null;
-  const host = text(input.host, 200).toLowerCase() || null;
-  if (run == null && !host) throw new ReviewError("Say what to approve: a store or a harvest run.", 400, "BAD_REQUEST");
+export async function approvePages(by: Person, input: Record<string, unknown>): Promise<BulkOutcome> {
   const sql = database();
-  // Oldest first within a page (and its other addresses, pages.match_key), so the newest ends up live having replaced the rest.
-  const clean = await sql`SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
-    WHERE c.review_status='pending' AND NOT (${FOUND(sql)} OR ${EMPTY(sql)} OR ${UNSURE(sql)})
-      ${run != null ? sql`AND coalesce(c.import_run, '')=${run}` : sql``} ${host ? sql`AND s.host=${host}` : sql``}
-    ORDER BY s.host, p.match_key, c.captured_at LIMIT ${BULK + 1}`;
-  const note = `Approved with the clean pages of ${host ?? `run "${run}"`}: nothing was found on it.`;
-  let approved = 0, live = 0;
-  for (const c of clean.slice(0, BULK)) {
-    const done = await sql.begin((tx) => approveCapture(tx, c.id as string, { label: by.label, id: by.id }, note));
-    if (!done || done.was === "approved") continue;
-    approved++;
-    if (done.live) live++;
+  const out: BulkOutcome = { done: [], live: 0, retired: 0, skipped: [] };
+  for (const id of await chosen(sql, input.ids)) {
+    const why = await sql.begin(async (tx): Promise<string | null> => {
+      await lockPage(tx as unknown as Sql, id);
+      const [c] = await tx`SELECT c.review_status AS status, ${PILE(tx as unknown as Sql)} AS pile FROM captures c WHERE c.id=${id}`;
+      if (c.status !== "pending") return c.status === "approved" ? "It was already approved." : "It was decided while you were looking.";
+      if (c.pile !== "clean") return "Something was found on it: look at it first.";
+      const done = (await approveCapture(tx, id, { label: by.label, id: by.id }, "Approved with other clean pages: nothing was found on it."))!;
+      out.done.push(id);
+      if (done.live) out.live++;
+      out.retired += done.retired.length;
+      return null;
+    });
+    if (why) out.skipped.push({ id, why });
   }
-  if (live) contentChanged(sql);
-  if (approved) rebuildDesignSoon();
-  const left = clean.length > BULK ? await sql`SELECT count(*)::int AS n FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
-    WHERE c.review_status='pending' AND NOT (${FOUND(sql)} OR ${EMPTY(sql)} OR ${UNSURE(sql)})
-      ${run != null ? sql`AND coalesce(c.import_run, '')=${run}` : sql``} ${host ? sql`AND s.host=${host}` : sql``}`.then((r) => r[0].n as number) : 0;
-  return { approved, live, left, note: approved ? `Approved ${approved} clean page${approved === 1 ? "" : "s"}: ${live} now shown.` : "Nothing clean was waiting there." };
+  if (out.live) contentChanged(sql);
+  if (out.done.length) rebuildDesignSoon();
+  return out;
+}
+
+/**
+ * Take back an approval: the pages go back in Incoming, and users see what they saw before (the page's older approved
+ * capture, the store's older pages it replaced, or no page). Only this person's own approvals of the last hour.
+ * Flags that moved to the new capture's blocks when it was approved stay on them, as after any takedown, so such a page
+ * comes back under "Problems found". Nothing that was hidden on the older capture shows again: its blocks stayed hidden.
+ */
+export async function undoApprovals(by: Person, input: Record<string, unknown>): Promise<BulkOutcome> {
+  const sql = database();
+  const out: BulkOutcome = { done: [], live: 0, retired: 0, skipped: [] };
+  let shown = false;
+  // The newest first: the reverse of how they went live.
+  for (const id of (await chosen(sql, input.ids)).reverse()) {
+    const why = await sql.begin(async (tx): Promise<string | null> => {
+      await lockPage(tx as unknown as Sql, id);
+      const [c] = await tx`SELECT c.page_id, c.review_status AS status, c.reviewed_by_id AS by_id, c.reviewed_at > now() - make_interval(hours => ${UNDO_HOURS}) AS recent, p.live_capture_id=c.id AS live
+        FROM captures c JOIN pages p ON p.id=c.page_id WHERE c.id=${id}`;
+      if (c.status !== "approved") return "It is not approved any more.";
+      if (c.by_id !== by.id) return "Someone else approved it.";
+      if (c.recent !== true) return "It was approved over an hour ago: take it down from the Approved tab.";
+      await tx`SELECT set_capture_status(${id}::uuid, 'pending', ${by.label}::text, ${by.id}::uuid, NULL)`;
+      // The retakes it answered are undecided again (migration 0029).
+      await settleRetakes(tx, id, "reopened");
+      // Boards go back to the blocks users see now (migration 0045).
+      await tx`SELECT follow_board_items(${c.page_id as string}::uuid)`;
+      if (c.live === true) shown = true;
+      out.done.push(id);
+      return null;
+    });
+    if (why) out.skipped.push({ id, why });
+  }
+  if (shown) contentChanged(sql);
+  if (out.done.length) rebuildDesignSoon();
+  return out;
 }

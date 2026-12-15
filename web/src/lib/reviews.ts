@@ -130,7 +130,7 @@ export type SiteQueueItem = {
 };
 export type SiteQueueCounts = Record<SiteQueueSource, number>;
 /** A block of a site that can show on the wall, as the picker draws it. */
-export type SiteBlock = { id: string; type: string; viewport: string; pageUrl: string; pageType: string; thumb: string | null; src: string | null; w: number; h: number; bg: string };
+export type SiteBlock = { id: string; type: string; viewport: string; pageUrl: string; pageType: string; /** What the page is when its type does not say (lib/page-names.ts). */ pageName?: string; thumb: string | null; src: string | null; w: number; h: number; bg: string };
 /** `action`: "hide" from the wall (every block, or only those in `blocks`), "retake" every page, or "show" to bring a hidden site back. */
 export type NewSiteReview = { host: string; /** A page's URL: the review is about that one page of the site. */ page?: string; verdict?: SiteVerdict; action?: SiteAction | "show"; blocks?: string[]; issue?: string | null; comment?: string;
   /** With a retake of the whole site: how far it reaches (lib/review-rules.ts, RETAKE_REACH). */

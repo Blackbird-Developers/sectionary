@@ -126,6 +126,8 @@ try {
   const sitePageRoute = await import("@/app/api/sites/[host]/page/route");
   const incomingRoute = await import("@/app/api/reviews/incoming/route");
   const incomingOneRoute = await import("@/app/api/reviews/incoming/[id]/route");
+  const pageNamesRoute = await import("@/app/api/reviews/page-names/route");
+  const storeRoute = await import("@/app/api/sites/[host]/route");
   const mcpData = await import("@/server/mcp/data");
   const design = await import("@/server/design");
   // Public answers are kept by URL (server/response-cache.ts) and the Flows order for five minutes: every look below asks afresh.
@@ -190,11 +192,12 @@ try {
   const refused: number[] = [];
   for (const cookie of [undefined, customer]) {
     refused.push((await incomingRoute.GET(req("/api/reviews/incoming", { cookie }))).status, (await incomingRoute.GET(req("/api/reviews/incoming?summary=1", { cookie }))).status,
-      (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision: "approve-clean", run: gate.run } }))).status,
+      (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision: "approve-pages", ids: [waitingId] } }))).status,
+      (await pageNamesRoute.POST(req("/api/reviews/page-names", { method: "POST", cookie, json: { host: probe.host, url: probe.url, name: "landing" } }))).status,
       (await incomingOneRoute.GET(req(`/api/reviews/incoming/${waitingId}`, { cookie }), ctx({ id: waitingId }))).status,
       (await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${waitingId}`, { method: "PATCH", cookie, json: { decision: "approve" } }), ctx({ id: waitingId }))).status);
   }
-  check("signed out, and signed in without is_staff, every incoming route answers 404 and approves nothing", refused.length === 10 && refused.every((code) => code === 404) && (await statuses()) === statusesBefore, refused.join(" "));
+  check("signed out, and signed in without is_staff, every incoming route answers 404 and approves nothing", refused.length === 12 && refused.every((code) => code === 404) && (await statuses()) === statusesBefore, refused.join(" "));
   res23 = await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${waitingId}`, { method: "PATCH", cookie: staff, json: { decision: "approve" }, headers: { "sec-fetch-site": "cross-site" } }), ctx({ id: waitingId }));
   check("an approval sent from another site is refused", res23.status === 404 && (await statuses()) === statusesBefore, String(res23.status));
 
@@ -272,12 +275,56 @@ try {
   // The clean pile in one go, a store or a run at a time; a page with a finding is left for a person.
   listed23 = await incoming("?pile=clean&limit=50");
   const cleanStore = (listed23.items as Listed[]).find((i) => i.host !== probe.host);
-  let bulk = await (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie: staff, json: { decision: "approve-clean", host: cleanStore?.host } }))).json();
-  check("the clean pages of one store are approved in one go", Boolean(cleanStore) && bulk.approved === cleanStore!.pages.length && bulk.left === 0, JSON.stringify(bulk));
-  bulk = await (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie: staff, json: { decision: "approve-clean", run: gate.run } }))).json();
+  type Bulk = { done: string[]; live: number; retired: number; skipped: { id: string; why: string }[]; code?: string };
+  const bulkOf = async (decision: string, ids: unknown, cookie = staff): Promise<Bulk> =>
+    (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision, ids } }))).json();
+  const captureStatus = async (id: string) => (await one<{ s: string }>("SELECT review_status AS s FROM captures WHERE id=$1", [id]))!.s;
+  // The approve window: only the ticked pages, each checked again; what is not clean, or was decided meanwhile, is left and said.
+  const ofStore = cleanStore!.pages.map((p) => p.id);
+  const withFinding = (await incoming("?pile=problems&limit=50")).items[0].pages[0].id as string;
+  let bulk = await bulkOf("approve-pages", [ofStore[0], withFinding, waitingId]);
+  check("the approve window approves the ticked pages only: the store's others wait, a page with a finding and one already approved are left and said",
+    same(bulk.done, [ofStore[0]]) && bulk.live === 1 && bulk.skipped.length === 2 && bulk.skipped.every((x) => x.why.length > 10) && (await captureStatus(withFinding)) === "pending"
+    && (await Promise.all(ofStore.slice(1).map(captureStatus))).every((x) => x === "pending"), JSON.stringify(bulk));
+  const refusedBulk = [await bulkOf("approve-pages", []), await bulkOf("approve-pages", "all"), await bulkOf("approve-pages", Array.from({ length: 41 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`)), await bulkOf("approve-clean", ofStore)];
+  check("no pages, too many at once, and the old approve-all are refused", refusedBulk.every((x) => x.code === "BAD_REQUEST"), JSON.stringify(refusedBulk));
+  // Undo: the caller's own approvals of the last hour, back in Incoming and off the site.
+  const homesSeen = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE live_capture_id IS NOT NULL"))!.n;
+  const liveBefore = await homesSeen();
+  await local.db.query("UPDATE captures SET reviewed_at = now() - interval '2 hours' WHERE id=$1", [waitingId]);
+  let undo = await bulkOf("undo-approve", [ofStore[0], waitingId, withFinding]);
+  check("Undo takes back this person's approval: the page waits again and users do not see it; an older approval and a page never approved are left and said",
+    same(undo.done, [ofStore[0]]) && undo.skipped.length === 2 && (await captureStatus(ofStore[0])) === "pending" && (await captureStatus(waitingId)) === "approved" && (await homesSeen()) === liveBefore - 1, JSON.stringify(undo));
+  bulk = await bulkOf("approve-pages", ofStore);
+  await local.db.query("UPDATE captures SET reviewed_by_id = NULL, reviewed_by = 'someone.else@blimp.test' WHERE id=$1", [ofStore[0]]);
+  undo = await bulkOf("undo-approve", [ofStore[0]]);
+  check("and never someone else's", bulk.done.length === ofStore.length && bulk.skipped.length === 0 && undo.done.length === 0 && undo.skipped.length === 1 && (await captureStatus(ofStore[0])) === "approved", JSON.stringify({ bulk, undo }));
+  const rest = ((await incoming(`?pile=clean&limit=50&run=${encodeURIComponent(gate.run)}`)).items as Listed[]).flatMap((i) => i.pages.map((p) => p.id));
+  let approvedHere = 0;
+  for (let i = 0; i < rest.length; i += 40) approvedHere += (await bulkOf("approve-pages", rest.slice(i, i + 40))).done.length;
   summary23 = await incoming("?summary=1");
-  check("then the clean pages of the whole run; the pages with findings still wait for a person", bulk.approved > 0 && bulk.left === 0 && summary23.clean === 0 && summary23.waiting === summary23.problems
-    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM captures WHERE review_status='approved' AND review_note LIKE 'Approved with the clean pages of %'"))!.n === bulk.approved + cleanStore!.pages.length, JSON.stringify({ bulk, summary23 }));
+  check("then the clean pages of the whole run; the pages with findings still wait for a person", rest.length > 0 && approvedHere === rest.length && summary23.clean === 0 && summary23.waiting === summary23.problems, JSON.stringify({ rest: rest.length, approvedHere, summary23 }));
+
+  // What a page is called (migration 0052): set in Incoming, seen on the store's page and its blocks, kept for the next capture, and given back.
+  const nameIt = async (name: unknown) => pageNamesRoute.POST(req("/api/reviews/page-names", { method: "POST", cookie: staff, json: { host: probe.host, url: probe.url, name } }));
+  const contentVersion = await import("@/server/content-version");
+  const named = async () => {
+    // The store's page is answered from memory until the change is counted: every server reads the count within seconds, this one now.
+    await contentVersion.checkContent((await import("@/server/db")).database());
+    const pages = ((await (await storeRoute.GET(req(`/api/sites/${probe.host}`), ctx({ host: probe.host }))).json()).pages as { url: string; name?: string }[]);
+    const block = await (await blockRoute.GET(req(`/api/blocks/${probe.id}`), ctx({ id: probe.id }))).json();
+    return [pages.find((p) => p.url === probe.url)?.name ?? null, block.pageName ?? null];
+  };
+  const typeOf = (await one<{ type: string }>("SELECT p.type FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2", [probe.host, probe.url]))!.type;
+  const unnamed = await named();
+  const gave = await (await nameIt("landing")).json();
+  const whileNamed = await named();
+  const kept = await one<{ name: string; source: string; was: string | null; set_by: string }>("SELECT n.name, n.source, n.was, n.set_by FROM page_names n JOIN sites s ON s.id=n.site_id WHERE s.host=$1", [probe.host]);
+  const back = await (await nameIt(null)).json();
+  check("a name given in Incoming shows on the store's page and its blocks, is kept with who gave it and what Blimp had said, and can be given back",
+    gave.name === "landing" && gave.source === "person" && same(whileNamed, ["landing", "landing"]) && kept?.source === "person" && kept.was === typeOf && back.source === null && same(await named(), unnamed)
+    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM page_names"))!.n === 0, JSON.stringify({ unnamed, gave, whileNamed, kept, back }));
+  check("a name that is not one of the list is refused", (await nameIt("Landing Page!")).status === 400 && (await nameIt(7)).status === 400);
   check("a bulk approval names no page with a finding", (await one<{ n: number }>(
     "SELECT count(*)::int AS n FROM captures c WHERE c.review_status='approved' AND EXISTS (SELECT 1 FROM blocks b JOIN block_reviews r ON r.block_id=b.id WHERE b.capture_id=c.id AND r.status='open') AND c.id<>$1", [waitingId]))!.n === 0);
   // A person approves the rest page by page (the flags on their blocks stay in the review queue).

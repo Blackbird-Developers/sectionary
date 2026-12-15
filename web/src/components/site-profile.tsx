@@ -22,7 +22,8 @@ import { SaveToBoard } from "@/components/save-to-board";
 import { FollowButton } from "@/components/follow-button";
 import { SiteFlagControl } from "@/components/site-flag";
 import { samePage, useWaitingRetakes, WaitingRetakeBadge } from "@/components/later-retakes";
-import { PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import type { Block } from "@/lib/blocks";
+import { asPage, pageLabel } from "@/lib/page-names";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { CartRevealScope, CartVeil, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage, SiteView } from "@/lib/site-profile";
@@ -425,7 +426,7 @@ function SimilarPages({ pages, onOpen }: { pages: SimilarPage[]; onOpen: (page: 
             onClick={() => onOpen(page, store.host)}
             onPointerEnter={() => preloadCapture(page.desktop ?? page.mobile)}
             onFocus={() => preloadCapture(page.desktop ?? page.mobile)}
-            aria-label={`${PAGE_TYPE_LABEL[page.type] ?? page.type} page from ${store.host}`}
+            aria-label={`${asPage(page)} from ${store.host}`}
             className="group block w-full overflow-hidden rounded-xl border border-white/10 bg-card text-left outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <PageThumb page={page} host={store.host} />
@@ -460,7 +461,7 @@ function PageCard({ page, host, busy, waiting = false, onOpen }: { page: Profile
       <span className="flex flex-col gap-0.5 border-t px-2.5 py-2">
         <span className="flex items-baseline gap-2">
           <span className="text-[13px] font-medium">
-            {PAGE_TYPE_LABEL[page.type] ?? page.type}
+            {pageLabel(page)}
             <span className="sr-only"> page,</span>
           </span>
           <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{page.blockCount} blocks</span>

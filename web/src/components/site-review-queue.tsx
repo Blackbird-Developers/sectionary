@@ -23,7 +23,7 @@ import { SingleBlockReview } from "@/components/review-queue";
 import { pokeLaterRetakes } from "@/components/later-retakes";
 import { ReviewingAbout } from "@/components/review-about";
 import { retakeWhenStep } from "@/components/retake-when";
-import { PAGE_TYPE_LABEL } from "@/lib/blocks";
+import { asPage, asPageInWords, pageLabel } from "@/lib/page-names";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { isSiteIssue, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, type RetakeReach, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
 import { setSiteFlagged, siteReviewApi, type SiteQueueCounts, type SiteQueueItem, type SiteQueueSource, type SiteReviewOutcome } from "@/lib/reviews";
@@ -730,7 +730,7 @@ function Verdict({
         )}
         {flaggedPage && (
           <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">
-            <span className="font-medium">This flag is about one page:</span> {PAGE_TYPE_LABEL[flaggedPage.type] ?? flaggedPage.type}{" "}
+            <span className="font-medium">This flag is about one page:</span> {pageLabel(flaggedPage)}{" "}
             <span className="font-mono text-[11px]">{pathOf(flaggedPage.url)}</span>. Hide and Retake act on that page only{explorable ? "; More pages, Landing pages and Whole site look for new pages from it" : ""}.
           </p>
         )}
@@ -863,12 +863,12 @@ function Pages({
   /** A page's picture, as a button that opens the page whole. */
   const picture = (p: SiteQueueItem["pages"][number]) => {
     const shot = p.desktop ?? p.mobile;
-    const name = `${PAGE_TYPE_LABEL[p.type] ?? p.type} page`;
+    const name = asPage(p);
     return (
       <button
         type="button"
         onClick={() => onOpenPage(p.url)}
-        aria-label={`Open the ${name.toLowerCase()} whole`}
+        aria-label={`Open the ${asPageInWords(p)} whole`}
         title="Open this page whole. You can hide or retake just this page there"
         className="group/page relative block w-full cursor-zoom-in overflow-hidden rounded-lg border bg-card outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring"
         style={{ aspectRatio: "4 / 5" }}
@@ -949,7 +949,7 @@ function Pages({
                     {/* Opens the page whole, over the review: nothing here leaves it. */}
                     {picture(p)}
                     <p className="flex items-baseline justify-between gap-2 px-0.5 text-[12px]">
-                      <span className="font-medium">{PAGE_TYPE_LABEL[p.type] ?? p.type}</span>
+                      <span className="font-medium">{pageLabel(p)}</span>
                       <span className="truncate text-muted-foreground">
                         {p.blocks} blocks{p.capturedAt ? ` · ${day(p.capturedAt)}` : ""}
                       </span>
@@ -972,7 +972,7 @@ function Pages({
                     {/* Opens the page whole, over the review. (It used to be a link that left the review for the site's page.) */}
                     {picture(p)}
                     <p className="px-0.5 text-[12px]">
-                      <span className="font-medium">{PAGE_TYPE_LABEL[p.type] ?? p.type}</span>
+                      <span className="font-medium">{pageLabel(p)}</span>
                       <span className="text-muted-foreground">
                         {" "}
                         · {p.blocks} blocks{p.capturedAt ? ` · ${day(p.capturedAt)}` : ""}

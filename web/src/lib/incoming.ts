@@ -1,5 +1,6 @@
 import type { ReviewCheck } from "@/lib/review-rules";
 import type { Block } from "@/contracts/block";
+import type { NameSource, PageName } from "@/lib/page-names";
 
 // Incoming approval (block-review brief section 8, migration 0026): what /review/incoming shows and
 // asks. A capture is one page of one harvest; it waits here until a staff member approves it, and
@@ -22,6 +23,8 @@ export type IncomingPage = {
   /** The capture's id. */
   id: string;
   host: string; url: string; type: string; title: string | null;
+  /** What the page is when its type does not say (lib/page-names.ts), and whose word that is; null when nobody knows. */
+  name: PageName | null; nameSource: NameSource | null;
   capturedAt: string; importedAt: string; run: string | null;
   status: CaptureStatus; pile: IncomingPile; findings: IncomingFinding[];
   /** The crawler's answer to a retake of the page that nobody has judged yet (waiting pages only). */
@@ -70,7 +73,12 @@ export type IncomingDecision =
   /** Put a rejected capture, or one sent for a retake, back in the pile. */
   | { decision: "reopen" };
 export type IncomingOutcome = { id: string; status: CaptureStatus; was: CaptureStatus; live: boolean; note: string; checks: ReviewCheck[] };
-export type BulkOutcome = { approved: number; live: number; left: number; note: string };
+/** Pages one request approves or takes back, at most: each is its own transaction, and a request should answer in seconds. The approve window sends more than that in turns. */
+export const BULK_PAGES = 40;
+/** What a request of the approve window did: the captures approved (or taken back), how many of them users see now, how many older pages of their stores they replaced, and the ones left as they were, with why. */
+export type BulkOutcome = { done: string[]; live: number; retired: number; skipped: { id: string; why: string }[] };
+/** A page's name after someone set it, or gave it back to Blimp (server/page-names.ts). */
+export type NamedPage = { host: string; url: string; name: PageName | null; source: NameSource | null; live: boolean };
 
 /** An error from /api/reviews/incoming, with the checks that need a confirmation when code is CONFIRM_REQUIRED. */
 export class IncomingApiError extends Error {
@@ -96,9 +104,23 @@ export const incomingApi = {
   list: (params: URLSearchParams) => call<{ items: IncomingStore[]; total: number; pages: number }>(`/api/reviews/incoming?${params}`),
   detail: (id: string) => call<IncomingDetail>(`/api/reviews/incoming/${id}`),
   decide: (id: string, body: IncomingDecision) => call<IncomingOutcome>(`/api/reviews/incoming/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  /** Approve the clean waiting pages of one store or one run, a batch at a time: `left` says how many remain. */
-  approveClean: (body: { run?: string; host?: string }) => call<BulkOutcome>("/api/reviews/incoming", { method: "POST", body: JSON.stringify({ decision: "approve-clean", ...body }) }),
+  /** Approve these clean waiting pages, or take such an approval back within the hour. At most BULK_PAGES at a time. */
+  approvePages: (ids: string[]) => call<BulkOutcome>("/api/reviews/incoming", { method: "POST", body: JSON.stringify({ decision: "approve-pages", ids }) }),
+  undoApprovals: (ids: string[]) => call<BulkOutcome>("/api/reviews/incoming", { method: "POST", body: JSON.stringify({ decision: "undo-approve", ids }) }),
+  /** Call a page something else, on every later capture too; null gives it back to Blimp. */
+  namePage: (page: { host: string; url: string }, name: PageName | null) => call<NamedPage>("/api/reviews/page-names", { method: "POST", body: JSON.stringify({ host: page.host, url: page.url, name }) }),
 };
 
 export const PILE_LABEL: Record<IncomingPile, string> = { problems: "Problems found", unsure: "AI unsure", clean: "Looks clean" };
 export const STATUS_WORD: Record<CaptureStatus, string> = { pending: "Waiting", approved: "Approved", rejected: "Rejected", retake: "Sent for a retake" };
+
+export const dateOf = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+export const pathOf = (url: string) => { try { const u = new URL(url); return u.pathname + u.search || "/"; } catch { return url; } };
+export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
+/** What a page is against what users see now, in a line. */
+export function against(p: IncomingPage): string {
+  if (p.isLive) return "Live now";
+  if (!p.live) return "New page";
+  const d = p.diff;
+  return `Replaces the capture of ${dateOf(p.live.capturedAt)}${d ? ` · ${d.added} added, ${d.removed} removed, ${d.changed} changed` : ""}`;
+}

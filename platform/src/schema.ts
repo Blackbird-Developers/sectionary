@@ -200,6 +200,14 @@ export const captureRecipes = pgTable("capture_recipes", {
   fromReview: uuid("from_review").references(() => blockReviews.id, { onDelete: "set null" }), ...timestamps,
 }, (t) => [uniqueIndex("capture_recipes_key_uidx").on(t.host, sql`coalesce(${t.pageType}, '')`)]);
 
+// What a page is called (migration 0052): a person's name for it, or Claude's where its address and title say nothing
+// (web/src/lib/page-names.ts). One per page as users see it (pages.match_key).
+export const pageNames = pgTable("page_names", {
+  siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }), matchKey: text("match_key").notNull(),
+  name: text("name").notNull(), source: text("source").notNull(), was: text("was"), wasSource: text("was_source"),
+  setBy: text("set_by").notNull(), setById: uuid("set_by_id"), ...timestamps,
+}, (t) => [primaryKey({ columns: [t.siteId, t.matchKey] }), index("page_names_person_idx").on(t.updatedAt.desc()).where(sql`source = 'person'`)]);
+
 // The review learner's runs and lessons (migration 0024). One daily row per day; the newest 'done' row's lessons are the current ones.
 export const learnerRuns = pgTable("learner_runs", {
   id: uuid("id").primaryKey().defaultRandom(), day: date("day").notNull().default(sql`(now() AT TIME ZONE 'UTC')::date`),

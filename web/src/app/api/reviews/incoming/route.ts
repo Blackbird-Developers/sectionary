@@ -1,5 +1,5 @@
 import { apiError } from "@/server/db";
-import { approveClean, incomingList, incomingSummary } from "@/server/incoming";
+import { approvePages, incomingList, incomingSummary, undoApprovals } from "@/server/incoming";
 import { reviewErrorResponse } from "@/server/reviews";
 import { fromAnotherSite, notStaff, staffFor } from "@/server/staff";
 import { INCOMING_PILES, type CaptureStatus, type IncomingPile } from "@/lib/incoming";
@@ -31,16 +31,19 @@ export async function GET(request: Request) {
 }
 
 /**
- * POST /api/reviews/incoming · staff only. `{ decision: "approve-clean", run? | host? }`: approve the
- * waiting pages of one store or one harvest run that nothing was found on, a batch per request
- * (`left` says how many remain). A page with a finding is never approved this way.
+ * POST /api/reviews/incoming · staff only. What the approve window sends, at most 40 captures at a time:
+ * `{ decision: "approve-pages", ids }` approves those waiting pages, each checked again (one with a finding, or
+ * decided meanwhile, is never approved this way); `{ decision: "undo-approve", ids }` takes the caller's own
+ * approvals of the last hour back to Incoming. Answers `{ done, live, retired, skipped: [{ id, why }] }`.
  */
 export async function POST(request: Request) {
   try {
     const staff = await staffFor(request);
     if (!staff || fromAnotherSite(request)) return notStaff();
+    const headers = { "cache-control": "no-store" };
     const body = await request.json().catch(() => ({}));
-    if (!body || typeof body !== "object" || body.decision !== "approve-clean") return Response.json({ error: "Unknown decision.", code: "BAD_REQUEST" }, { status: 400, headers: { "cache-control": "no-store" } });
-    return Response.json(await approveClean({ kind: "person", id: staff.id, label: staff.email }, body), { headers: { "cache-control": "no-store" } });
+    const decide = body?.decision === "approve-pages" ? approvePages : body?.decision === "undo-approve" ? undoApprovals : null;
+    if (!decide) return Response.json({ error: "Unknown decision.", code: "BAD_REQUEST" }, { status: 400, headers });
+    return Response.json(await decide({ kind: "person", id: staff.id, label: staff.email }, body), { headers });
   } catch (error) { return reviewErrorResponse(error) ?? apiError(error); }
 }

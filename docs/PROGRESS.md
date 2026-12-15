@@ -7,6 +7,43 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-15 (late) · Ben (with Claude)
+
+**Pages have names, clean pages are approved in a window with Undo, and public
+lists are never a day old.** Three things Ben met on ouraring.com: 11 of its 12
+pages said "Other", "Approve 12 clean pages" was a browser pop-up that approved
+legal notices with the rest, and the store still showed one page after he had
+approved twelve.
+
+- Names (web/src/lib/page-names.ts): About us, How it works, Size guide, Team,
+  Legal and so on, for pages whose type is `page` or `other`. `pages.type` is
+  untouched, so the crawler, flows, benchmarks and the wall's filters work as
+  before. A person's name wins, then the rule on the address and title, then
+  Claude's, then the type.
+- A person sets a name in Incoming's side panel. It is kept by store and
+  address (`page_names`, migration 0052), so a new capture keeps it, and
+  "Use Blimp's own name" gives it back.
+- `npm run name-pages` (platform) asks Claude about the pages no rule names,
+  with the team's latest corrections as examples. It sends our own record of
+  the page, never a picture and never customers' words. It runs after a site
+  retake that looked for new pages, when the task has the key. `--dry-run`
+  prints the price: 21 pages on 15 Dec, about 6 cents.
+- Incoming's approve window (components/incoming-approve.tsx) shows every clean
+  page of the store or run. Legal and company pages start unticked, only
+  ticked pages go live, and Undo takes them back for an hour
+  (`approve-pages` and `undo-approve` replace `approve-clean`).
+- `PUBLIC_CACHE` is `max-age=60, s-maxage=60`. The day of
+  `stale-while-revalidate` let browsers and the CDN show a list from yesterday
+  once more after an approval; now a change shows within about a minute. Once
+  a minute, one visitor per list waits for a fresh answer.
+- A store's "similar pages" match on the name, and an unnamed page has none.
+- Deleting a folder asks in Blimp's own window too.
+
+**Order:** migration 0052 goes to production before the merge. Page and block
+queries read `page_names`, and the merge also builds the crawler's image, whose
+retakes write it. Waiting on Buna for platform/ and web/src/server, and on Leke for
+the components. Not done: the Blocks page filter still works by type.
+
 ## 2026-12-15 (evening) · Ben (with Claude)
 
 **Merged crawler fixes reach page retakes by themselves, a site retake says how

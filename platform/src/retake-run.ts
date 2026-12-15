@@ -16,7 +16,8 @@
 //      records everything a page can show (RETAKE_CLIPS): clips of what moves, sliders, videos, the product page's
 //      gallery and options, an FAQ, hovers, quick views and filters, and waits for each block to load;
 //   3. uploads the pictures (image-process) and imports the folder only (import --run "Retakes <day>"); the import
-//      closes the retakes, and each job ends done with its new capture, which waits in Incoming.
+//      closes the retakes, and each job ends done with its new capture, which waits in Incoming. Before that, the new
+//      pages a site's retake found are named (name-pages) where their address and title do not say what they are.
 // Then it waits up to --linger seconds for the next retake before ending, so a reviewer who presses Retake page on
 // a few pages in a row gets one run. A heartbeat every 20 seconds tells the dispatcher it is alive.
 // Environment: DATABASE_URL (platform/.env, or the task's secret).
@@ -194,6 +195,14 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
   await setJobs(sql, left().map((j) => j.id), { state: "importing", etaSeconds: ESTIMATE.importSeconds });
   code = await steps([{ name: "import", args: [folder, "--run", runLabel(now)], folder: "platform" }]);
   if (code !== 0) return failAll(`The import ended with exit code ${code}.`);
+
+  // What the new pages are called, for those whose address and title do not say (name-pages.ts). Only a name: whatever
+  // goes wrong here, the captures are in and the retakes are done.
+  if (explored.size && process.env.ANTHROPIC_API_KEY?.trim()) {
+    const hosts = [...new Set(left().map((j) => j.host))];
+    code = await steps([{ name: "name-pages", args: ["--host", hosts.join(",")], folder: "platform" }]);
+    if (code !== 0) console.error(`name-pages ended with exit code ${code}: the pages it did not name show as Other until it runs again.`);
+  }
 
   for (const job of left()) {
     const at = capturedAtIn(folder, job.host, job.url);

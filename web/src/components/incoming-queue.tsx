@@ -5,6 +5,8 @@ import { ArrowLeft, ArrowRight, Check, RotateCcw, Undo2, X } from "lucide-react"
 import type { Block } from "@/contracts/block";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { Select } from "@/components/ui/select";
+import { ApprovedBar, ApproveWindow, type ApproveResult, type ApproveScope } from "@/components/incoming-approve";
 import { BlockCompare, matchCut } from "@/components/block-compare";
 import { FlagControl } from "@/components/flag-control";
 import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
@@ -17,9 +19,10 @@ import { AboutBadge, ReviewingAbout } from "@/components/review-about";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { issueLabel } from "@/lib/review-rules";
+import { asPage, isPageName, PAGE_NAMES, pageLabel, UNNAMED_TYPES, type PageName } from "@/lib/page-names";
 import {
-  incomingApi, IncomingApiError, INCOMING_PILES, PILE_LABEL, STATUS_WORD,
-  type CaptureStatus, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView,
+  against, count, dateOf as date, pathOf, incomingApi, IncomingApiError, INCOMING_PILES, PILE_LABEL, STATUS_WORD,
+  type CaptureStatus, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView, type NamedPage,
 } from "@/lib/incoming";
 
 /**
@@ -51,10 +54,7 @@ const PILE_CARDS: Record<PileKey, Pile<PileKey>> = {
 };
 const BACK_ABOUT = "Pages the crawler captured again after a retake. Approve one if the retake fixed the page. Retake it again if not: after 2 tries it waits for a person in Retakes.";
 const STORES = 12;
-const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const daysSince = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
-const pathOf = (url: string) => { try { const u = new URL(url); return u.pathname + u.search || "/"; } catch { return url; } };
-const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 
 export function IncomingQueue() {
   const [summary, setSummary] = useState<IncomingSummary | null>(null);
@@ -74,7 +74,9 @@ export function IncomingQueue() {
   const [openId, setOpenId] = useState<string | null>(null);
   /** What was decided in this sitting, by capture: the card says so until the list is asked again. */
   const [results, setResults] = useState<Record<string, IncomingOutcome>>({});
-  const [bulk, setBulk] = useState<{ busy: boolean; said: string | null }>({ busy: false, said: null });
+  /** The approve window: the store or run it is open on, and what its last approval did. */
+  const [approving, setApproving] = useState<ApproveScope | null>(null);
+  const [approved, setApproved] = useState<ApproveResult | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   const refreshSummary = useCallback(() => incomingApi.summary().then((s) => {
@@ -114,23 +116,11 @@ export function IncomingQueue() {
     pokeReviewSteps();
   };
 
-  /** Approve every clean page of a store or of the run shown, a batch per request until none is left. */
-  const approveClean = async (scope: { host?: string; run?: string }, n: number) => {
-    const what = scope.host ?? (scope.run ? `run “${scope.run}”` : "this run");
-    if (!window.confirm(`Approve ${count(n, "clean page")} of ${what}? Users will see them.`)) return;
-    setBulk({ busy: true, said: null });
-    let approved = 0, live = 0;
-    try {
-      for (;;) {
-        const r = await incomingApi.approveClean(scope);
-        approved += r.approved; live += r.live;
-        setBulk({ busy: true, said: `Approved ${approved.toLocaleString("en-GB")} so far…` });
-        if (r.left === 0 || r.approved === 0) break;
-      }
-      setBulk({ busy: false, said: `Approved ${count(approved, "clean page")} of ${what}: ${live.toLocaleString("en-GB")} now shown. The wall follows within about ten minutes.` });
-    } catch (e) {
-      setBulk({ busy: false, said: `Stopped after ${approved}: ${(e as Error).message}` });
-    }
+  /** A page named by a person: on its card, its panel and any other capture of it in the list. */
+  const onNamed = (named: NamedPage) => setStores((have) => have.map((s) => (s.host !== named.host ? s : {
+    ...s, pages: s.pages.map((p) => (p.url === named.url ? { ...p, name: named.name, nameSource: named.source } : p)),
+  })));
+  const reload = () => {
     void refreshSummary();
     pokeReviewSteps();
     setAttempt((x) => x + 1);
@@ -178,9 +168,9 @@ export function IncomingQueue() {
               {pile === "back" ? BACK_ABOUT : PILE_ABOUT[pile]}{runs.length === 1 && <> Harvest run: <span className="text-foreground">{runs[0].run || "no run"}</span>.</>}
             </p>
             {pile === "clean" && cleanHere > 0 && (
-              <Button size="sm" disabled={bulk.busy} onClick={() => void approveClean(run != null ? { run } : runs.length === 1 ? { run: runs[0].run } : {}, cleanHere)}
-                title={run == null && runs.length > 1 ? "Pick a harvest run first" : undefined} className={cn(run == null && runs.length > 1 && "pointer-events-none opacity-50")}>
-                <Check /> Approve {cleanHere === 1 ? "the 1 clean page" : `all ${cleanHere.toLocaleString("en-GB")} clean pages`} of {run != null || runs.length === 1 ? "this run" : "a run"}
+              <Button size="sm" disabled={run == null && runs.length > 1} title={run == null && runs.length > 1 ? "Pick a harvest run first" : undefined}
+                onClick={() => { const of = run ?? runs[0].run; setApproving({ run: of, label: of ? `run “${of}”` : "this run" }); }}>
+                <Check /> Approve clean pages of {run != null || runs.length === 1 ? "this run" : "a run"}
               </Button>
             )}
           </div>
@@ -191,7 +181,7 @@ export function IncomingQueue() {
             : `Pages ${view === "rejected" ? "rejected" : "sent for a retake"} in the last fortnight, newest first. None of them is shown to users. One decided by mistake can be put back in the pile.`}
         </p>
       )}
-      {bulk.said && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-[13px]">{bulk.said}</p>}
+      {approved && <ApprovedBar key={approved.done[0] ?? "none"} result={approved} onUndone={reload} onClose={() => setApproved(null)} />}
 
       {error ? (
         <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-6 text-[13px]">
@@ -216,8 +206,8 @@ export function IncomingQueue() {
                   {s.newStore && <Chip tone="new">New store</Chip>}
                   <span className="text-[12px] text-muted-foreground">{count(s.pages.length, "page")}</span>
                   {view === "pending" && clean > 0 && (
-                    <Button size="sm" variant="outline" className="ml-auto" disabled={bulk.busy} onClick={() => void approveClean({ host: s.host }, clean)}>
-                      <Check /> Approve its {count(clean, "clean page")}
+                    <Button size="sm" variant="outline" className="ml-auto" onClick={() => setApproving({ host: s.host, label: s.host })}>
+                      <Check /> Approve its clean pages
                     </Button>
                   )}
                 </div>
@@ -234,9 +224,10 @@ export function IncomingQueue() {
       <Dialog open={at >= 0} onClose={() => setOpenId(null)} label="Incoming page" className="h-[94dvh] w-[min(96vw,1500px)] max-w-none overflow-hidden p-0">
         {at >= 0 && (
           <Decide key={pages[at].id} page={pages[at]} result={results[pages[at].id]} position={`${at + 1} of ${pages.length}`} ends={{ first: at === 0, last: at === pages.length - 1 }}
-            onMove={move} onDecided={(o) => { onDecided(o); }} />
+            onMove={move} onDecided={(o) => { onDecided(o); }} onNamed={onNamed} />
         )}
       </Dialog>
+      <ApproveWindow scope={approving} onClose={() => setApproving(null)} onDone={(r) => { setApproving(null); setApproved(r); reload(); }} />
     </div>
   );
 }
@@ -282,14 +273,6 @@ function Chip({ tone, children }: { tone: "new" | "bad" | "quiet"; children: Rea
   );
 }
 
-/** What a page is against what users see now, in a line. */
-function against(p: IncomingPage): string {
-  if (p.isLive) return "Live now";
-  if (!p.live) return "New page";
-  const d = p.diff;
-  return `Replaces the capture of ${date(p.live.capturedAt)}${d ? ` · ${d.added} added, ${d.removed} removed, ${d.changed} changed` : ""}`;
-}
-
 /** One waiting page as a card: the top of its screenshot, where it is from and what was found. */
 function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: IncomingOutcome; onOpen: () => void }) {
   const shot = page.desktop ?? page.mobile;
@@ -306,7 +289,7 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
       </div>
       <div className="flex flex-col gap-1 p-2.5 text-[12px]">
         <p className="flex items-center gap-1.5">
-          <span className="font-medium capitalize text-foreground">{page.type}</span>
+          <span className="shrink-0 font-medium text-foreground">{pageLabel(page)}</span>
           <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{pathOf(page.url)}</span>
         </p>
         <p className="text-muted-foreground">{against(page)} · {count(page.blocks, "block")}</p>
@@ -351,6 +334,41 @@ function Cuts({ view, width, picked, onPick }: { view: IncomingView; width: numb
   );
 }
 
+/** Why Blimp calls the page that, and what changing it does. */
+const NAME_FROM = {
+  person: "Named by the team. It keeps this name when it is captured again, and Blimp learns from it.",
+  address: "From its address or title. Change it if it is wrong: Blimp learns from it.",
+  ai: "Claude read the page. Change it if it is wrong: Blimp learns from it.",
+} as const;
+
+/** What the page is called, and a way to call it something else: saved at once, for every capture of the page. */
+function PageNamePicker({ page, onNamed }: { page: IncomingPage; onNamed: (named: NamedPage) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async (name: PageName | null) => {
+    setBusy(true);
+    setError(null);
+    try { onNamed(await incomingApi.namePage(page, name)); } catch (e) { setError((e as Error).message); }
+    setBusy(false);
+  };
+  // Without a name the page shows as its type; a type that is not one of the names (a blog) stands first in the list as itself.
+  const typed = isPageName(page.type) ? page.type : UNNAMED_TYPES.includes(page.type) ? "other" : "";
+  const options = [...(typed ? [] : [{ value: "", label: pageLabel({ type: page.type }) }]), ...Object.entries(PAGE_NAMES).map(([value, label]) => ({ value, label }))];
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border p-2.5">
+      <div className="flex items-center gap-2">
+        <span className="shrink-0 font-medium">This page is</span>
+        <Select label="What this page is" value={page.name ?? typed} options={options} onChange={(v) => { if (!busy && isPageName(v)) void save(v); }} className="min-w-0 flex-1" />
+      </div>
+      <p className="text-[12px] text-pretty text-muted-foreground">
+        {busy ? "Saving…" : page.nameSource ? NAME_FROM[page.nameSource] : UNNAMED_TYPES.includes(page.type) ? "Blimp could not tell. Pick one: it learns from it." : "From its address. Change it if it is wrong: Blimp learns from it."}
+        {page.nameSource === "person" && !busy && <> <button type="button" onClick={() => void save(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">Use Blimp&apos;s own name</button></>}
+      </p>
+      {error && <p role="alert" className="text-[12px] text-destructive">Not saved: {error}</p>}
+    </div>
+  );
+}
+
 /** What to do with the page (step 1), and what taking it down needs confirmed (the server's checks, said once). */
 type Choice = "approve" | "retake" | "reject";
 type Warned = { codes: string[]; messages: string[] };
@@ -359,8 +377,8 @@ type Warned = { codes: string[]; messages: string[] };
  * One page large, with its decision as the same step-by-step guide as the other reviews: what to do (A, R or X), why,
  * when to retake (for a retake), and a Submit (or Enter) that stays grey until the needed steps are done.
  */
-function Decide({ page, result, position, ends, onMove, onDecided }: {
-  page: IncomingPage; result?: IncomingOutcome; position: string; ends: { first: boolean; last: boolean }; onMove: (step: number) => void; onDecided: (o: IncomingOutcome) => void;
+function Decide({ page, result, position, ends, onMove, onDecided, onNamed }: {
+  page: IncomingPage; result?: IncomingOutcome; position: string; ends: { first: boolean; last: boolean }; onMove: (step: number) => void; onDecided: (o: IncomingOutcome) => void; onNamed: (named: NamedPage) => void;
 }) {
   const [detail, setDetail] = useState<IncomingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -453,6 +471,8 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
         else if (event.key === "Enter" && !event.shiftKey && el === noteRef.current) { event.preventDefault(); submit(); }
         return;
       }
+      // The page's name is being picked: the list has the keys; closed, its button keeps the ones that open it.
+      if (el?.closest('[role="listbox"]') || (el?.closest('[role="combobox"]') && ["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key))) return;
       const key = event.key.toLowerCase();
       const run = (fn: () => void) => { event.preventDefault(); fn(); };
       // Block by block, the arrows walk the blocks and Esc goes back to the whole page (not out of Incoming).
@@ -551,10 +571,12 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
           <div className="flex flex-col gap-1">
             <p className="flex flex-wrap items-center gap-1.5 text-[14px] font-semibold">{detail?.brand ?? page.host}{detail?.newStore && <Chip tone="new">New store</Chip>}</p>
-            <p className="text-muted-foreground"><span className="capitalize text-foreground">{page.type}</span> page · <a href={page.url} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">{pathOf(page.url)}</a></p>
+            <p className="text-muted-foreground"><span className="text-foreground">{asPage(page)}</span> · <a href={page.url} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">{pathOf(page.url)}</a></p>
             <p className="text-muted-foreground">{against(page)}.</p>
             <p className="text-muted-foreground">Imported {date(page.importedAt)}{page.run ? ` in run “${page.run}”` : ""}; waiting {count(daysSince(page.importedAt), "day")}.</p>
           </div>
+
+          <PageNamePicker key={page.url} page={page} onNamed={onNamed} />
 
           <div className="flex flex-col gap-1.5">
             <p className="font-medium">{page.findings.length ? `${PILE_LABEL[page.pile]}: ${page.findings.length}` : "Nothing was found on this page."}</p>
@@ -578,7 +600,7 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
           {result && (
             <p role="status" className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2">
               <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"><Check className="size-3" strokeWidth={3} aria-hidden /></span>
-              <span className="min-w-0 flex-1 text-pretty">{result.note}{result.status === "approved" && result.live ? " The wall follows within about ten minutes." : ""}</span>
+              <span className="min-w-0 flex-1 text-pretty">{result.note}{result.status === "approved" && result.live ? " Users see it within about a minute." : ""}</span>
             </p>
           )}
           {!result && page.status !== "pending" && (
