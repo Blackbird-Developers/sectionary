@@ -1108,17 +1108,28 @@ try {
 
   const pagesOf = (await one<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE site_id=$1", [otherId]))!.n;
   const waitingRetakes = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1", [other]))!.n;
+  // A block of one page waits for a retake already: the page's own ask is kept beside it (migration 0050).
+  const oneBlock = (await one<{ id: string }>(
+    `SELECT b.id FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
+     WHERE p.site_id=$1 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status IN ('open', 'needs_person') AND r.capture_key->>'host'=$2 AND r.capture_key->>'url'=p.url)
+     ORDER BY p.url, b.block_index LIMIT 1`, [otherId, other]))!;
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: oneBlock.id, action: "retake", issue: "blank" } }));
+  const blockRetake = (await res.json()).review?.id as string;
+  check("a retake of one block is about that block", res.status === 201 && (await one<{ about: string }>("SELECT about FROM block_reviews WHERE id=$1", [blockRetake]))?.about === "block", `${res.status}`);
   const retakesBefore = await waitingRetakes();
+  const pagesAsked = async () => (await one<{ n: number }>("SELECT count(DISTINCT capture_key->>'url')::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND about<>'block' AND capture_key->>'host'=$1", [other]))!.n;
+  const askedBefore = await pagesAsked();
   res = await sitePost({ host: other, action: "retake", issue: "broken-capture", comment: "Half the pages are blank" });
   out = await res.json();
   const siteRetake = out.review?.id as string;
   const asked = await rows<{ scope: string; issue: string; comment: string; block_id: string | null }>("SELECT scope, issue, comment, block_id FROM block_reviews WHERE action='retake' AND status='open' AND issue='whole-site' AND capture_key->>'host'=$1", [other]);
-  check("a site retake asks for every page that is not already waiting, a page retake each", res.status === 201 && out.review.action === "retake" && out.review.status === "applied"
-    && asked.length === pagesOf - retakesBefore && asked.length > 0 && asked.every((r) => r.scope === "page" && /Broken capture: Half the pages are blank/.test(r.comment))
-    && (await waitingRetakes()) === pagesOf && (await siteBlocks(true)) === visibleBefore, `${res.status} ${asked.length} of ${pagesOf}, ${retakesBefore} before`);
+  check("a site retake asks for every page not already asked for, a page retake each, beside a block's own retake", res.status === 201 && out.review.action === "retake" && out.review.status === "applied"
+    && asked.length === pagesOf - askedBefore && asked.length > 0 && asked.every((r) => r.scope === "page" && /Broken capture: Half the pages are blank/.test(r.comment))
+    && (await waitingRetakes()) === retakesBefore + asked.length && (await pagesAsked()) === pagesOf && (await siteBlocks(true)) === visibleBefore, `${res.status} ${asked.length} of ${pagesOf}, ${askedBefore} before`);
   check("asked twice is refused: every page already waits", (await sitePost({ host: other, action: "retake" })).status === 409);
   const retakeList = (await run("npm", ["run", "-s", "retakes"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
-  check("the crawler's list has the site, and the site is in Retakes waiting", retakeList.includes(other) && (await siteCounts()).retakes === 1
+  check("the crawler's list has the site, and the site is in Retakes waiting, each page counted once", retakeList.includes(other) && (await siteCounts()).retakes === 1
     && (await sitePile("retakes")).items.some((i) => i.store.host === other && (i as unknown as { retakes: number }).retakes === pagesOf), retakeList.slice(0, 200));
   res = await sitePatch(siteRetake, { decision: "undo", to: "rejected" });
   check("undo withdraws the retakes it asked for and no others", res.status === 200 && (await waitingRetakes()) === retakesBefore && (await siteCounts()).retakes === 0);
@@ -1163,7 +1174,7 @@ try {
   out = await res.json();
   check("a retake from a page's flag asks for that page alone", res.status === 200 && out.review.action === "retake" && (await waitingRetakes()) === before + 1
     && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'url'=$1", [onePage.url]))!.n === 1
-    && (await siteCounts()).retakes === 0 && /retake of the page/.test(out.review.resolutionNote), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+    && (await siteCounts()).retakes === 0 && /retake of the full page/.test(out.review.resolutionNote), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
   check("the same page cannot be asked for twice", (await sitePost({ host: other, page: onePage.url, action: "retake" })).status === 409);
   res = await sitePatch(pageFlag, { decision: "undo", to: "rejected" });
   check("undo withdraws that one retake", res.status === 200 && (await waitingRetakes()) === before);
@@ -1443,7 +1454,7 @@ try {
       && (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n === 0 && !(gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host)
       // A retake waits for the page: this one, or one that was already waiting (then the answer says so).
       && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2", [down.host, last.url]))!.n >= 1
-      && /on the crawler's list with your note|a retake of this page was already waiting/.test(take.note),
+      && /on the crawler's list with your note|already waiting for a retake: your note was added to it/.test(take.note),
       JSON.stringify({ status: take.status, note: take.note, live: await liveOf(), wall: (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n,
         inFlows: (gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host),
         retakes: await rows("SELECT status, comment, reviewer_label FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1", [down.host]) }));

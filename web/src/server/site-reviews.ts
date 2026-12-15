@@ -388,7 +388,7 @@ export async function siteState(value: string, page?: string | null): Promise<Si
     about
       ? sql`SELECT 0 AS hidden, (SELECT count(*)::int FROM block_reviews k WHERE k.action='retake' AND k.status IN ('open', 'needs_person') AND k.capture_key->>'host'=${site.host as string} AND k.capture_key->>'url'=${about}) AS retakes`
       : sql`SELECT (SELECT count(DISTINCT x)::int FROM block_reviews h CROSS JOIN LATERAL unnest(h.applied_blocks) x WHERE ${SITE_HIDE(sql, site.host as string)}) AS hidden,
-          (SELECT count(*)::int FROM block_reviews k WHERE ${SITE_RETAKE(sql, site.host as string)}) AS retakes`,
+          (SELECT count(DISTINCT k.capture_key->>'url')::int FROM block_reviews k WHERE ${SITE_RETAKE(sql, site.host as string)}) AS retakes`,
   ]);
   const items = rows.map(toSiteReview);
   return {
@@ -504,7 +504,8 @@ export async function siteReviewQueue(q: { source: SiteQueueSource; host?: strin
       WHERE r.capture_key->>'host'=ANY(${pgArray(hosts)}::text[]) AND r.action='hide' AND r.status='applied' GROUP BY 1`,
     sql`SELECT h.capture_key->>'host' AS host, count(*)::int AS n FROM block_reviews h
       WHERE h.capture_key->>'host'=ANY(${pgArray(hosts)}::text[]) AND h.scope='site' AND h.action='hide' AND h.status='applied' GROUP BY 1`,
-    sql`SELECT k.capture_key->>'host' AS host, count(*)::int AS n FROM block_reviews k
+    // Pages, not asks: one page can wait for a block of it and for itself (migration 0050), and is captured once.
+    sql`SELECT k.capture_key->>'host' AS host, count(DISTINCT k.capture_key->>'url')::int AS n FROM block_reviews k
       WHERE k.capture_key->>'host'=ANY(${pgArray(hosts)}::text[]) AND k.action='retake' AND k.status IN ('open', 'needs_person') GROUP BY 1`,
   ]);
   const countFor = (rows: readonly Record<string, unknown>[], host: unknown) => (rows.find((r) => r.host === host)?.n as number | undefined) ?? 0;
