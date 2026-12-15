@@ -16,7 +16,7 @@ const ROBOTS = "User-agent: SectionaryBot\nDisallow: /";
 
 const DOES = [
   "Visits public pages once, the way a browser does",
-  "At most a handful of pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs",
+  "A few pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs; up to ten more when our staff ask for them",
   "Desktop and phone width, one page per second at most",
   "Names itself in every request as SectionaryBot/<version>",
   "Records short silent clips of sections that move, never downloading your videos",
@@ -60,10 +60,17 @@ export default function BotPage() {
             designers can study how stores are built.
           </p>
           <p>
-            It captures at most a handful of pages per store (home, one or two collections, one or two products, and a
-            page where a new A/B test runs) at desktop and phone width, no more than one page per second, and identifies
-            itself in every request as{" "}
+            It captures a few pages per store (home, one or two collections, one or two products, and a page where a new
+            A/B test runs) at desktop and phone width, no more than one page per second, and identifies itself in every
+            request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
+          </p>
+          <p>
+            When our staff find a store&rsquo;s pages too few, it may take up to ten more in one visit: collections,
+            products, and pages such as a campaign or the brand&rsquo;s story. It finds them from the store&rsquo;s own
+            links and its sitemap, which it reads in at most three requests. Before it captures one, it reads that page
+            once as plain HTML, at most twenty pages a visit, to see what kind of page it is and, where the page says,
+            which template it is built on, so it does not capture two collections or two products built on the same one.
           </p>
           <p>
             To show how a page behaves, it may scroll, open the navigation menu, move a slideshow or a product&rsquo;s photos to the next one, select a product option, open a size guide, a product preview, a question in a list of questions or a collection&rsquo;s filters, rest the pointer on a product, press play on a video, and take a screenshot or a short recording of the result. It never applies a filter. Anything it opens, it closes again, and any video it starts, it pauses again. On stores whose robots.txt allows it, it also adds one product to a cart to photograph the cart, then empties the cart again. While it does this it blocks the store&rsquo;s analytics and ad tracking, so it is not counted as a shopper. It never types into a field, and the only form it sends is a product&rsquo;s add to cart.

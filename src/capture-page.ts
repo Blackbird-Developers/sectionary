@@ -7,10 +7,11 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { collectBlocks, collectLinks, detectSite, detectWall, hideFloatingAt, hidePinned, pageMeta, restorePinned, type BlockInfo, type SiteInfo, type PageMeta } from './page-script.js';
+import { collectBlocks, collectPlacedLinks, detectSite, detectWall, hideFloatingAt, hidePinned, pageMeta, restorePinned, type BlockInfo, type SiteInfo, type PageMeta } from './page-script.js';
 import { measureStyles, STYLE_THRESHOLDS, type BlockStyleC, type OutlineNodeC, type PageStylesC, type StyleResult } from './style-script.js';
 import { Politeness, botUserAgent, BOT_NAME, BOT_VERSION, DESKTOP_BASE_UA, MOBILE_BASE_UA, type Lane } from './polite.js';
 import { isEmptyCartBlock } from './empty-cart.js';
+import type { PlacedLink } from './discover.js';
 import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
@@ -232,7 +233,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; placedLinks: PlacedLink[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -247,6 +248,8 @@ export type PageResult = {
   ms: Partial<Record<ViewportName, number>>;
   site: SiteInfo | null;
   links: string[];
+  /** With wantLinks: the home page's links with where each sits, the store's subdomains too (a site retake's new pages, src/discover.ts). */
+  placedLinks?: PlacedLink[];
   /** Where the browser ended up (brand.com often lands on www.brand.com or a regional host). */
   finalUrl: string | null;
   /** When no block was found at all: what the page says instead ("Restricted Access. Sorry, you cannot visit our store from your current location."). */
@@ -559,7 +562,10 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     const site = await page.evaluate(detectSite);
     mctx.platform = site.platform;
     const meta = await page.evaluate(pageMeta);
-    const links = opts.wantLinks ? await page.evaluate(collectLinks, 400).catch(() => [] as string[]) : [];
+    // Same-origin links as before (a first crawl's chooseFromLinks); with where each sits and the store's subdomains for a site retake (src/discover.ts).
+    const placedLinks = opts.wantLinks ? await page.evaluate(collectPlacedLinks, 600).catch(() => [] as { url: string; place: 'menu' | 'body' | 'footer' }[]) : [];
+    const here = new URL(page.url()).origin;
+    const links = placedLinks.filter((l) => { try { return new URL(l.url).origin === here; } catch { return false; } }).map((l) => l.url).slice(0, 400);
     const collected = await page.evaluate(collectBlocks, { minHeight: recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: recipe?.cut ?? null });
     if (recipe?.cut) recipeNotes.push(collected.strategy.replace(/\+refine$/, '') === recipe.cut ? `cut by ${recipe.cut}` : `${recipe.cut} found too little, cut by ${collected.strategy}`);
     // "Your cart is empty" is a state, not a cart design (src/empty-cart.ts). Before the block files are named.
@@ -794,7 +800,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -1021,6 +1027,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (!manifest.page.title) Object.assign(manifest.page, r.meta);
     if (!result.site) result.site = r.site;
     if (!result.links.length) result.links = r.links;
+    if (!result.placedLinks?.length && r.placedLinks.length) result.placedLinks = r.placedLinks;
     if (!result.finalUrl) result.finalUrl = r.finalUrl;
     if (result.emptyText === null && r.emptyText !== null) result.emptyText = r.emptyText;
     manifest.blocks.push(...r.blocks);

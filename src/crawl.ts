@@ -55,7 +55,7 @@ import { capturePage, pageSlug, pageType, DEFAULT_CAPTURE, type CaptureOptions, 
 import { drainPending, emptyPending, waitingCarts, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { parseMomentKinds } from './moment-logic.js';
 import type { MomentKind } from '../web/src/contracts/manifest.js';
-import { chooseFromLinks, chooseNew, discoverShopify, EXPLORE_LIMITS } from './discover.js';
+import { checkPage, chooseFromLinks, discoverShopify, EXPLORE_LIMITS, pickChecked, rankNew, readSitemaps, type PlacedLink } from './discover.js';
 import { buildIndex } from './build-index.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
 import { readBook, readPlan, recipeFor, recipeWords } from './recipe.js';
@@ -444,32 +444,44 @@ async function retakePage(ctx: Ctx, p: RetakePlanPage, madeAt: string): Promise<
 }
 
 /**
- * A site retake that looks for pages the store does not have yet (RetakePlanPage.explore): from the home page just
- * captured, its links (and on Shopify its catalogue feeds) give the new shop pages, landing pages or both
- * (chooseNew), and each is captured beside it, with no recipe. Each page's line in the log says which page it was
- * found from (explore.from), as does one line with how many were found, so the retake run can say so on the job.
+ * A site retake that looks for pages the store does not have yet (RetakePlanPage.explore): the home page just captured
+ * gives its links with where each sits, Shopify its catalogue feed and the store its sitemap (src/discover.ts,
+ * rankNew); each candidate is read once as plain HTML before it is chosen (pickChecked), so a page that is gone, the
+ * wrong kind, or a collection or product on a template the store has (RetakePlanPage.knownTemplates) is left out.
+ * The chosen pages are captured beside it, with no recipe. Each page's line in the log says which page it was found
+ * from (explore.from), as does one line with how many were found, so the retake run can say so on the job.
  */
 async function explorePages(ctx: Ctx, p: RetakePlanPage, home: PageResult, madeAt: string): Promise<void> {
   const explore = p.explore!;
   const origin = new URL(home.finalUrl || p.url).origin;
-  const links = [...home.links];
+  const lane = laneFor(home.site?.platform ?? p.platform);
+  const shopify = home.site?.platform === 'shopify' || /shopify/i.test(p.platform || '');
+  const links: (string | PlacedLink)[] = home.placedLinks?.length ? [...home.placedLinks] : [...home.links];
   const limits = EXPLORE_LIMITS[explore];
-  if (limits.collections + limits.products > 0 && (home.site?.platform === 'shopify' || /shopify/i.test(p.platform || ''))) {
+  if (limits.collections + limits.products > 0 && shopify) {
     // Shopify often answers the feed 429 right after the home page (seen on myzoobox.com, 10 Dec 2026): one more try after a pause.
     for (let tryNo = 0; tryNo < 2 && !ctx.stopping(); tryNo++) {
       if (tryNo) await sleep(20_000);
       try {
-        const d = await discoverShopify(ctx.polite, origin, { collections: limits.collections * 2, products: limits.products * 2 });
-        if (d.shopify) { links.push(...d.urls); break; }
+        // More than the limits: some will be on a template the store has.
+        const d = await discoverShopify(ctx.polite, origin, { collections: limits.collections * 3, products: limits.products * 4 });
+        if (d.shopify) { links.push(...d.urls.map((url): PlacedLink => ({ url, place: 'feed' }))); break; }
       } catch {
         /* feed refused: try again, then the links are all there is */
       }
     }
   }
   const hosts = [p.host, new URL(p.url).hostname, new URL(origin).hostname];
-  const found = chooseNew(links, { hosts, known: [...(p.known ?? []), p.url], explore });
-  console.log(`  ${p.host}: looking for ${explore === 'more' ? 'more shop pages' : explore === 'landing' ? 'landing pages' : 'more shop and landing pages'}: ${found.length} new of ${home.links.length} link(s)${found.length ? `: ${found.map((u) => new URL(u).pathname).join(', ')}` : ''}`);
-  await ctx.log({ host: p.host, url: p.url, action: 'explored', explore: { from: p.url, found: found.length, urls: found } });
+  // The sitemap holds the pages a store does not link from its home page (campaigns, ads' landing pages); off Shopify, its collections too.
+  const fromSitemap = ctx.stopping() ? [] : await readSitemaps(ctx.polite, origin, { pages: limits.landing > 0, collections: limits.collections > 0 && !shopify }, lane, hosts);
+  links.push(...fromSitemap);
+  const ranked = rankNew(links, { hosts, known: [...(p.known ?? []), p.url] });
+  const pick = await pickChecked(ranked, { explore, knownTemplates: p.knownTemplates, check: (url) => checkPage(ctx.polite, url, lane), stopping: ctx.stopping });
+  const found = pick.urls;
+  const what = explore === 'more' ? 'more shop pages' : explore === 'landing' ? 'landing pages' : 'more shop and landing pages';
+  const checked = `${pick.checks} checked${pick.blind ? ' (then by address: the store refuses plain requests)' : ''}, ${pick.sameTemplate} on a template it has, ${pick.gone} gone`;
+  console.log(`  ${p.host}: looking for ${what}: ${found.length} new of ${links.length} link(s), ${fromSitemap.length} from the sitemap; ${checked}${found.length ? `: ${found.map((u) => new URL(u).pathname).join(', ')}` : ''}`);
+  await ctx.log({ host: p.host, url: p.url, action: 'explored', explore: { from: p.url, found: found.length, urls: found, sitemap: fromSitemap.length, checked: pick.checks, sameTemplate: pick.sameTemplate, gone: pick.gone } });
   for (const url of found) {
     if (ctx.stopping()) break;
     const u = new URL(url);
@@ -480,7 +492,7 @@ async function explorePages(ctx: Ctx, p: RetakePlanPage, home: PageResult, madeA
     if (done?.page?.capturedAt && done.page.capturedAt > madeAt) continue;
     let r: PageResult;
     try {
-      r = await captureResilient(ctx, url, { host: p.host, lane: laneFor(home.site?.platform ?? p.platform) });
+      r = await captureResilient(ctx, url, { host: p.host, lane });
     } catch (e) {
       r = { url, host: p.host, slug, type: pageType(u), status: 'failed', reason: `worker error: ${(e as Error).message.split('\n')[0]}`, blocks: 0, ms: {}, site: null, links: [], finalUrl: null, emptyText: null, lines: [] };
     }

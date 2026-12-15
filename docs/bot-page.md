@@ -6,11 +6,19 @@ library of real website and online-store designs, built by Blackbird.
 **What it does.** It visits public pages of online stores the way a browser
 does, once, and takes screenshots of those pages, plus short silent screen
 recordings of the sections that move (slideshows, videos, scrolling text), so
-designers can study how stores are built. It captures at most a handful of pages per store (home,
+designers can study how stores are built. It captures a few pages per store (home,
 one or two collections, one or two products, and a page where a new A/B test
 runs) at desktop and phone width, no
 more than one page per second, and identifies itself in every request as
 `SectionaryBot/<version>` with a link to this page.
+
+When our staff find a store's pages too few, it may take up to ten more in one
+visit: collections, products, and pages such as a campaign or the brand's
+story. It finds them from the store's own links and its sitemap, which it reads
+in at most three requests. Before it captures one, it reads that page once as
+plain HTML, at most twenty pages a visit, to see what kind of page it is and,
+where the page says, which template it is built on, so it does not capture two
+collections or two products built on the same one.
 
 To show how a page behaves, it may scroll, open the navigation menu, move a
 slideshow or a product's photos to the next one, select a product option, open
