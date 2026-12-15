@@ -39,10 +39,12 @@ for a list of what was wrong and then for all eight fixes.
 - A retake that found few new pages says why, and one that could not capture what
   it found gives the reason (platform/src/retake-run.ts, exploreNote).
 
-**Order:** migration 0053 goes to production before the merge; by itself it makes
-names work on the site as it is now. Waiting on Buna for platform/ and
-web/src/server, and on Leke for web/src/lib, the components and globals.css. Not
-yet run in AWS: the menus and the sitemap reading, on a real store.
+**Order:** migration 0053 is in production since 15 Dec 17:25Z; it makes names work
+on the site as it was (checked on getblimp.ai: Claude's names show, and one saved
+and was undone). A change to it needs a new migration. Waiting on Buna for
+platform/ and web/src/server, and on Leke for web/src/lib, the components and
+globals.css. Not yet run in AWS: the menus and the sitemap reading, on a real
+store.
 
 ## 2026-12-15 (late) · Ben (with Claude)
 
