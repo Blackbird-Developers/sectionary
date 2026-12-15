@@ -146,8 +146,8 @@ async function openRetakes(sql: Sql, hidden: { id: string; issue: string | null 
   let opened = 0;
   for (let i = 0; i < faults.length; i += 1000) {
     const part = faults.slice(i, i + 1000);
-    const res = await sql`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_label, action, issue, comment, status)
-      SELECT DISTINCT ON (s.host, p.url) b.id, ${CAPTURE_KEY(sql)}, 'page', 'agent', ${reviewer}, 'retake', a.issue,
+    const res = await sql`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_label, action, issue, comment, status)
+      SELECT DISTINCT ON (s.host, p.url) b.id, ${CAPTURE_KEY(sql)}, 'page', 'block', 'agent', ${reviewer}, 'retake', a.issue,
         'Opened automatically: a block hidden as ' || a.issue || ' usually means the page was captured wrongly.', 'open'
       FROM unnest(${uuidArray(part.map((h) => h.id))}::uuid[], ${nullableArray(part.map((h) => h.issue))}::text[]) AS a(id, issue)
         JOIN ${JOINS(sql)} ON b.id = a.id

@@ -167,7 +167,7 @@ test("it reads the parts people marked, whether a retake worked, the pages rejec
   const run = await runLearner(sql, { trigger: "manual", fetchShot: shot, client: m.client });
   assert.equal(run.status, "done");
   const sent = JSON.stringify((m.asked[0] as { messages: unknown }).messages);
-  assert.match(sent, /asked for a page retake, and it did not work: the new capture was turned down/);
+  assert.match(sent, /asked for a retake of this block \(the crawler captures its page again\), and it did not work: the new capture was turned down/);
   assert.match(sent, /why the new capture was turned down: \\"Still blank\\"/);
   assert.match(sent, /marked: Button, cut off/);
   assert.match(sent, /c:[0-9a-f]{8} · leke rejected the page's new capture in Incoming/);
@@ -179,4 +179,36 @@ test("it reads the parts people marked, whether a retake worked, the pages rejec
   assert.deepEqual(stats.failedRetakesByIssue, [["blank", 1]]);
   assert.deepEqual(stats.markedParts, [["Button, cut off", 1]]);
   assert.deepEqual(stats.siteVerdicts, [["not-valuable", 1]]);
+});
+
+test("a decision about a full page or a whole site does not carry the block it names, and a page hidden whole is read once (migration 50)", async () => {
+  await sql`DELETE FROM block_reviews`;
+  const key = { host: "l-r-g.com", url: "https://l-r-g.com/collections/new-tees", viewport: "desktop", index: 3, top: 320, height: 88, type: "collection-grid" };
+  const put = async (scope: string, about: string | null, action: string, issue: string | null, comment: string | null, parent: string | null = null) => (await sql`
+    INSERT INTO block_reviews (block_id, capture_key, scope, about, parent_id, reviewer_kind, reviewer_label, action, issue, status, comment)
+    VALUES (${blockId}, ${sql.json(key)}, ${scope}, ${about}, ${parent}, 'person', 'leke@blimp.test', ${action}, ${issue}, ${action === "hide" ? "applied" : "open"}, ${comment}) RETURNING id, about`)[0];
+
+  // Left out, the database says it from the rest of the row: a script, or the app as it was before the migration.
+  const block = await put("block", null, "hide", "blank", "block hide");
+  assert.equal(block.about, "block");
+  assert.equal((await put("page", null, "retake", "blank", "opened by a hide", block.id as string)).about, "block");
+  assert.equal((await put("page", null, "retake", null, "page retake")).about, "page");
+  assert.equal((await put("page", null, "retake", "whole-site", "site retake")).about, "site");
+  assert.equal((await put("site", null, "hide", "whole-site", "site hide")).about, "site");
+  assert.equal((await put("page", "block", "retake", "blank", "asked from the block's panel")).about, "block", "what the app says stands");
+  await assert.rejects(put("block", "store", "hide", "blank", null));
+  // One page hidden whole: a review per block, written in one statement here as in one transaction by the app.
+  await sql`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_label, action, issue, status, comment)
+    SELECT ${blockId}, ${sql.json(key)}, 'block', 'page', 'person', 'leke@blimp.test', 'hide', 'site-review', 'applied', 'page hide' FROM generate_series(1, 3)`;
+
+  const all = await loadDecisions(sql);
+  const of = (comment: string) => all.filter((d) => d.comment === comment);
+  assert.deepEqual(of("page retake").map((d) => [d.about, d.blockType, d.top, d.blockId, d.thumbKey, d.viewport]), [["page", null, null, null, null, ""]]);
+  assert.deepEqual(of("site retake").map((d) => [d.about, d.blockType, d.thumbKey]), [["site", null, null]]);
+  assert.deepEqual(of("asked from the block's panel").map((d) => [d.about, d.blockType, d.thumbKey]), [["block", "collection-grid", "https://cdn.test/g_thumb.webp"]]);
+  assert.deepEqual(of("page hide").map((d) => [d.about, d.covers]), [["page", 3]], "one decision, not three");
+
+  const log = await sql`SELECT comment, about_block FROM feedback_log WHERE source = 'block'`;
+  const about = new Map(log.map((r) => [r.comment as string, r.about_block as boolean]));
+  assert.deepEqual(["block hide", "opened by a hide", "asked from the block's panel", "page retake", "site retake", "site hide", "page hide"].map((c) => about.get(c)), [true, true, true, false, false, false, false]);
 });

@@ -94,9 +94,9 @@ async function hideSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: strin
     const made: string[] = [];
     for (const t of targets) {
       const key: CaptureKey = { host: site.host, url: t.url, viewport: t.viewport, index: t.block_index, top: t.top, height: t.height, type: t.type };
-      const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
+      const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
           status, resolved_by, resolved_by_id, resolved_at, resolution_note, applied_blocks)
-        VALUES (${t.id}, ${json(key)}, 'block', ${by.kind}, ${idOf(by)}, ${by.label}, 'hide', ${SITE_PICK}, ${why},
+        VALUES (${t.id}, ${json(key)}, 'block', ${only ? "block" : "page"}, ${by.kind}, ${idOf(by)}, ${by.label}, 'hide', ${SITE_PICK}, ${why},
           'applied', ${by.label}, ${idOf(by)}, now(), ${only ? "Hidden from the wall, chosen in a review of its site." : "Hidden from the wall with its page, in a review of that page."}, ${pgArray([t.id as string])}::uuid[]) RETURNING id`;
       made.push(row.id as string);
     }
@@ -109,9 +109,9 @@ async function hideSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: strin
   const first = targets[0];
   const key: CaptureKey = { host: site.host, url: first.url, viewport: first.viewport, index: first.block_index, top: first.top, height: first.height, type: first.type };
   const note = `Hid all ${ids.length} block${ids.length === 1 ? "" : "s"} of ${site.host} from the wall.`;
-  const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
+  const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
       status, resolved_by, resolved_by_id, resolved_at, resolution_note, applied_blocks)
-    VALUES (${first.id}, ${json(key)}, 'site', ${by.kind}, ${idOf(by)}, ${by.label}, 'hide', ${WHOLE_SITE}, ${why},
+    VALUES (${first.id}, ${json(key)}, 'site', 'site', ${by.kind}, ${idOf(by)}, ${by.label}, 'hide', ${WHOLE_SITE}, ${why},
       'applied', ${by.label}, ${idOf(by)}, now(), ${note}, ${pgArray(ids)}::uuid[]) RETURNING id`;
   return { made: [row.id as string], note };
 }
@@ -137,7 +137,7 @@ async function unhide(tx: Tx, hideIds: string[], by: Reviewer, said: string): Pr
  * captures the new pages beside it (src/crawl.ts, explorePages). A home page already waiting for a retake takes the
  * ask on instead; that retake is not this review's, so Undo leaves it waiting.
  */
-async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: RetakeExplore, issue: string | null, comment: string | null, homePage: string | null = null): Promise<{ made: string[]; note: string }> {
+async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: RetakeExplore, issue: string | null, comment: string | null, homePage: string | null = null, later = false): Promise<{ made: string[]; note: string }> {
   const [home] = await tx`SELECT p.url, f.id, f.viewport, f.block_index, f.top, f.height, f.type
     FROM pages p LEFT JOIN LATERAL (
       SELECT b.id, b.viewport, b.block_index, b.top, b.height, coalesce(b.block_type, b.type_hint) AS type
@@ -160,16 +160,23 @@ async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: 
   const key: CaptureKey & { explore: RetakeExplore } = {
     host: site.host, url, viewport: home?.viewport ?? "desktop", index: home?.block_index ?? 0, top: home?.top ?? 0, height: home?.height ?? 0, type: home?.type ?? "page", explore,
   };
-  const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment, status)
-    VALUES (${home?.id ?? null}, ${json(key)}, 'page', ${by.kind}, ${idOf(by)}, ${by.label}, 'retake', ${WHOLE_SITE},
-      ${`Retake of the home page to find ${what}${why ? `: ${why}` : "."}`}, 'open') RETURNING id`;
-  return { made: [row.id as string], note: `Asked the crawler to find ${what} of ${site.host} from its home page.` };
+  const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment, status, retake_later)
+    VALUES (${home?.id ?? null}, ${json(key)}, 'page', 'site', ${by.kind}, ${idOf(by)}, ${by.label}, 'retake', ${WHOLE_SITE},
+      ${`Retake of the home page to find ${what}${why ? `: ${why}` : "."}`}, 'open', ${later}) RETURNING id`;
+  return { made: [row.id as string], note: `Asked the crawler to find ${what} of ${site.host} from its home page.${later ? LATER_NOTE : ""}` };
 }
 
-/** Ask for every page of the site to be captured again: a page retake each, except where one already waits. */
-async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: string | null, comment: string | null, page: string | null, explore: RetakeExplore | null = null): Promise<{ made: string[]; note: string }> {
+/** Said of a retake left for later (migration 0047): it waits in Retakes to start. */
+const LATER_NOTE = " It waits in Retakes to start, for Start all or 02:00 UTC.";
+
+/**
+ * Ask for every page of the site to be captured again: a page retake each, except where one already waits. One asked
+ * for a single block of the page does not count: the page's own ask is kept beside it (migration 0050), and the
+ * crawler still captures the page once (one job per page, migration 0035).
+ */
+async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: string | null, comment: string | null, page: string | null, explore: RetakeExplore | null = null, later = false): Promise<{ made: string[]; note: string }> {
   // A flag about the home page may look for more pages too: that is where the crawler starts from (homeOnly).
-  if (explore) return exploreSite(sql, tx, site, by, explore, issue, comment, page);
+  if (explore) return exploreSite(sql, tx, site, by, explore, issue, comment, page, later);
   // Each page with the block that opens it (the first on the desktop capture), so the retake shows in the Retakes pile like any other.
   const pages = await tx`SELECT p.url, f.id, f.viewport, f.block_index, f.top, f.height, f.type
     FROM pages p LEFT JOIN LATERAL (
@@ -177,19 +184,20 @@ async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: str
       FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.page_id=p.id AND ${LIVE_CAPTURE(sql)}
       ORDER BY (b.viewport='desktop') DESC, b.block_index LIMIT 1) f ON true
     WHERE p.site_id=${site.id} ${page ? sql`AND p.url=${page}` : sql``}
-      AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status IN ('open', 'needs_person') AND r.capture_key->>'host'=${site.host} AND r.capture_key->>'url'=p.url)
+      AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status IN ('open', 'needs_person') AND r.about <> 'block' AND r.capture_key->>'host'=${site.host} AND r.capture_key->>'url'=p.url)
     ORDER BY p.url`;
   if (!pages.length) throw new ReviewError(page ? "This page is already waiting for a retake." : "Every page of it is already waiting for a retake.", 409, "ALREADY_WAITING");
   const why = reasonOf(issue, comment);
   const made: string[] = [];
   for (const p of pages) {
     const key: CaptureKey = { host: site.host, url: p.url, viewport: p.viewport ?? "desktop", index: p.block_index ?? 0, top: p.top ?? 0, height: p.height ?? 0, type: p.type ?? "page" };
-    const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment, status)
-      VALUES (${p.id ?? null}, ${json(key)}, 'page', ${by.kind}, ${idOf(by)}, ${by.label}, 'retake', ${page ? SITE_PICK : WHOLE_SITE},
-        ${page ? (why ? `Retake asked in a review of this page: ${why}` : "Retake asked in a review of this page.") : why ? `Retake of the whole site: ${why}` : "Retake of the whole site."}, 'open') RETURNING id`;
+    const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment, status, retake_later)
+      VALUES (${p.id ?? null}, ${json(key)}, 'page', ${page ? "page" : "site"}, ${by.kind}, ${idOf(by)}, ${by.label}, 'retake', ${page ? SITE_PICK : WHOLE_SITE},
+        ${page ? (why ? `Retake asked in a review of this page: ${why}` : "Retake asked in a review of this page.") : why ? `Retake of the whole site: ${why}` : "Retake of the whole site."}, 'open', ${later}) RETURNING id`;
     made.push(row.id as string);
   }
-  return { made, note: page ? `Asked for a retake of the page ${pathOf(page)}.` : `Asked for a retake of ${made.length} page${made.length === 1 ? "" : "s"} of ${site.host}.` };
+  const asked = page ? `Asked for a retake of the full page ${pathOf(page)}.` : `Asked for a retake of ${made.length} page${made.length === 1 ? "" : "s"} of ${site.host}.`;
+  return { made, note: later ? `${asked}${LATER_NOTE}` : asked };
 }
 
 /** Take back what a site review did: bring its hide back, or withdraw the retakes it asked for that still wait. */
@@ -262,7 +270,7 @@ export async function createSiteReview(by: Reviewer, input: Record<string, unkno
 
     const issue = clean.issue ?? ((waiting?.issue as string | null | undefined) ?? null);
     const comment = clean.comment ?? ((waiting?.comment as string | null | undefined) ?? null);
-    const did = isSiteAction(action) ? await act(sql, tx, found, by, action, issue, comment, pickedBlocks(input.blocks), page, explore) : null;
+    const did = isSiteAction(action) ? await act(sql, tx, found, by, action, issue, comment, pickedBlocks(input.blocks), page, explore, input.retake === "later") : null;
     wall = action === "hide";
     const note = did?.note ?? (waiting ? (clean.comment ?? said(clean.verdict!)) : said(clean.verdict!));
     const [row] = waiting
@@ -278,8 +286,8 @@ export async function createSiteReview(by: Reviewer, input: Record<string, unkno
   return outcome;
 }
 
-const act = (sql: Sql, tx: Tx, site: Site, by: Reviewer, action: SiteAction, issue: string | null, comment: string | null, only: string[] | null, page: string | null, explore: RetakeExplore | null = null) =>
-  action === "hide" ? hideSite(sql, tx, site, by, issue, comment, only, page) : retakeSite(sql, tx, site, by, issue, comment, page, explore);
+const act = (sql: Sql, tx: Tx, site: Site, by: Reviewer, action: SiteAction, issue: string | null, comment: string | null, only: string[] | null, page: string | null, explore: RetakeExplore | null = null, later = false) =>
+  action === "hide" ? hideSite(sql, tx, site, by, issue, comment, only, page) : retakeSite(sql, tx, site, by, issue, comment, page, explore, later);
 
 /** How far a retake reaches (RETAKE_REACH): null for the pages the site has, else what to look for. Only with a retake. */
 /** Looking for more pages starts from the home page: of one page's reviews, only the home page's may ask for it. */
@@ -348,7 +356,7 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
       if (!row.site_id) throw new ReviewError("This site is no longer in the library.", 409, "SITE_GONE");
       const explore = exploreOf(input.explore, decision);
       if (explore && row.page_url) await homeOnly(tx, row.site_id as string, row.page_url as string);
-      const did = await act(sql, tx, { id: row.site_id as string, host }, by, decision, issue, note ?? ((row.comment as string | null) ?? null), pickedBlocks(input.blocks), (row.page_url as string | null) ?? null, explore);
+      const did = await act(sql, tx, { id: row.site_id as string, host }, by, decision, issue, note ?? ((row.comment as string | null) ?? null), pickedBlocks(input.blocks), (row.page_url as string | null) ?? null, explore, input.retake === "later");
       wall = decision === "hide";
       return answer(await close("applied", note ? `${did.note} ${note}` : did.note, sql`, action=${decision}, made_reviews=${pgArray(did.made)}::uuid[], issue=${issue}`));
     }

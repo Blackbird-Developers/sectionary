@@ -13,6 +13,7 @@
 // Shared with the platform's scripts: relative imports with their extension only, no "@/".
 
 import type postgres from "postgres";
+import type { ReviewAbout } from "../lib/review-rules.ts";
 import type { RetakeJob, RetakeState, RetakeStatus } from "../lib/retake-progress.ts";
 
 /** A connection or a transaction: either can read and write here. */
@@ -50,6 +51,44 @@ export async function retakeStatus(q: Q, now = new Date()): Promise<RetakeStatus
       WHERE state = 'done' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 20) recent`;
   const seconds = typical?.seconds == null ? null : Math.round(Number(typical.seconds));
   return { jobs: rows.map(jobOf), typicalSeconds: seconds, now: now.toISOString() };
+}
+
+// ---- Retakes for later (migration 0047) ---------------------------------------------------------------------------
+
+/** A page retake left for later: open, with retake_later set, so no job is queued for it yet. */
+export type LaterRetake = {
+  reviewId: string; host: string; url: string; issue: string | null; by: string; createdAt: string;
+  /** What it was asked for (migration 0050): one block of the page (`block`: its type and viewport), the full page, or the whole site. */
+  about: ReviewAbout; block: { type: string; viewport: string } | null;
+};
+
+/** The retakes waiting to be started, oldest first. */
+export async function laterRetakes(q: Q): Promise<LaterRetake[]> {
+  const rows = await q`SELECT id, capture_key->>'host' AS host, capture_key->>'url' AS url, capture_key->>'type' AS type, capture_key->>'viewport' AS viewport, about, issue, reviewer_label, created_at FROM block_reviews
+    WHERE retake_later AND action = 'retake' AND status = 'open' ORDER BY created_at, id LIMIT 500`;
+  return rows.map((r) => ({ reviewId: r.id as string, host: r.host as string, url: r.url as string, issue: (r.issue as string | null) ?? null,
+    by: r.reviewer_label as string, createdAt: iso(r.created_at)!, about: r.about as ReviewAbout,
+    block: r.about === "block" && r.type ? { type: r.type as string, viewport: (r.viewport as string | null) ?? "desktop" } : null }));
+}
+
+/**
+ * Starts retakes left for later: every one (Start all), or those opened before `before` (the night's start, in the
+ * dispatcher). Clearing retake_later fires the trigger on block_reviews, which queues each page's job. The count started.
+ */
+export async function startLater(q: Q, before?: Date): Promise<number> {
+  const rows = before
+    ? await q`UPDATE block_reviews SET retake_later = false, updated_at = now()
+        WHERE retake_later AND action = 'retake' AND status = 'open' AND created_at < ${before.toISOString()}::timestamptz RETURNING id`
+    : await q`UPDATE block_reviews SET retake_later = false, updated_at = now()
+        WHERE retake_later AND action = 'retake' AND status = 'open' RETURNING id`;
+  return rows.length;
+}
+
+/** The last time it was `hour`:00 UTC at or before `now`: retakes left for later before then start (the nightly run). */
+export function lastNightly(now: Date, hour: number): Date {
+  const at = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour));
+  if (at.getTime() > now.getTime()) at.setUTCDate(at.getUTCDate() - 1);
+  return at;
 }
 
 /** Try again: queues a job for a page whose retake is still open. Null when no retake waits for the page. */

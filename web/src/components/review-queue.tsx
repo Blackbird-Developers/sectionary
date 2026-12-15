@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Check, Crop, ExternalLink, EyeOff, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { BlockCard } from "@/components/block-card";
@@ -12,26 +12,32 @@ import { RetagPicker, ReviewLine } from "@/components/flag-control";
 import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
 import { PileCards, type Pile } from "@/components/pile-cards";
 import { pokeReviewSteps } from "@/components/review-frame";
+import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
+import { pokeLaterRetakes } from "@/components/later-retakes";
+import { AboutBadge, ReviewingAbout } from "@/components/review-about";
+import { autoRetakeReason, retakeWhenStep } from "@/components/retake-when";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import {
-  ACTION_LABEL, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, SCREEN_HEIGHT, STATUS_LABEL,
+  ABOUT_LABEL, ABOUT_WORDS, actionLabel, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, saidIssue, SCREEN_HEIGHT, STATUS_LABEL,
   type Issue, type ReviewRecord, type ReviewRegion, type SiteReviewRecord,
 } from "@/lib/review-rules";
-import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
+import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type RetakeWhen, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
- * Step 2 of Blocks (/review/blocks), and the retakes waiting in step 3 (/review/retakes): the staff queue of blocks
+ * Fix blocks, a tab of Sites (/review/blocks), and the retakes waiting in Retakes (/review/retakes): the staff queue of blocks
  * (lib/review-steps.ts for the steps). A pile is a wall of cards, like the Blocks page: the reviewer sees
  * what is waiting at a glance and opens the one they want. Opening a card shows that block large,
  * between the blocks cut above and below it on its page (so a bad cut shows), with its decision
- * beside it; the arrows go on to the next card of the pile without going back to the wall. In the
- * open view everything is on the keyboard:
+ * beside it; the arrows go on to the next card of the pile without going back to the wall. The decision
+ * is a guide read from top to bottom (components/review-step-guide.tsx): 1 what to do, 2 what is wrong
+ * (or the right type), 3 the part, 4 a comment, then Submit, grey until the needed steps are done.
+ * In the open view everything is on the keyboard:
  *
- *   H hide from the wall · K keep (brings a hidden one back) · R retake the page
- *   T correct the type (type to search, Enter to set) · 1 to 9 what is wrong
+ *   Step 1: H hide from the wall · K keep (brings a hidden one back) · R retake the page · T correct the type
+ *   Enter submits · 1 to 9 what is wrong
  *   S the whole section for the store · C comment
  *   M mark a part of the block (drag over it; the decision carries the marks)
  *   arrows move · Z undo the last decision
@@ -53,7 +59,7 @@ import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, typ
 const PILES: (Pile<QueueSource> & { about: string; empty: string })[] = [
   {
     key: "open", label: "Flagged", sub: "Someone or a capture rule flagged it",
-    about: "Blocks someone flagged on the wall (one press of the flag) and left there for a decision, and blocks a capture rule suspects: blank, a whole page cut as one block, or an empty strip. A rule’s flag hides nothing, and says what the rule measured. Hide it, keep it, correct its type, or send its page for a retake. Set “Reviewed by” to AI to see only what the rules flagged.",
+    about: "Blocks someone flagged on the wall (one press of the flag) and left there for a decision, and blocks a capture rule suspects: blank, a whole page cut as one block, or an empty strip. A rule’s flag hides nothing, and says what the rule measured. Hide it, keep it, correct its type, or retake it. Set “Reviewed by” to AI to see only what the rules flagged.",
     empty: "No flags are waiting for a decision.",
   },
   {
@@ -73,8 +79,8 @@ const PILES: (Pile<QueueSource> & { about: string; empty: string })[] = [
   },
   {
     key: "retakes", label: "Retakes waiting", sub: "Needs you first, then the crawler",
-    about: "Pages asked to be captured again. It goes up when you press Retake page, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it. A page whose retakes did not fix it twice waits here for a person: R gives it one more try, K closes it.",
-    empty: "No page retakes are waiting.",
+    about: "Retakes asked for and not done yet. Each says what it is for: one block, the full page or the whole site. The crawler captures the page again either way. It goes up when you press Retake, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it. A page whose retakes did not fix it twice waits here for a person: R gives it one more try, K closes it.",
+    empty: "No retakes are waiting.",
   },
 ];
 const PAGE_TYPES = ["home", "collection", "product", "cart"];
@@ -233,6 +239,7 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
     setBusy(true);
     try {
       const out = await reviewApi.decide(target.result.reviewId, { decision: "undo", to: target.result.to });
+      pokeLaterRetakes();
       // Its review is waiting again (or withdrawn), and the retake that went with it is closed: shown as it now stands.
       patch(keyOfEntry(target), { result: undefined, hidden: out.hidden, reviews: withReviews(target.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...target.result.before });
       if (target.result.before) setKnownType(target.block.id, target.result.before.type);
@@ -283,7 +290,7 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
       ) : (
         <>
           <p className="font-mono text-[11px] tabular-nums text-muted-foreground">
-            {Math.max(total, entries.length).toLocaleString("en-GB")} {Math.max(total, entries.length) === 1 ? "block" : "blocks"} · click one to review it
+            {Math.max(total, entries.length).toLocaleString("en-GB")} {Math.max(total, entries.length) === 1 ? (source === "retakes" ? "retake" : "block") : source === "retakes" ? "retakes" : "blocks"} · click one to review it
           </p>
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(250px,1fr))] gap-x-3 gap-y-4">
             {entries.map((e, i) => (
@@ -331,6 +338,103 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
   );
 }
 
+/**
+ * One block opened on its own, from a site's review (components/site-review-queue.tsx): the same view and
+ * steps as a block opened from its pile, over the site, with a way back to the site in place of the arrows.
+ * It is the block's waiting flag that is decided, when it has one. `onDecided` runs after each decision and
+ * undo, so the site's list of blocks is read again.
+ */
+export function SingleBlockReview({ blockId, onClose, onDecided }: { blockId: string | null; onClose: () => void; onDecided?: () => void }) {
+  const [loaded, setLoaded] = useState<{ id: string; entry: Entry | null; error: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
+  const [last, setLast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!blockId) return;
+    let alive = true;
+    reviewApi.queueItem(blockId).then(
+      (item) => alive && setLoaded({ id: blockId, entry: item, error: item ? null : "This block is no longer captured." }),
+      (e: Error) => alive && setLoaded({ id: blockId, entry: null, error: e.message }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [blockId]);
+  const current = blockId && loaded?.id === blockId ? loaded : null;
+  const entry = current?.entry ?? null;
+  const entryKey = entry ? keyOfEntry(entry) : null;
+  const patch = (change: (e: Entry) => Entry) => setLoaded((l) => (l?.entry ? { ...l, entry: change(l.entry) } : l));
+
+  const decided = (key: string, result: Result, out: ReviewOutcome, id: string, now?: Tagging) => {
+    patch((e) => ({ ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now }));
+    if (now) setKnownType(id, now.type);
+    setFlagged(id, out.review.status === "open" || out.review.status === "needs_person" || Boolean(out.retake));
+    setLast(key);
+    setNotice(null);
+    pokeReviewSteps();
+    if (out.retake || out.review.action === "retake") pokeRetakes();
+    onDecided?.();
+  };
+  const undo = async () => {
+    if (!entry?.result || busy || last !== entryKey) return;
+    const result = entry.result;
+    setBusy(true);
+    try {
+      const out = await reviewApi.decide(result.reviewId, { decision: "undo", to: result.to });
+      pokeLaterRetakes();
+      patch((e) => ({ ...e, result: undefined, hidden: out.hidden, reviews: withReviews(e.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...result.before }));
+      if (result.before) setKnownType(entry.block.id, result.before.type);
+      setFlagged(entry.block.id, out.review.status === "open" || out.review.status === "needs_person");
+      setLast(null);
+      setNotice({ id: entry.block.id, text: "Undone." });
+      pokeReviewSteps();
+      onDecided?.();
+    } catch (e) {
+      setNotice({ id: entry.block.id, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={blockId !== null} onClose={onClose} label="Review this block" className="h-[calc(100dvh-2rem)] max-w-[1500px] lg:overflow-hidden">
+      {blockId && (current?.error ? (
+        <div className="flex flex-col items-start gap-3 p-6 text-[13px]">
+          <p className="text-destructive">This block could not be opened: {current.error}</p>
+          <Button size="sm" variant="outline" onClick={onClose}>
+            <ArrowLeft /> Back to the site
+          </Button>
+        </div>
+      ) : !entry || !entryKey ? (
+        <div className="shimmer h-full min-h-[60dvh] bg-muted" aria-busy />
+      ) : (
+        <Bench
+          key={entryKey}
+          stage={(marks) => <Stage item={entry} marks={marks} />}
+          entry={entry}
+          decision={(marks) => (
+            <Decision
+              marks={marks}
+              entry={entry}
+              entryKey={entryKey}
+              position="A block of this site"
+              ends={{ first: true, last: true }}
+              busy={busy}
+              setBusy={setBusy}
+              notice={notice?.id === entry.block.id ? notice.text : null}
+              canUndo={last === entryKey}
+              onMove={() => {}}
+              onDecided={decided}
+              onUndo={() => void undo()}
+              onBack={onClose}
+            />
+          )}
+        />
+      ))}
+    </Dialog>
+  );
+}
+
 /** How long ago, in whole days, the way a person says it. */
 const waitedFor = (iso: string) => {
   const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
@@ -371,9 +475,9 @@ function whyOf(e: Entry): string {
   const waiting = e.reviews.find((r) => r.id === e.reviewId);
   if (waiting) {
     const what = waiting.action === "retake"
-      ? waiting.status === "needs_person" ? "Retake: needs a person" : waiting.attempt ? `Retake waiting, try ${waiting.attempt}` : "Retake waiting"
+      ? waiting.status === "needs_person" ? `${ABOUT_LABEL[waiting.about]} retake: needs a person` : `${ABOUT_LABEL[waiting.about]} retake waiting${waiting.attempt ? `, try ${waiting.attempt}` : ""}`
       : waiting.action === "retag" && waiting.proposedType ? `Type → ${labelFor(waiting.proposedType)}` : waiting.status === "needs_person" ? "Needs a person" : "Flagged";
-    return [what, waiting.issue ? issueLabel(waiting.issue) : waiting.action === "hide" ? "no reason given" : null, waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
+    return [what, waiting.issue ? saidIssue(waiting.issue) : waiting.action === "hide" ? "no reason given" : null, waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
   }
   if (e.hidden) return `Hidden${e.hiddenReason ? ` · ${e.hiddenReason.replace(/^review: /, "")}` : ""}`;
   return `${PAGE_TYPE_LABEL[e.block.pageType] ?? e.block.pageType} page · ${e.block.viewport === "mobile" ? "Mobile" : "Web"}`;
@@ -390,6 +494,7 @@ function Tile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
   // width so it fetches the full capture when the thumbnail would be stretched (the wall does the same).
   const [frame, measured] = useWidth<HTMLDivElement>();
   const width = measured || TILE_WIDTH;
+  const about = entry.reviews.find((r) => r.id === entry.reviewId)?.about ?? "block";
   // A block wider than the card's shape (a header, a banner) is shown whole; a taller one is cut from the top, as on the wall.
   const fit = b.w / b.h > width / TILE_HEIGHT ? "contain" : "cover";
   return (
@@ -400,8 +505,9 @@ function Tile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
       </div>
       <button type="button" onClick={onOpen} className="min-w-0 rounded-sm px-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span className="block truncate text-[13px]">
-          <span className="font-medium">{labelFor(entry.type)}</span>
-          <span className="text-muted-foreground"> · {b.host}</span>
+          {/* A retake of the full page or the whole site: the block only stands in for it, so it is not named. */}
+          <span className="font-medium">{about === "block" ? labelFor(entry.type) : ABOUT_LABEL[about]}</span>
+          <span className="text-muted-foreground"> · {b.host}{about === "block" ? "" : new URL(b.pageUrl).pathname}</span>
         </span>
         {entry.result ? (
           <span className="flex items-center gap-1 text-[12px] text-foreground">
@@ -463,7 +569,7 @@ function Bench({ entry, stage, decision }: { entry: Entry; stage: (marks: Marks)
 
 /** The side of the queue where one block is decided, and the keyboard for all of it. */
 function Decision({
-  entry, entryKey, marks, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo,
+  entry, entryKey, marks, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo, onBack,
 }: {
   entry: Entry;
   marks: Marks;
@@ -478,6 +584,8 @@ function Decision({
   onMove: (by: number) => void;
   onDecided: (key: string, result: Result, out: ReviewOutcome, blockId: string, now?: Tagging) => void;
   onUndo: () => void;
+  /** Opened on its own from a site's review: a way back to the site in place of the arrows through a pile. */
+  onBack?: () => void;
 }) {
   /** The review this entry is in the queue for, while it still waits for a decision. */
   const waiting = useMemo(() => entry.reviews.find((r) => r.id === entry.reviewId && (r.status === "open" || r.status === "needs_person")) ?? null, [entry]);
@@ -485,20 +593,24 @@ function Decision({
   const [comment, setComment] = useState("");
   const [section, setSection] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
-  // A hide that needs an "anyway": pressing H again confirms it.
+  // A hide that needs an "anyway": submitting again confirms it.
   const [confirm, setConfirm] = useState<{ codes: string[]; message: string } | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
-  // T: the type picker takes the place of the issues until a type is set or Escape leaves it.
-  const [retagging, setRetagging] = useState(false);
+  // Step 1: what is to be done. Nothing goes until Submit.
+  const [kind, setKind] = useState<Kind | null>(null);
+  // When the page retake that comes with the decision starts (migration 0047): asked only when there is one.
+  const [when, setWhen] = useState<RetakeWhen | null>(null);
+  // With "Correct the type": the type picked in step 2, sent on Submit.
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined } | null>(null);
   // The marked parts go with whatever is decided; none marked sends nothing.
   const { regions, setRegions, marking, setMarking } = marks;
   const marked = regions.length ? regions : undefined;
   /** What a marked part still has to say before anything is decided: what it is, and the comment "Other" needs. */
   const unsaid = useMemo(() => {
     const unnamed = regions.findIndex((r) => !r.element);
-    if (unnamed >= 0) return `Say what part ${unnamed + 1} is first: a button, a badge, a label…`;
+    if (unnamed >= 0) return `say what part ${unnamed + 1} is (a button, a badge, a label…)`;
     const bare = regions.findIndex((r) => (r.element === "other" || r.issue === "other") && !r.note?.trim());
-    return bare >= 0 ? `Part ${bare + 1} is set to "Other": say what in its comment.` : null;
+    return bare >= 0 ? `part ${bare + 1} is set to "Other": say what in its comment` : null;
   }, [regions]);
   // Naming a part answers the hint that asked for it.
   const setPart = (n: number, change: Partial<ReviewRegion>) => {
@@ -509,12 +621,51 @@ function Decision({
     setHint(null);
     setRegions(regions.filter((_, i) => i !== n));
   };
+  const choose = (next: Kind) => {
+    setHint(null);
+    setConfirm(null);
+    setKind(next);
+    setWhen(null);
+  };
+
+  // What the chosen action asks for (the same rules the server keeps).
+  const chosenIssue = issue ?? (waiting && isIssue(waiting.issue) ? waiting.issue : null);
+  /** What is being decided: this block, unless the entry is a retake asked for its full page or its whole site (the block then only stands in for it). */
+  const about = waiting?.action === "retake" ? waiting.about : "block";
+  /** A retake is being decided: Keep closes it, the block (if hidden) stays as it is. */
+  const onRetake = waiting?.action === "retake";
+  const decideIt = Boolean(waiting) && !(waiting?.action === "retake" && kind === "hide");
+  // A retake waiting for a person goes back to the crawler for one more try; one waiting for the crawler is on its way already.
+  const sendBack = waiting?.action === "retake" && waiting.status === "needs_person" && kind === "retake";
+  const retakeWaiting = waiting?.action === "retake" && !(waiting.status === "needs_person");
+  // An agent's own issue label stands for a hide of its flag; anything a person starts needs one from the list.
+  const issueNeeded = (kind === "hide" || kind === "retake") && !sendBack && !(decideIt && kind === "hide" && waiting?.issue);
+  const commentNeeded = chosenIssue === "other" && !comment.trim() && !waiting?.comment && kind !== null && kind !== "keep" && !sendBack;
+  /**
+   * A hide the server will pair with a page retake (lib/review-rules.ts hideChecks: a page-fault issue, or a
+   * block taller than half its page). The same rule, run here, so Submit says so before it is pressed.
+   */
+  const autoRetake = useMemo(
+    () => (kind === "hide" ? autoRetakeReason({ host: entry.block.host, issue: chosenIssue, blockHeight: entry.block.h, pageHeight: entry.page.height, pageType: entry.block.pageType }) : null),
+    [kind, chosenIssue, entry],
+  );
+  // A decision that opens a page retake asks when it starts: now, later (Retakes to start), or, for a hide, not at all.
+  const askWhen = !entry.result && ((kind === "hide" && autoRetake !== null) || (kind === "retake" && !retakeWaiting));
+  const missing: string | null =
+    !kind ? "choose what to do (step 1)."
+    : kind === "retake" && retakeWaiting ? "this page is already waiting for a retake: choose something else in step 1."
+    : kind === "retag" && !newType ? "pick the right type (step 2)."
+    : issueNeeded && !chosenIssue ? "say what is wrong (step 2)."
+    : unsaid ? `${unsaid} (step 3).`
+    : commentNeeded ? "\"Other\" needs a comment saying what is wrong (step 4)."
+    : askWhen && !when ? "choose when the retake starts (the last step)."
+    : null;
 
   /** Set the block's type by hand: on its waiting review when there is one, as a review of its own otherwise. */
   const retag = useCallback(
     async (type: string, tags: string[] | undefined) => {
       if (busy || entry.result) return;
-      if (unsaid) return setHint(unsaid);
+      if (unsaid) return setHint(`To submit: ${unsaid}.`);
       const note = comment.trim() || undefined;
       const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource };
       const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual" };
@@ -541,27 +692,20 @@ function Decision({
     async (kind: Exclude<Kind, "retag">) => {
       if (busy) return;
       if (entry.result) return setHint("Already decided. Z takes it back.");
-      if (unsaid) return setHint(unsaid);
-      const chosen = issue ?? (waiting && isIssue(waiting.issue) ? waiting.issue : null);
       const note = comment.trim() || undefined;
-      const decideIt = waiting && !(waiting.action === "retake" && kind === "hide");
-      // A retake waiting for a person goes back to the crawler for one more try; one waiting for the crawler is on its way already.
-      const sendBack = waiting?.action === "retake" && waiting.status === "needs_person" && kind === "retake";
-      if (waiting?.action === "retake" && kind === "retake" && !sendBack) return setHint("This page is already waiting for a retake.");
-      // An agent's own issue label stands for a hide of its flag; anything a person starts needs one from the list.
-      if (kind !== "keep" && !sendBack && !chosen && !(decideIt && kind === "hide" && waiting?.issue)) return setHint("Say what is wrong first: 1 to 9.");
-      if (chosen === "other" && !note && !waiting?.comment && kind !== "keep" && !sendBack) return setHint('"Other" needs a comment: press C.');
       const confirmed = confirm && kind === "hide" ? confirm.codes : undefined;
+      const retake = askWhen && when ? when : undefined;
       setBusy(true);
       setHint(null);
       try {
         if (decideIt && waiting) {
-          const out = await reviewApi.decide(waiting.id, { decision: kind, issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed, regions: marked });
+          const out = await reviewApi.decide(waiting.id, { decision: kind, issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed, regions: marked, retake });
           onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open" }, out, entry.block.id);
         } else {
-          const out = await reviewApi.create({ blockId: entry.block.id, action: kind, issue: chosen, comment: note, scope: kind === "hide" && section ? "section" : undefined, confirm: confirmed, regions: marked });
+          const out = await reviewApi.create({ blockId: entry.block.id, action: kind, issue: chosenIssue, comment: note, scope: kind === "hide" && section ? "section" : undefined, confirm: confirmed, regions: marked, retake });
           onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected" }, out, entry.block.id);
         }
+        if (retake === "later") pokeLaterRetakes();
       } catch (e) {
         if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") {
           const needed = e.checks.filter((c) => c.confirm);
@@ -571,10 +715,18 @@ function Decision({
         setBusy(false);
       }
     },
-    [entry, entryKey, busy, setBusy, issue, waiting, comment, section, confirm, onDecided, marked, unsaid],
+    [entry, entryKey, busy, setBusy, issue, chosenIssue, waiting, decideIt, comment, section, confirm, onDecided, marked, askWhen, when],
   );
 
-  // The keyboard, but not while typing a comment or a filter.
+  /** The last step: only when every needed step is done. */
+  const submit = useCallback(() => {
+    if (busy || entry.result) return;
+    if (missing) return setHint(`To submit: ${missing}`);
+    if (kind === "retag") return void (newType && retag(newType.type, newType.tags));
+    if (kind) void act(kind);
+  }, [busy, entry.result, missing, kind, newType, retag, act]);
+
+  // The keyboard, but not while typing a comment or a filter. H, K, R and T choose step 1; Enter submits.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.altKey || event.metaKey || event.ctrlKey) return;
@@ -596,162 +748,269 @@ function Decision({
         event.preventDefault();
         job();
       };
-      if (key === "h") run(() => void act("hide"));
-      else if (key === "k") run(() => void act("keep"));
-      else if (key === "r") run(() => void act("retake"));
-      else if (key === "t") run(() => !entry.result && setRetagging(true));
+      if (key === "enter") run(submit);
+      else if (key === "h") run(() => !entry.result && choose("hide"));
+      else if (key === "k") run(() => !entry.result && choose("keep"));
+      else if (key === "r") run(() => !entry.result && choose("retake"));
+      else if (key === "t") run(() => !entry.result && choose("retag"));
+      else if (askWhen && key === "n") run(() => setWhen("now"));
+      else if (askWhen && key === "l") run(() => setWhen("later"));
+      else if (askWhen && kind === "hide" && key === "d") run(() => setWhen("none"));
       else if (key === "z") run(onUndo);
       else if (key === "s") run(() => setSection((on) => !on));
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "m") run(() => !entry.result && setMarking(!marking));
-      else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
-      else if (key === "arrowleft" || key === "arrowup") run(() => onMove(-1));
+      else if (!onBack && (key === "arrowright" || key === "arrowdown")) run(() => onMove(1));
+      else if (!onBack && (key === "arrowleft" || key === "arrowup")) run(() => onMove(-1));
       else if (/^[1-9]$/.test(key)) run(() => setIssue(ISSUES[Number(key) - 1].key));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [act, onUndo, onMove, entry.result, marking, setMarking]);
+  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind]);
+
+  const needsPerson = waiting?.action === "retake" && waiting.status === "needs_person";
+  const submitLabel =
+    kind === "hide" ? (confirm ? "Hide it anyway" : section ? `Hide every ${labelFor(entry.type).toLowerCase()} block`
+      : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
+    : kind === "keep" ? (entry.hidden && !onRetake ? "Bring it back to the wall" : onRetake ? `Close the retake of ${ABOUT_WORDS[about]}` : "Keep it on the wall")
+    : kind === "retake" ? (needsPerson ? (when === "later" ? "Send for one more try, later" : "Send for one more try") : when === "later" ? "Retake this block later" : "Retake this block now")
+    : kind === "retag" ? (newType ? `Set the type to ${labelFor(newType.type)}` : "Correct the type")
+    : "Submit";
+
+  const steps: GuideStep[] = [
+    {
+      key: "do",
+      title: onRetake ? `What do you want to do about this retake of ${ABOUT_WORDS[about]}?` : "What do you want to do with this block?",
+      state: kind ? "done" : "needed",
+      hint: kind ? null : "Pick one. Nothing is saved until you press Submit at the bottom.",
+      body: (
+        <div role="radiogroup" aria-label="What to do" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+          <ChoiceCard on={kind === "hide"} onClick={() => choose("hide")} icon={<EyeOff />} kbd="H" title="Hide this block" about={about === "block" ? "Something is wrong with it: take it off the wall. It stays on its page." : `Only the block shown, not ${ABOUT_WORDS[about]}. The retake still waits.`} />
+          <ChoiceCard
+            on={kind === "keep"} onClick={() => choose("keep")} icon={<Check />} kbd="K"
+            title={onRetake ? "No retake needed" : entry.hidden ? "Bring it back" : "Keep it"}
+            about={onRetake ? `Closes this retake: ${ABOUT_WORDS[about]} is fine as it is.` : entry.hidden ? "It should not be hidden: put it back on the wall." : "Nothing is wrong: it stays on the wall."}
+          />
+          <ChoiceCard
+            on={kind === "retake"} onClick={() => choose("retake")} icon={<RotateCcw />} kbd="R"
+            title={needsPerson ? "One more try" : onRetake ? `Retake ${ABOUT_WORDS[about]}` : "Retake this block"}
+            about={needsPerson ? `Its retakes ran out: the crawler tries ${ABOUT_WORDS[about]} once more.` : onRetake ? "Already asked: it waits for the crawler." : "This block was captured wrongly. The crawler captures its page again to fix it."}
+            disabled={retakeWaiting}
+          />
+          <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."} />
+        </div>
+      ),
+    },
+    kind === "retag"
+      ? {
+          key: "what",
+          title: "Pick the right type",
+          state: newType ? "done" : "needed",
+          hint: newType ? null : "Type to search, then press the type (or Enter).",
+          body: newType ? (
+            <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
+              <span>
+                New type: <span className="font-semibold">{labelFor(newType.type)}</span>
+              </span>
+              <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                Change
+              </button>
+            </p>
+          ) : (
+            <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
+              <RetagPicker
+                current={waiting?.proposedType ?? entry.blockType}
+                tags={waiting?.proposedTags ?? entry.tags}
+                busy={busy}
+                onPick={(type, tags) => setNewType({ type, tags })}
+                onCancel={() => setKind(null)}
+              />
+            </Suspense>
+          ),
+        }
+      : {
+          key: "what",
+          title: "What is wrong with it?",
+          state: !kind ? "waiting" : kind === "keep" || (sendBack && !chosenIssue) ? "skipped" : chosenIssue ? "done" : issueNeeded ? "needed" : "optional",
+          hint: !kind ? "Do step 1 first." : kind === "keep" ? (onRetake ? "Not needed when you close the retake." : "Not needed when you keep it.") : sendBack ? "Not needed: the page goes back to the crawler as it is." : issueNeeded ? "Pick the one that fits best (or press 1 to 9)." : "Optional: the flag already says why.",
+          body: (
+            <>
+              {waiting?.action === "retag" && waiting.proposedType && (
+                <p className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
+                  {waiting.reviewer.label} suggests the type <span className="font-medium">{labelFor(waiting.proposedType)}</span>. Choose <span className="font-medium">Correct the type</span> in step 1 to set it, or <span className="font-medium">Keep it</span> to leave the type as it is.
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-1">
+                {ISSUES.map((i, n) => (
+                  <button
+                    key={i.key}
+                    type="button"
+                    title={i.hint}
+                    aria-pressed={issue === i.key}
+                    onClick={() => setIssue(issue === i.key ? null : i.key)}
+                    className={cn(
+                      "flex h-8 items-center gap-2 rounded-lg border px-2 text-left text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring touch:h-10",
+                      issue === i.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
+                    )}
+                  >
+                    <Kbd on={issue === i.key}>{n + 1}</Kbd>
+                    <span className="truncate">{i.label}</span>
+                  </button>
+                ))}
+              </div>
+              {issue && PAGE_ISSUES.includes(issue) && kind !== "hide" && (
+                <p className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
+                  {issueLabel(issue)} is usually a capture fault. A retake of this block is the fix; hiding it also opens one.
+                </p>
+              )}
+            </>
+          ),
+        },
+    {
+      key: "part",
+      title: "Point at the part (if one part is wrong)",
+      state: !kind ? "waiting" : unsaid ? "needed" : regions.length ? "done" : "optional",
+      hint: !kind ? "Do step 1 first." : regions.length ? null : "Optional. Draw a box over one element of the block and say what it is: a button, a badge, a label.",
+      body: (
+        <div className="flex shrink-0 flex-col gap-1.5">
+          {regions.map((r, n) => (
+            <div key={n} className={cn("flex flex-col gap-1.5 rounded-lg border bg-background/60 p-1.5", r.earlier && "border-dashed")}>
+              {r.earlier && <p className="text-[11px] text-pretty text-muted-foreground">Marked on an earlier capture. The block has changed since: remove it if it no longer applies.</p>}
+              <div className="flex items-center gap-1.5">
+                <span className={cn("grid size-5 shrink-0 place-items-center rounded-full font-mono text-[10px] font-semibold tabular-nums", r.issue ? "bg-amber-500 text-neutral-950" : "bg-primary text-primary-foreground")}>
+                  {n + 1}
+                </span>
+                {/* First what it is… */}
+                <PartSelect label={`What part ${n + 1} is`} value={r.element ?? ""} onChange={(element) => setPart(n, { element: element || null })} className={cn("min-w-0 flex-1", !r.element && "border-primary")}>
+                  <option value="" disabled>
+                    What is it?
+                  </option>
+                  {ELEMENTS.map((e) => (
+                    <option key={e.key} value={e.key} title={e.hint}>
+                      {e.label}
+                    </option>
+                  ))}
+                </PartSelect>
+                {/* …then, only if something is wrong with it, what. */}
+                <PartSelect label={`What is wrong with part ${n + 1}`} value={r.issue ?? ""} onChange={(wrong) => setPart(n, { issue: wrong || null })} className="min-w-0 flex-1">
+                  <option value="">Nothing wrong</option>
+                  {ELEMENT_ISSUES.map((i) => (
+                    <option key={i.key} value={i.key} title={i.hint}>
+                      {i.label}
+                    </option>
+                  ))}
+                </PartSelect>
+                <Button size="icon-sm" variant="ghost" aria-label={`Remove part ${n + 1}`} onClick={() => dropPart(n)}>
+                  <X />
+                </Button>
+              </div>
+              {/* The comment comes with a fault, or with "Other", which has to say what it is. */}
+              {(r.issue || r.element === "other" || r.note != null) && (
+                <input
+                  value={r.note ?? ""}
+                  onChange={(e) => setPart(n, { note: e.target.value })}
+                  maxLength={500}
+                  placeholder={r.issue === "other" || r.element === "other" ? "Say what (needed with Other)" : r.issue ? "Why is it wrong? (optional)" : "Comment (optional)"}
+                  aria-label={`Comment on part ${n + 1}`}
+                  className="h-8 w-full rounded-lg border bg-background px-2.5 text-[12px] outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
+                />
+              )}
+            </div>
+          ))}
+          <Button size="sm" variant={marking ? "default" : "outline"} className="self-start" disabled={regions.length >= MAX_REGIONS} aria-pressed={marking} onClick={() => setMarking(!marking)}>
+            <Crop /> {marking ? "Drag over the block…" : regions.length ? "Mark another part" : "Mark a part"} <Kbd on={marking}>M</Kbd>
+          </Button>
+        </div>
+      ),
+    },
+    {
+      key: "comment",
+      title: "Add a comment",
+      state: !kind ? "waiting" : commentNeeded ? "needed" : comment.trim() ? "done" : "optional",
+      hint: !kind ? "Do step 1 first." : commentNeeded ? "Needed: you picked \"Other\", so say what is wrong." : "Optional. Anything the next person should know.",
+      body: (
+        <>
+          <textarea
+            ref={commentRef}
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            rows={2}
+            maxLength={2000}
+            aria-label="Comment"
+            placeholder={commentNeeded ? "Say what is wrong (needed with Other)" : "Optional · C to jump here"}
+            className={cn(
+              "min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
+              commentNeeded && "border-primary",
+            )}
+          />
+          {kind === "hide" && (
+            <label className="flex items-start gap-2 text-[12px] text-muted-foreground">
+              <input type="checkbox" checked={section} onChange={(e) => setSection(e.target.checked)} className="mt-0.5 accent-[var(--primary)]" />
+              <span className="text-pretty">
+                <Kbd>S</Kbd> Hide every {labelFor(entry.type).toLowerCase()} block of {entry.block.host} ({entry.block.viewport === "mobile" ? "mobile" : "web"}), not just this one
+              </span>
+            </label>
+          )}
+        </>
+      ),
+    },
+    ...(askWhen
+      ? [retakeWhenStep({ about, value: when, onChange: setWhen, none: kind === "hide", keys: true, hint: kind === "hide" ? "This hide also asks for a retake. Pick when." : undefined })]
+      : []),
+  ];
 
   return (
     <aside aria-label="Decision" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
       {/* Where in the pile, and on to the next: never scrolled away. The window's own close button sits to the right of it. */}
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-4 pr-14">
-        <Button size="icon-sm" variant="outline" aria-label="Previous block" disabled={ends.first} onClick={() => onMove(-1)}>
-          <ArrowLeft />
-        </Button>
-        <Button size="icon-sm" variant="outline" aria-label="Next block" disabled={ends.last} onClick={() => onMove(1)}>
-          <ArrowRight />
-        </Button>
+        {onBack ? (
+          <Button size="sm" variant="outline" onClick={onBack}>
+            <ArrowLeft /> Back to the site
+          </Button>
+        ) : (
+          <>
+            <Button size="icon-sm" variant="outline" aria-label="Previous block" disabled={ends.first} onClick={() => onMove(-1)}>
+              <ArrowLeft />
+            </Button>
+            <Button size="icon-sm" variant="outline" aria-label="Next block" disabled={ends.last} onClick={() => onMove(1)}>
+              <ArrowRight />
+            </Button>
+          </>
+        )}
         <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
       </div>
 
-      <div className="flex flex-col gap-3 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div className="flex flex-col gap-4 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
       <About item={entry} />
 
       {entry.result ? (
-        <p role="status" className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2">
-          <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
-            <Check className="size-3" strokeWidth={3} aria-hidden />
-          </span>
-          <span className="min-w-0 flex-1 text-pretty">{entry.result.text}</span>
-        </p>
-      ) : retagging ? (
-        <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
-          <RetagPicker
-            current={waiting?.proposedType ?? entry.blockType}
-            tags={waiting?.proposedTags ?? entry.tags}
-            busy={busy}
-            onPick={(type, tags) => void retag(type, tags)}
-            onCancel={() => setRetagging(false)}
-          />
-        </Suspense>
+        <div className="flex flex-col items-start gap-2">
+          <p role="status" className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2">
+            <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
+              <Check className="size-3" strokeWidth={3} aria-hidden />
+            </span>
+            <span className="min-w-0 flex-1 text-pretty">{entry.result.text}</span>
+          </p>
+          {onBack && (
+            <Button size="sm" onClick={onBack}>
+              <ArrowLeft /> Back to the site
+            </Button>
+          )}
+        </div>
       ) : (
         <>
-          {waiting?.action === "retag" && waiting.proposedType && (
-            <p className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
-              {waiting.reviewer.label} suggests the type <span className="font-medium">{labelFor(waiting.proposedType)}</span>. <Kbd>T</Kbd> then Enter sets it; <Kbd>K</Kbd> leaves the type as it is.
+          {about === "block" ? (
+            <ReviewingAbout about="block">{waiting?.action === "retake" ? "A retake was asked for this block: its page is captured again to fix it." : onBack ? "To review the full page or the whole site, go back to the site." : null}</ReviewingAbout>
+          ) : (
+            <p className="flex items-start gap-2 rounded-lg border px-2.5 py-2 text-[12px] text-pretty">
+              <AboutBadge about={about} />
+              <span className="min-w-0 flex-1 pt-px">
+                <span className="font-medium">This retake was asked for {ABOUT_WORDS[about]}, not for one block.</span>{" "}
+                <span className="text-muted-foreground">The block shown is only the first one of the page.</span>
+              </span>
             </p>
           )}
-          <fieldset>
-            <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">What is wrong</legend>
-            <div className="grid grid-cols-2 gap-1">
-              {ISSUES.map((i, n) => (
-                <button
-                  key={i.key}
-                  type="button"
-                  title={i.hint}
-                  aria-pressed={issue === i.key}
-                  onClick={() => setIssue(issue === i.key ? null : i.key)}
-                  className={cn(
-                    "flex h-8 items-center gap-2 rounded-lg border px-2 text-left text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring touch:h-10",
-                    issue === i.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
-                  )}
-                >
-                  <Kbd on={issue === i.key}>{n + 1}</Kbd>
-                  <span className="truncate">{i.label}</span>
-                </button>
-              ))}
-            </div>
-          </fieldset>
-          {/* shrink-0: the panel scrolls when it is taller than the window. Without it this column squeezed the box to a sliver with a scrollbar. */}
-          <label className="flex shrink-0 flex-col gap-1.5">
-            <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-              Comment <Kbd>C</Kbd>
-            </span>
-            <textarea
-              ref={commentRef}
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              rows={2}
-              maxLength={2000}
-              placeholder={issue === "other" ? "Say what is wrong (needed with Other)" : "Optional"}
-              className="min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-            />
-          </label>
-          <div className="flex shrink-0 flex-col gap-1.5">
-            <span className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Part of the block</span>
-            {regions.map((r, n) => (
-              <div key={n} className={cn("flex flex-col gap-1.5 rounded-lg border bg-background/60 p-1.5", r.earlier && "border-dashed")}>
-                {r.earlier && <p className="text-[11px] text-pretty text-muted-foreground">Marked on an earlier capture. The block has changed since: remove it if it no longer applies.</p>}
-                <div className="flex items-center gap-1.5">
-                  <span className={cn("grid size-5 shrink-0 place-items-center rounded-full font-mono text-[10px] font-semibold tabular-nums", r.issue ? "bg-amber-500 text-neutral-950" : "bg-primary text-primary-foreground")}>
-                    {n + 1}
-                  </span>
-                  {/* First what it is… */}
-                  <PartSelect label={`What part ${n + 1} is`} value={r.element ?? ""} onChange={(element) => setPart(n, { element: element || null })} className={cn("min-w-0 flex-1", !r.element && "border-primary")}>
-                    <option value="" disabled>
-                      What is it?
-                    </option>
-                    {ELEMENTS.map((e) => (
-                      <option key={e.key} value={e.key} title={e.hint}>
-                        {e.label}
-                      </option>
-                    ))}
-                  </PartSelect>
-                  {/* …then, only if something is wrong with it, what. */}
-                  <PartSelect label={`What is wrong with part ${n + 1}`} value={r.issue ?? ""} onChange={(wrong) => setPart(n, { issue: wrong || null })} className="min-w-0 flex-1">
-                    <option value="">Nothing wrong</option>
-                    {ELEMENT_ISSUES.map((i) => (
-                      <option key={i.key} value={i.key} title={i.hint}>
-                        {i.label}
-                      </option>
-                    ))}
-                  </PartSelect>
-                  <Button size="icon-sm" variant="ghost" aria-label={`Remove part ${n + 1}`} onClick={() => dropPart(n)}>
-                    <X />
-                  </Button>
-                </div>
-                {/* The comment comes with a fault, or with "Other", which has to say what it is. */}
-                {(r.issue || r.element === "other" || r.note != null) && (
-                  <input
-                    value={r.note ?? ""}
-                    onChange={(e) => setPart(n, { note: e.target.value })}
-                    maxLength={500}
-                    placeholder={r.issue === "other" || r.element === "other" ? "Say what (needed with Other)" : r.issue ? "Why is it wrong? (optional)" : "Comment (optional)"}
-                    aria-label={`Comment on part ${n + 1}`}
-                    className="h-8 w-full rounded-lg border bg-background px-2.5 text-[12px] outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-                  />
-                )}
-              </div>
-            ))}
-            <Button size="sm" variant={marking ? "default" : "outline"} className="self-start" disabled={regions.length >= MAX_REGIONS} aria-pressed={marking} onClick={() => setMarking(!marking)}>
-              <Crop /> {marking ? "Drag over the block…" : regions.length ? "Mark another part" : "Mark a part"} <Kbd on={marking}>M</Kbd>
-            </Button>
-            {regions.length === 0 && !marking && (
-              <p className="text-[12px] text-pretty text-muted-foreground">Draw a box over one element of the block and say what it is: a button, a badge, a label. If something is wrong with it, say what and why.</p>
-            )}
-          </div>
-          <label className="flex items-start gap-2 text-[12px] text-muted-foreground">
-            <input type="checkbox" checked={section} onChange={(e) => setSection(e.target.checked)} className="mt-0.5 accent-[var(--primary)]" />
-            <span className="text-pretty">
-              <Kbd>S</Kbd> Hide every {labelFor(entry.type).toLowerCase()} block of {entry.block.host} ({entry.block.viewport === "mobile" ? "mobile" : "web"})
-            </span>
-          </label>
-          {issue && PAGE_ISSUES.includes(issue) && (
-            <p className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
-              {issueLabel(issue)} usually means the page was captured wrongly. A retake is the fix; hiding also opens one.
-            </p>
-          )}
+          <StepGuide steps={steps} label="Review this block, step by step" />
         </>
       )}
 
@@ -769,31 +1028,27 @@ function Decision({
       )}
       </div>
 
-      {/* The decision itself, pinned under whatever the panel holds: the four things that can be done are always in reach. */}
+      {/* The last step, pinned under whatever the panel holds: grey until the steps above are done. */}
       <div className="flex shrink-0 flex-col gap-2 border-t p-3">
         <RetakeProgress host={entry.block.host} url={entry.block.pageUrl} />
-        {confirm && !entry.result && <p className="text-[12px] text-pretty text-destructive">{confirm.message} Press H again to hide it anyway.</p>}
+        {confirm && !entry.result && <p className="text-[12px] text-pretty text-destructive">{confirm.message} Submit again to hide it anyway.</p>}
+        {autoRetake && kind === "hide" && when !== "none" && !entry.result && (
+          <p role="note" className="flex items-start gap-2 rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">
+            <RotateCcw className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
+            <span>
+              <span className="font-medium">This also retakes this block.</span> {autoRetake}{" "}
+              {when === "now" ? "Submit hides the block and starts the retake now."
+                : when === "later" ? "Submit hides the block; its retake waits in Retakes to start."
+                : "Choose when in step 5, or not at all."}
+            </span>
+          </p>
+        )}
         {(hint ?? notice) && (
           <p role="status" className="text-[12px] text-pretty text-muted-foreground">
             {hint ?? notice}
           </p>
         )}
-        {!entry.result && !retagging && (
-          <div className="grid grid-cols-2 gap-1.5">
-            <Button size="sm" disabled={busy} onClick={() => act("hide")}>
-              <EyeOff /> {confirm ? "Hide anyway" : "Hide"} <Kbd on>H</Kbd>
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => act("keep")}>
-              <Check /> {entry.hidden ? "Bring back" : "Keep"} <Kbd>K</Kbd>
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")}>
-              <RotateCcw /> {waiting?.action === "retake" && waiting.status === "needs_person" ? "One more try" : "Retake page"} <Kbd>R</Kbd>
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setRetagging(true)}>
-              <Tag /> Correct type <Kbd>T</Kbd>
-            </Button>
-          </div>
-        )}
+        {!entry.result && <SubmitStep step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
         <Button size="sm" variant="ghost" className="self-start" disabled={busy || !canUndo} onClick={onUndo}>
           <Undo2 /> Undo last <Kbd>Z</Kbd>
         </Button>
@@ -804,7 +1059,9 @@ function Decision({
 
 const textOf = (out: ReviewOutcome) => {
   // An open retake with a note was sent back to the crawler by a person: the note says so, with its try.
-  const base = out.review.status === "open" ? (out.review.action === "retake" ? (out.review.resolutionNote ?? "Page retake requested.") : "Left open.") : (out.review.resolutionNote ?? "Done.");
+  const base = out.review.status === "open"
+    ? (out.review.action === "retake" ? (out.review.later ? retakeOpened(out.review) : (out.review.resolutionNote ?? retakeOpened(out.review))) : "Left open.")
+    : (out.review.resolutionNote ?? "Done.");
   // A hide on a flow page says so: the block is off the wall and still in the store's flow.
   const flow = out.review.checks.find((c) => c.code === "flow-step")?.message;
   return [base, out.retake && out.review.action !== "retake" ? retakeOpened(out.retake) : null, flow].filter(Boolean).join(" ");
@@ -1099,23 +1356,27 @@ export function MyReviews() {
         </ul>
       </section>
     )}
-    {list.items.length > 0 && sites.length > 0 && <h2 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Blocks</h2>}
+    {list.items.length > 0 && sites.length > 0 && <h2 className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Blocks and retakes</h2>}
     <ul className="flex flex-col divide-y rounded-xl border bg-card">
       {list.items.map(({ review: r, shot, hidden }) => (
         <li key={r.id} className="flex items-start gap-3 p-3 text-[13px]">
           <div className="h-14 w-24 shrink-0 overflow-hidden rounded-md border" style={{ background: shot?.bg }}>
-            {shot && (
+            {r.about !== "block" && (
+              <span className="grid h-full place-items-center bg-muted text-muted-foreground">{r.about === "page" ? <FileText className="size-5" aria-hidden /> : <Globe className="size-5" aria-hidden />}</span>
+            )}
+            {shot && r.about === "block" && (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={assetUrl(shot.thumb ?? shot.src)} alt="" loading="lazy" decoding="async" className="block h-full w-full object-cover object-top" />
             )}
           </div>
           <div className="min-w-0 flex-1">
             <p className="truncate">
-              <span className="font-medium">{ACTION_LABEL[r.action]}</span>
-              {r.issue && <span> · {issueLabel(r.issue)}</span>}
+              <AboutBadge about={r.about} className="mr-1.5 align-middle" />
+              <span className="font-medium">{r.action === "hide" && (r.status === "open" || r.status === "needs_person") ? "Flag" : actionLabel(r)}</span>
+              {saidIssue(r.issue) && <span> · {saidIssue(r.issue)}</span>}
               <span className="text-muted-foreground">
                 {" "}
-                · {r.key.host} · {labelFor(r.key.type)} · {day(r.createdAt)}
+                · {r.key.host}{r.about === "block" ? ` · ${labelFor(r.key.type)}` : r.about === "page" ? ` · ${new URL(r.key.url).pathname}` : ""} · {day(r.createdAt)}
               </span>
             </p>
             {r.comment && <p className="truncate text-muted-foreground">“{r.comment}”</p>}

@@ -1,6 +1,7 @@
 import type { BlockHistory } from "@/contracts/api";
 import { apiError, database } from "@/server/db";
 import { anyBlockJoins, blockColumns, blockJoins, replacementFor, toBlock, UUID } from "@/server/blocks";
+import { shotsOf, type StoredViewport } from "@/server/sites";
 import { staffFor } from "@/server/staff";
 import { userForRequest } from "@/server/accounts";
 import { accessOf, can, planRequired } from "@/server/plans";
@@ -8,17 +9,20 @@ import { accessOf, can, planRequired } from "@/server/plans";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type ViewportShot = { file?: string; width?: number; fullHeight?: number } | null;
+type ViewportShot = ({ file?: string; width?: number; fullHeight?: number } & NonNullable<StoredViewport>) | null;
 
 /**
- * The full-page screenshot sits next to the capture's blocks/ folder under the
- * same key layout (see platform/src/import.ts), so derive it from any block key.
+ * Fallback for a capture the image pipeline left no full-page files on: the screenshot sits next to
+ * the capture's blocks/ folder under the same key layout (see platform/src/import.ts), so derive it
+ * from any block key. Most captures have their files listed (shotsOf): a tall page is stored in
+ * slices (desktop_s000.webp, …) and never as one desktop.webp, so this guess would point at nothing.
  */
 function fullPageSrc(blockKey: string | null, shot: ViewportShot) {
   if (!blockKey || !shot?.file || !shot.width || !shot.fullHeight) return null;
   const match = blockKey.match(/^(.*)\/blocks\/[^/]+$/);
   if (!match) return null;
-  return { src: `${match[1]}/${shot.file.replace(/\.(jpe?g)$/i, ".webp")}`, w: shot.width, h: shot.fullHeight };
+  // In image pixels, as shotsOf gives them: screenshots are taken at two per CSS pixel.
+  return { src: `${match[1]}/${shot.file.replace(/\.(jpe?g)$/i, ".webp")}`, w: shot.width * 2, h: shot.fullHeight * 2 };
 }
 
 /**
@@ -51,7 +55,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
     // The page under all its addresses; the live capture is the one users may see pictured.
     const group = sql`SELECT g.id FROM pages g WHERE g.site_id=${origin.site_id} AND g.match_key=${origin.match_key}`;
-    const [captures, matches, diffs] = await Promise.all([
+    const [captures, matches, diffs, moving] = await Promise.all([
       sql`SELECT c.id, c.captured_at, c.desktop, c.mobile, EXISTS (SELECT 1 FROM pages g WHERE g.live_capture_id=c.id) AS live,
           (SELECT image_key FROM blocks WHERE capture_id=c.id AND viewport=${origin.viewport} AND image_key IS NOT NULL ORDER BY block_index LIMIT 1) AS any_key
         FROM captures c WHERE c.page_id IN (${group}) AND c.review_status='approved' ORDER BY c.captured_at DESC`,
@@ -62,9 +66,22 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       // The newest diff into each capture: a recapture is compared with what was live when it came in.
       sql`SELECT DISTINCT ON (to_capture_id) to_capture_id, added_block_count, removed_block_count, changed_block_count FROM capture_diffs
         WHERE page_id IN (${group}) ORDER BY to_capture_id, created_at DESC`,
+      // Every block of each capture that moves (a hero video, a carousel, an FAQ opened), with where it starts on the
+      // page: the full-page view plays them over the screenshot, as the page viewer does.
+      sql`SELECT b.capture_id, b.top, ${blockColumns(sql)} FROM ${anyBlockJoins(sql)}
+        WHERE c.page_id IN (${group}) AND c.review_status='approved' AND b.viewport=${origin.viewport} AND b.clip IS NOT NULL
+        ORDER BY b.capture_id, b.block_index`,
     ]);
     const byCapture = new Map(matches.map((m) => [m.capture_id as string, m]));
     const diffBy = new Map(diffs.map((d) => [d.to_capture_id as string, d]));
+    const clipsBy = new Map<string, (ReturnType<typeof toBlock> & { top: number })[]>();
+    for (const r of moving) {
+      const b = toBlock(r);
+      if (!b.clip || typeof r.top !== "number") continue;
+      const list = clipsBy.get(r.capture_id as string) ?? [];
+      list.push({ ...b, top: r.top });
+      clipsBy.set(r.capture_id as string, list);
+    }
 
     const body: BlockHistory = {
       blockId: origin.id as string,
@@ -76,9 +93,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
         const diff = d ? { added: d.added_block_count, removed: d.removed_block_count, changed: d.changed_block_count } : null;
         // A capture a newer approval replaced: its date and what changed, no picture (staff see it all).
         if (!staff && c.live !== true) return { capturedAt: (c.captured_at as Date).toISOString(), fullPage: null, block: null, diff, withheld: true as const };
+        const shot = (origin.viewport === "mobile" ? c.mobile : c.desktop) as ViewportShot;
+        const parts = shotsOf(shot, c.id as string);
         return {
           capturedAt: (c.captured_at as Date).toISOString(),
-          fullPage: fullPageSrc(c.any_key, (origin.viewport === "mobile" ? c.mobile : c.desktop) as ViewportShot),
+          fullPage: parts?.[0] ?? fullPageSrc(c.any_key, shot),
+          ...(parts && parts.length > 1 ? { fullPageParts: parts } : {}),
+          ...(clipsBy.has(c.id as string) ? { clips: clipsBy.get(c.id as string) } : {}),
           block,
           diff,
         };

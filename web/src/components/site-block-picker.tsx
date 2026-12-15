@@ -105,8 +105,11 @@ const PEEK_AFTER_MS = 180;
  * A card is too small to judge a block by, so resting the pointer on one (or reaching it with the
  * keyboard) opens the block larger beside it. The preview takes no clicks and leaves with the
  * pointer; pressing the card still chooses it.
+ *
+ * With `onOpen` (a site's review), pressing a card opens that block to review it on its own, the way
+ * a block is reviewed in its queue; the tick in its corner chooses it for a hide of several at once.
  */
-export function BlockTiles({ blocks, chosen, onChange, min = 120 }: { blocks: SiteBlock[]; chosen: string[]; onChange: (ids: string[]) => void; min?: number }) {
+export function BlockTiles({ blocks, chosen, onChange, min = 120, onOpen }: { blocks: SiteBlock[]; chosen: string[]; onChange: (ids: string[]) => void; min?: number; onOpen?: (block: SiteBlock) => void }) {
   const picked = new Set(chosen);
   const toggle = (id: string) => onChange(picked.has(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
   const [peek, setPeek] = useState<Peek | null>(null);
@@ -136,12 +139,17 @@ export function BlockTiles({ blocks, chosen, onChange, min = 120 }: { blocks: Si
                 const shot = b.thumb ?? b.src;
                 const kind = `${labelFor(b.type)} · ${b.viewport === "mobile" ? "Mobile" : "Web"}`;
                 return (
-                  <li key={b.id}>
+                  <li key={b.id} className="relative">
                     <button
                       type="button"
-                      aria-pressed={on}
-                      aria-label={kind}
-                      onClick={() => toggle(b.id)}
+                      aria-pressed={onOpen ? undefined : on}
+                      aria-label={onOpen ? `Review this block: ${kind}` : kind}
+                      title={onOpen ? "Review this block on its own" : undefined}
+                      onClick={() => {
+                        if (!onOpen) return toggle(b.id);
+                        close();
+                        onOpen(b);
+                      }}
                       onPointerEnter={(e) => e.pointerType === "mouse" && open(b, e.currentTarget, PEEK_AFTER_MS)}
                       onPointerLeave={close}
                       onFocus={(e) => e.currentTarget.matches(":focus-visible") && open(b, e.currentTarget, 0)}
@@ -157,13 +165,30 @@ export function BlockTiles({ blocks, chosen, onChange, min = 120 }: { blocks: Si
                         <BlockImage thumb={b.thumb} src={b.src} w={b.w} h={b.h} fromTop className={cn("block h-full w-full", b.w / b.h > 1.5 ? "object-contain" : "object-cover object-top", on && "opacity-70")} />
                       )}
                       <span className="absolute inset-x-0 bottom-0 truncate bg-background/85 px-1.5 py-0.5 text-left text-[10px] leading-tight backdrop-blur-sm">{kind}</span>
-                      {on && (
+                      {on && !onOpen && (
                         <span className="absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-primary text-primary-foreground shadow">
                           <Check className="size-3" strokeWidth={3} aria-hidden />
                         </span>
                       )}
-                      <span className="sr-only">{on ? "Chosen to hide" : "Not chosen"}</span>
+                      {!onOpen && <span className="sr-only">{on ? "Chosen to hide" : "Not chosen"}</span>}
                     </button>
+                    {/* Opening is the card; choosing it for a hide of several is the tick in its corner. */}
+                    {onOpen && (
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={on}
+                        aria-label={`Choose to hide: ${kind}`}
+                        title={on ? "Chosen to hide. Press to let it go" : "Choose it to hide with others"}
+                        onClick={() => toggle(b.id)}
+                        className={cn(
+                          "absolute top-1 right-1 grid size-6 place-items-center rounded-md border shadow-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                          on ? "border-primary bg-primary text-primary-foreground" : "bg-background/90 text-transparent hover:text-muted-foreground",
+                        )}
+                      >
+                        <Check className="size-3.5" strokeWidth={3} aria-hidden />
+                      </button>
+                    )}
                   </li>
                 );
               })}
