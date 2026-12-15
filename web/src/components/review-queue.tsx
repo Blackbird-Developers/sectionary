@@ -9,7 +9,7 @@ import { BlockCard } from "@/components/block-card";
 import { BlockImage } from "@/components/sharp-image";
 import { useWidth } from "@/lib/use-width";
 import { RetagPicker, ReviewLine } from "@/components/flag-control";
-import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
+import { pokeRetakes, RetakeProgress, useRetakeFailed } from "@/components/retake-watcher";
 import { PileCards, type Pile } from "@/components/pile-cards";
 import { pokeReviewSteps } from "@/components/review-frame";
 import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
@@ -79,8 +79,8 @@ const PILES: (Pile<QueueSource> & { about: string; empty: string })[] = [
     empty: "Nothing is hidden from the wall.",
   },
   {
-    key: "retakes", label: "Retakes waiting", sub: "Needs you first, then the crawler",
-    about: "Retakes asked for and not done yet. Each says what it is for: one block, the full page or the whole site. The crawler captures the page again either way. It goes up when you press Retake, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it. A page whose retakes did not fix it twice waits here for a person: R gives it one more try, K closes it.",
+    key: "retakes", label: "Retakes waiting", sub: "Needs you, or with the crawler",
+    about: "Retakes asked for and not done yet. Each says what it is for: one block, the full page or the whole site. The crawler captures the page again either way. It goes up when you press Retake, or hide a block as Blank, Whole page or Cut mid-section. A plain hide or a flag does not add to it. A page whose retakes did not fix it twice waits here for a person: R gives it one more try, K closes it. One the crawler could not capture says so: open it and press Try again.",
     empty: "No retakes are waiting.",
   },
 ];
@@ -471,12 +471,12 @@ const TILE_HEIGHT = 190;
 /** A card's width is at least this (the grid's column minimum); how wide one is drawn is measured (Tile). */
 const TILE_WIDTH = 250;
 
-/** Why a block is in the pile, in a line: its flag, its hide, or only where it is from. */
-function whyOf(e: Entry): string {
+/** Why a block is in the pile, in a line: its flag, its hide, or only where it is from. `failed`: its page's retake failed and waits for Try again. */
+function whyOf(e: Entry, failed: boolean): string {
   const waiting = e.reviews.find((r) => r.id === e.reviewId);
   if (waiting) {
     const what = waiting.action === "retake"
-      ? waiting.status === "needs_person" ? `${ABOUT_LABEL[waiting.about]} retake: needs a person` : `${ABOUT_LABEL[waiting.about]} retake waiting${waiting.attempt ? `, try ${waiting.attempt}` : ""}`
+      ? waiting.status === "needs_person" ? `${ABOUT_LABEL[waiting.about]} retake: needs a person` : `${ABOUT_LABEL[waiting.about]} retake ${failed ? "failed" : "waiting"}${waiting.attempt ? `, try ${waiting.attempt}` : ""}`
       : waiting.action === "retag" && waiting.proposedType ? `Type → ${labelFor(waiting.proposedType)}` : waiting.status === "needs_person" ? "Needs a person" : "Flagged";
     return [what, waiting.issue ? saidIssue(waiting.issue) : waiting.action === "hide" ? "no reason given" : null, waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
   }
@@ -496,6 +496,7 @@ function Tile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
   const [frame, measured] = useWidth<HTMLDivElement>();
   const width = measured || TILE_WIDTH;
   const about = entry.reviews.find((r) => r.id === entry.reviewId)?.about ?? "block";
+  const failed = useRetakeFailed(b.host, b.pageUrl);
   // A block wider than the card's shape (a header, a banner) is shown whole; a taller one is cut from the top, as on the wall.
   const fit = b.w / b.h > width / TILE_HEIGHT ? "contain" : "cover";
   return (
@@ -516,7 +517,7 @@ function Tile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
             <span className="truncate">{entry.result.text}</span>
           </span>
         ) : (
-          <span className="block truncate text-[12px] text-muted-foreground">{whyOf(entry)}</span>
+          <span className="block truncate text-[12px] text-muted-foreground">{whyOf(entry, failed)}</span>
         )}
       </button>
       {/* The page's retake on its way: the step, the time left and a bar, then done or failed. */}
@@ -639,6 +640,8 @@ function Decision({
   // A retake waiting for a person goes back to the crawler for one more try; one waiting for the crawler is on its way already.
   const sendBack = waiting?.action === "retake" && waiting.status === "needs_person" && kind === "retake";
   const retakeWaiting = waiting?.action === "retake" && !(waiting.status === "needs_person");
+  /** The retake being decided failed: the crawler is not on it any more, Try again (above Submit) sends it back. */
+  const retakeFailed = useRetakeFailed(entry.block.host, entry.block.pageUrl) && retakeWaiting;
   // An agent's own issue label stands for a hide of its flag; anything a person starts needs one from the list.
   const issueNeeded = (kind === "hide" || kind === "retake") && !sendBack && !(decideIt && kind === "hide" && waiting?.issue);
   const commentNeeded = chosenIssue === "other" && !comment.trim() && !waiting?.comment && kind !== null && kind !== "keep" && !sendBack;
@@ -654,7 +657,7 @@ function Decision({
   const askWhen = !entry.result && ((kind === "hide" && autoRetake !== null) || (kind === "retake" && !retakeWaiting));
   const missing: string | null =
     !kind ? "choose what to do (step 1)."
-    : kind === "retake" && retakeWaiting ? "this page is already waiting for a retake: choose something else in step 1."
+    : kind === "retake" && retakeWaiting ? (retakeFailed ? "press Try again to send this page back to the crawler, or choose something else in step 1." : "this page is already waiting for a retake: choose something else in step 1.")
     : kind === "retag" && !newType ? "pick the right type (step 2)."
     : issueNeeded && !chosenIssue ? "say what is wrong (step 2)."
     : unsaid ? `${unsaid} (step 3).`
@@ -795,7 +798,7 @@ function Decision({
           <ChoiceCard
             on={kind === "retake"} onClick={() => choose("retake")} icon={<RotateCcw />} kbd="R"
             title={needsPerson ? "One more try" : onRetake ? `Retake ${ABOUT_WORDS[about]}` : "Retake this block"}
-            about={needsPerson ? `Its retakes ran out: the crawler tries ${ABOUT_WORDS[about]} once more.` : onRetake ? "Already asked: it waits for the crawler." : "This block was captured wrongly. The crawler captures its page again to fix it."}
+            about={needsPerson ? `Its retakes ran out: the crawler tries ${ABOUT_WORDS[about]} once more.` : retakeFailed ? "It failed. Press Try again at the bottom to send it back to the crawler." : onRetake ? "Already asked: it waits for the crawler." : "This block was captured wrongly. The crawler captures its page again to fix it."}
             disabled={retakeWaiting}
           />
           <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."} />
@@ -1383,7 +1386,7 @@ export function MyReviews() {
             {r.comment && <p className="truncate text-muted-foreground">“{r.comment}”</p>}
             {r.action === "retake" && r.attempt != null && <p className="text-pretty text-muted-foreground">Try {r.attempt}: {r.recipe ?? "nothing different"}.</p>}
             <p className="text-pretty text-muted-foreground">
-              {r.resolutionNote ?? (r.action === "retake" ? "Waiting for the crawler." : "Waiting for a decision.")}
+              {r.resolutionNote ?? (r.action === "retake" ? "Not done yet." : "Waiting for a decision.")}
               {r.resolvedBy && r.resolvedBy !== r.reviewer.label ? ` (${r.resolvedBy})` : ""}
             </p>
           </div>

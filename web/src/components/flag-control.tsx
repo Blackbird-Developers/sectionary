@@ -396,7 +396,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
           body: (
             <div role="radiogroup" aria-label="What to do" className={cn("grid gap-1.5", popup && "sm:grid-cols-2")}>
               <ChoiceCard on={kind === "hide"} onClick={() => choose("hide")} icon={<EyeOff />} title="Hide this block" about="Something is wrong with it: take it off the wall. It stays on its page." disabled={state.hidden} />
-              <ChoiceCard on={kind === "retake"} onClick={() => choose("retake")} icon={<RotateCcw />} title="Retake this block" about={retakeWaiting ? "Its page is already waiting for a retake, which captures this block again too." : "This block was captured wrongly. The crawler captures its page again to fix it."} disabled={retakeWaiting} />
+              <ChoiceCard on={kind === "retake"} onClick={() => choose("retake")} icon={<RotateCcw />} title="Retake this block" about={retakeWaiting ? "Its page already has a retake open (Review, Retakes), which captures this block again too." : "This block was captured wrongly. The crawler captures its page again to fix it."} disabled={retakeWaiting} />
               <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} title="Correct the type" about="The block is fine, but it is called the wrong kind of section." />
               <ChoiceCard
                 on={kind === "flag"} onClick={() => choose("flag")} icon={<Flag />}

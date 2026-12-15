@@ -7,6 +7,43 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-15 (night) · Ben (with Claude)
+
+**Page names save on the live site, a site retake finds the pages a store keeps in
+its menus and sitemap, and a failed retake says so.** Ben retook ouraring.com as
+"Whole site", got two pages, and could not change what they were called. He asked
+for a list of what was wrong and then for all eight fixes.
+
+- **Page names never worked in production.** Migration 0052 turned row level
+  security on for `page_names` and gave the app's role its grants, but no policy,
+  so the app read no names and could write none. Migration 0053 adds it.
+  `platform/src/app-role.test.ts` now checks every table the app may use as the
+  app's own role: the other tests connect as the owner, who skips the rules.
+- The list of names opened outside the window on a wide screen: the pop-up's
+  opening animation held its end state, so the pop-up, not the window, was what
+  the list measured from (globals.css, `.dialog-in`). The name can now be
+  changed on the card too.
+- **New pages (src/discover.ts):** sitemap files whose name says nothing are read
+  when none is named for pages (Oura keeps all 85 in `/growth/sitemap.xml`),
+  still three requests at most. After the last picture, a home page that is asked
+  for more pages also opens the header's menus, for links that are not in the
+  page before (src/menu-links.ts, desktop, presses no link). The bot page already
+  says both. Oura's real list, replayed offline: 8 new pages instead of none.
+- Tax, compliance and licence texts and `/404` are left out. `/membership` is not.
+- **Failed retakes (server/retake-jobs.ts):** one whose page still has its retake
+  open is shown until someone tries it again or closes it (`again`), in a Failed
+  list in Retakes, and counts as "needs you". Before, it left the screen after 20
+  minutes and the page then said it waited for the crawler, which never came:
+  gap.com, farfetch.com and yesstyle.com since 12 and 13 Dec. Asking for a retake
+  of such a page now queues it again; it only added a note to the dead one.
+- A retake that found few new pages says why, and one that could not capture what
+  it found gives the reason (platform/src/retake-run.ts, exploreNote).
+
+**Order:** migration 0053 goes to production before the merge; by itself it makes
+names work on the site as it is now. Waiting on Buna for platform/ and
+web/src/server, and on Leke for web/src/lib, the components and globals.css. Not
+yet run in AWS: the menus and the sitemap reading, on a real store.
+
 ## 2026-12-15 (late) · Ben (with Claude)
 
 **Pages have names, clean pages are approved in a window with Undo, and public

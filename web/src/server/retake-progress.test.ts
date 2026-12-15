@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  captureSeconds, ESTIMATE, etaOf, fractionDone, isActive, newPagesOf, pageKey, progressLine, secondsLeft, shortPage, siteRetakes, timeLeft, waitingLine, wholeSeconds,
+  aboutNewPages, captureSeconds, ESTIMATE, etaOf, fractionDone, isActive, newPagesOf, pageKey, progressLine, secondsLeft, shortPage, siteRetakes, timeLeft, waitingLine, wholeSeconds,
   type RetakeJob,
 } from "../lib/retake-progress.ts";
 
@@ -60,10 +60,21 @@ test("a retake that found new pages says how many wait in Incoming, on its page 
   assert.equal(newPagesOf(found(seven)), 7);
   assert.equal(newPagesOf(found("Also captured 1 of 1 new page; it waits in Incoming.")), 1);
   assert.equal(newPagesOf(found("Also captured 3 of 10 new pages; they wait in Incoming.")), 3, "what was captured, not what was found");
-  for (const none of [null, "Found no page on the home page that the site does not have yet.", "Also captured 0 of 4 new pages; they wait in Incoming.", "Captured in part."]) {
+  for (const none of [null, "Also captured 0 of 4 new pages; they wait in Incoming.", "Captured in part."]) {
     assert.equal(newPagesOf(found(none)), 0, String(none));
     assert.equal(progressLine(found(none), null, T0), "Retake done: the new capture waits in Incoming.", String(none));
   }
+  // Few or none: the line says why (Ben, 15 Dec 2026: "I only see these two pages").
+  const why = "Found no new page. Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out.";
+  assert.equal(newPagesOf(found(why)), 0);
+  assert.equal(progressLine(found(why), null, T0), `Retake done: the new capture waits in Incoming. ${why}`);
+  const refused = "Found 6 new pages but captured none: the store refused the crawler (desktop: http-403).";
+  assert.equal(progressLine(found(refused), null, T0), `Retake done: the new capture waits in Incoming. ${refused}`);
+  const most = "Also captured 6 of 7 new pages; they wait in Incoming. 1 could not be captured: the page took too long (page-timeout).";
+  assert.equal(newPagesOf(found(most)), 6);
+  assert.equal(aboutNewPages(found(most)), "1 could not be captured: the page took too long (page-timeout).");
+  assert.equal(aboutNewPages(found(seven)), null, "all of them captured: nothing to add");
+  assert.equal(aboutNewPages(job({ state: "capturing", note: why })), null);
   assert.equal(newPagesOf(job({ state: "capturing", note: seven })), 0, "only once it is done");
 
   assert.equal(progressLine(found(seven), null, T0), "Retake done: the new capture and 7 new pages wait in Incoming.");

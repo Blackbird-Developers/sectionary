@@ -212,7 +212,7 @@ export function IncomingQueue() {
                   )}
                 </div>
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
-                  {s.pages.map((p) => <PageCard key={p.id} page={p} result={results[p.id]} onOpen={() => setOpenId(p.id)} />)}
+                  {s.pages.map((p) => <PageCard key={p.id} page={p} result={results[p.id]} onOpen={() => setOpenId(p.id)} onNamed={onNamed} />)}
                 </div>
               </section>
             );
@@ -273,13 +273,18 @@ function Chip({ tone, children }: { tone: "new" | "bad" | "quiet"; children: Rea
   );
 }
 
-/** One waiting page as a card: the top of its screenshot, where it is from and what was found. */
-function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: IncomingOutcome; onOpen: () => void }) {
+/**
+ * One waiting page as a card: the top of its screenshot, what the page is, where it is from and what was found. What
+ * it is can be changed right here; a press anywhere else opens the page (the button covers the card, the list of names
+ * sits above it).
+ */
+function PageCard({ page, result, onOpen, onNamed }: { page: IncomingPage; result?: IncomingOutcome; onOpen: () => void; onNamed: (named: NamedPage) => void }) {
   const shot = page.desktop ?? page.mobile;
   const issues = [...new Set(page.findings.map((f) => issueLabel(f.issue) || "Flagged"))];
+  const naming = usePageName(page, onNamed);
   return (
-    <button type="button" onClick={onOpen}
-      className={cn("group flex flex-col overflow-hidden rounded-xl border bg-card text-left outline-none transition-colors duration-150 hover:border-foreground/30 focus-visible:ring-2 focus-visible:ring-ring", result && "opacity-70")}>
+    <article className={cn("group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left transition-colors duration-150 hover:border-foreground/30 has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring", result && "opacity-70")}>
+      <button type="button" onClick={onOpen} aria-label={`Open ${pageLabel(page)} ${pathOf(page.url)}`} className="absolute inset-0 z-10 cursor-pointer outline-none" />
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted">
         {shot
           // eslint-disable-next-line @next/next/no-img-element -- our own thumbnail of the page, from the image store
@@ -288,10 +293,12 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
         {result && <span className="absolute inset-x-0 bottom-0 bg-foreground/85 px-2 py-1 text-[12px] font-medium text-background">{STATUS_WORD[result.status]}</span>}
       </div>
       <div className="flex flex-col gap-1 p-2.5 text-[12px]">
-        <p className="flex items-center gap-1.5">
-          <span className="shrink-0 font-medium text-foreground">{pageLabel(page)}</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{pathOf(page.url)}</span>
-        </p>
+        <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-1.5">
+          <Select label={`What ${pathOf(page.url)} is`} value={naming.value} options={naming.options} onChange={naming.pick} className="relative z-20 max-w-full shrink-0 self-start sm:max-w-[60%] sm:self-auto" triggerClassName="px-2" />
+          <span className="min-w-0 truncate font-mono text-muted-foreground sm:flex-1" title={pathOf(page.url)}>{pathOf(page.url)}</span>
+        </div>
+        {naming.busy && <p role="status" className="text-muted-foreground">Saving the name…</p>}
+        {naming.error && <p role="alert" className="text-pretty text-destructive">Not saved: {naming.error}</p>}
         <p className="text-muted-foreground">{against(page)} · {count(page.blocks, "block")}</p>
         {(page.retaken || issues.length > 0) && (
           <p className="flex flex-wrap gap-1">
@@ -302,7 +309,7 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
         {page.status !== "pending" && !result && <p className="text-muted-foreground">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewNote ? `: ${page.reviewNote}` : ""}</p>}
         <RetakeProgress host={page.host} url={page.url} compact />
       </div>
-    </button>
+    </article>
   );
 }
 
@@ -341,8 +348,8 @@ const NAME_FROM = {
   ai: "Claude read the page. Change it if it is wrong: Blimp learns from it.",
 } as const;
 
-/** What the page is called, and a way to call it something else: saved at once, for every capture of the page. */
-function PageNamePicker({ page, onNamed }: { page: IncomingPage; onNamed: (named: NamedPage) => void }) {
+/** What the page is called, the names it can have, and giving it another: saved at once, for every capture of the page. */
+function usePageName(page: IncomingPage, onNamed: (named: NamedPage) => void) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const save = async (name: PageName | null) => {
@@ -354,11 +361,17 @@ function PageNamePicker({ page, onNamed }: { page: IncomingPage; onNamed: (named
   // Without a name the page shows as its type; a type that is not one of the names (a blog) stands first in the list as itself.
   const typed = isPageName(page.type) ? page.type : UNNAMED_TYPES.includes(page.type) ? "other" : "";
   const options = [...(typed ? [] : [{ value: "", label: pageLabel({ type: page.type }) }]), ...Object.entries(PAGE_NAMES).map(([value, label]) => ({ value, label }))];
+  return { value: page.name ?? typed, options, busy, error, save, pick: (v: string) => { if (!busy && isPageName(v)) void save(v); } };
+}
+
+/** The same in the opened page's panel, with why Blimp calls it that and a way back to Blimp's own name. */
+function PageNamePicker({ page, onNamed }: { page: IncomingPage; onNamed: (named: NamedPage) => void }) {
+  const { value, options, busy, error, save, pick } = usePageName(page, onNamed);
   return (
     <div className="flex flex-col gap-1.5 rounded-lg border p-2.5">
       <div className="flex items-center gap-2">
         <span className="shrink-0 font-medium">This page is</span>
-        <Select label="What this page is" value={page.name ?? typed} options={options} onChange={(v) => { if (!busy && isPageName(v)) void save(v); }} className="min-w-0 flex-1" />
+        <Select label="What this page is" value={value} options={options} onChange={pick} className="min-w-0 flex-1" />
       </div>
       <p className="text-[12px] text-pretty text-muted-foreground">
         {busy ? "Saving…" : page.nameSource ? NAME_FROM[page.nameSource] : UNNAMED_TYPES.includes(page.type) ? "Blimp could not tell. Pick one: it learns from it." : "From its address. Change it if it is wrong: Blimp learns from it."}

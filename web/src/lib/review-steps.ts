@@ -129,7 +129,8 @@ export function fixCard(c: { open: number; unsure: number } | null): StepCard {
 
 /**
  * `running`: retake jobs on their way in AWS now. `waiting`: page retakes still open, the ones that need a person
- * included (each of the others normally has a job running, or about to). `needs`: retakes whose tries ran out.
+ * included (each of the others normally has a job running, or about to). `needs`: retakes whose tries ran out, and the
+ * failed ones nothing tries again by itself.
  * `later`: pages left in Retakes to start, which wait for Start all or the night.
  */
 export function retakesCard(r: { running: number; waiting: number; needs: number; later?: number } | null): StepCard {

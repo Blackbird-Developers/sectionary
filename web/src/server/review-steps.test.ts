@@ -46,6 +46,8 @@ test("Fix blocks counts flags and AI unsure, flags first", () => {
 test("Retakes asks for a person only when tries ran out; otherwise it runs by itself", () => {
   assert.deepEqual(retakesCard({ running: 2, waiting: 3, needs: 1 }), { count: 3, sub: "2 running in AWS · 1 needs you", next: "Next: 1 needs you", act: true });
   assert.equal(retakesCard({ running: 0, waiting: 2, needs: 2 }).next, "Next: 2 need you");
+  // Three that failed (Gap, Farfetch, YesStyle, Dec 2026) are not "running by itself": the frame counts them as needing you.
+  assert.deepEqual(retakesCard({ running: 0, waiting: 3, needs: 3 }), { count: 3, sub: "0 running in AWS · 3 need you", next: "Next: 3 need you", act: true });
   // A retake waiting for the crawler and its running job are the same page: counted once.
   assert.deepEqual(retakesCard({ running: 1, waiting: 1, needs: 0 }), { count: 1, sub: "1 running in AWS · 0 need you", next: "Nothing to do: it runs by itself", act: false });
   assert.deepEqual(retakesCard({ running: 0, waiting: 0, needs: 0 }), { count: 0, sub: "0 running in AWS · 0 need you", next: "Nothing running", act: false });

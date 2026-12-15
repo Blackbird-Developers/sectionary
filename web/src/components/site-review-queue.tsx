@@ -70,8 +70,8 @@ const PILES: (Pile<SiteQueueSource> & { about: string; empty: string })[] = [
     empty: "No site is hidden from the wall.",
   },
   {
-    key: "retakes", label: "Retakes waiting", sub: "Waiting for the crawler",
-    about: "Sites whose pages were sent to be captured again and are waiting for the crawler.",
+    key: "retakes", label: "Retakes waiting", sub: "With the crawler, or failed",
+    about: "Sites whose pages were sent to be captured again and are not done yet. A site whose retake failed says so: open it and press Try again.",
     empty: "No site is waiting for a retake.",
   },
   {

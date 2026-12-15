@@ -5,6 +5,7 @@ import { approveCapture, carriedLine, settleRetakes } from "@/server/recapture";
 import { OVERDUE_DAYS, openRetake, ReviewError, type Reviewer } from "@/server/reviews";
 import { shotOf, shotsOf, type StoredViewport } from "@/server/sites";
 import { contentChanged } from "@/server/content-version";
+import { failedRetakes } from "@/server/retake-jobs";
 import { NAMED, rowName } from "@/server/page-named";
 import { isIssue, takedownChecks, type CaptureKey, type ReviewCheck } from "@/lib/review-rules";
 import { BULK_PAGES } from "@/lib/incoming";
@@ -300,7 +301,9 @@ export async function decideCapture(by: Person, id: string, input: Record<string
     await settleRetakes(tx, id, decision === "retake" ? "retaken" : "rejected", note);
     // Who the retake waits for: the crawler, or a person when this page's retakes did not fix it before (migration 0030).
     let retake: "crawler" | "person" | "later" | null = null;
+    let retried = false;
     if (decision === "retake") {
+      retried = input.retake !== "later" && (await failedRetakes(tx, c.host as string, c.url as string)).length > 0;
       // The page goes on the crawler's list with the reviewer's words, as a page retake like any other (the Retakes pile, npm run retakes).
       const [b] = await tx`SELECT id, viewport, block_index, top, height, coalesce(block_type, type_hint) AS type FROM blocks
         WHERE capture_id=${id} ORDER BY (viewport='desktop') DESC, block_index LIMIT 1`;
@@ -321,6 +324,7 @@ export async function decideCapture(by: Person, id: string, input: Record<string
         ? retake === "crawler" ? "The full page was sent for a retake: it is on the crawler's list with your note."
           : retake === "later" ? "The full page was left for a retake: it waits in Retakes on Review (Start all, or 02:00 UTC), with your note."
           : retake === "person" ? "The full page was sent for a retake. Its earlier retakes did not fix it, so this one waits for a person in the review queue (Retakes waiting) before the crawler tries again."
+          : retried ? "The full page already had a retake, which failed: your note was added to it and the crawler tries again now."
           : "The full page was already waiting for a retake: your note was added to it."
         : "Rejected.",
       !isLive ? "Nothing changed for users." : back ? `Taken down: the page shows its capture of ${day(back.captured_at)} again${back.url !== c.url ? ` (under ${back.url as string})` : ""}.` : "Taken down: the page is not shown until a new capture is approved.",
