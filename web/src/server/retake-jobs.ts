@@ -41,16 +41,28 @@ function jobOf(r: postgres.Row): RetakeJob {
 
 // ---- What the app reads and asks ------------------------------------------------------------------------------
 
-/** The jobs on their way and those that ended in the last RECENT_MINUTES, newest first, and how long one took lately. */
+/**
+ * A failed job (`j`) that is its page's newest, where the page's retake is still open and was not left for later. A run
+ * takes queued jobs only, so nothing tries such a page again by itself: it waits for Try again (requestRetake).
+ */
+const STUCK = `(j.state = 'failed'
+    AND NOT EXISTS (SELECT 1 FROM retake_jobs n WHERE n.host = j.host AND n.url = j.url AND n.id <> j.id AND n.requested_at >= j.requested_at)
+    AND EXISTS (SELECT 1 FROM block_reviews r WHERE r.action = 'retake' AND r.status = 'open' AND NOT r.retake_later
+      AND r.capture_key->>'host' = j.host AND r.capture_key->>'url' = j.url))`;
+
+/**
+ * The jobs on their way, those that ended in the last RECENT_MINUTES, and the failed ones that wait to be tried again,
+ * however long ago they failed (`again`); newest first. And how long one took lately.
+ */
 export async function retakeStatus(q: Q, now = new Date()): Promise<RetakeStatus> {
-  const rows = await q.unsafe(`SELECT ${COLUMNS} FROM retake_jobs
-    WHERE state NOT IN ('done', 'failed') OR updated_at > $1::timestamptz - make_interval(mins => ${RECENT_MINUTES})
+  const rows = await q.unsafe(`SELECT * FROM (SELECT ${COLUMNS}, ${STUCK} AS again FROM retake_jobs j) jobs
+    WHERE state NOT IN ('done', 'failed') OR again OR updated_at > $1::timestamptz - make_interval(mins => ${RECENT_MINUTES})
     ORDER BY requested_at DESC LIMIT 200`, [now.toISOString()]);
   const [typical] = await q`SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) AS seconds FROM (
       SELECT extract(epoch FROM finished_at - requested_at) AS seconds FROM retake_jobs
       WHERE state = 'done' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 20) recent`;
   const seconds = typical?.seconds == null ? null : Math.round(Number(typical.seconds));
-  return { jobs: rows.map(jobOf), typicalSeconds: seconds, now: now.toISOString() };
+  return { jobs: rows.map((r) => ({ ...jobOf(r), again: Boolean(r.again) })), typicalSeconds: seconds, now: now.toISOString() };
 }
 
 // ---- Retakes for later (migration 0047) ---------------------------------------------------------------------------
@@ -95,6 +107,22 @@ export function lastNightly(now: Date, hour: number): Date {
 export async function requestRetake(q: Q, host: string, url: string, by: string | null): Promise<string | null> {
   const [r] = await q`SELECT queue_retake(${host}, ${url}, ${by}::uuid) AS id`;
   return (r?.id as string | null) ?? null;
+}
+
+/** The pages of a site, or the one given, whose retake is open and failed last (STUCK). */
+export async function failedRetakes(q: Q, host: string, url?: string): Promise<string[]> {
+  const rows = await q.unsafe(`SELECT j.url FROM retake_jobs j WHERE j.host = $1 AND ($2::text IS NULL OR j.url = $2) AND ${STUCK} ORDER BY j.url`, [host, url ?? null]);
+  return rows.map((r) => r.url as string);
+}
+
+/**
+ * A retake asked again for a page (or a site) whose last one failed: a new job for each, as Try again would queue.
+ * Without it the ask only joins the open retake, which no run ever looks at again. How many were queued.
+ */
+export async function retryFailed(q: Q, host: string, url: string | undefined, by: string | null): Promise<number> {
+  const urls = await failedRetakes(q, host, url);
+  for (const u of urls) await requestRetake(q, host, u, by);
+  return urls.length;
 }
 
 // ---- What the run and the dispatcher write ----------------------------------------------------------------------

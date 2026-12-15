@@ -93,6 +93,7 @@ try {
   const reviewsRoute = await import("@/app/api/reviews/route");
   const reviewRoute = await import("@/app/api/reviews/[id]/route");
   const queueRoute = await import("@/app/api/reviews/queue/route");
+  const retakesRoute = await import("@/app/api/reviews/retakes/route");
   const flagsRoute = await import("@/app/api/reviews/flags/route");
   const accountRoute = await import("@/app/api/account/route");
   const blockRoute = await import("@/app/api/blocks/[id]/route");
@@ -1175,6 +1176,15 @@ try {
     && asked.length === pagesOf - askedBefore && asked.length > 0 && asked.every((r) => r.scope === "page" && /Broken capture: Half the pages are blank/.test(r.comment))
     && (await waitingRetakes()) === retakesBefore + asked.length && (await pagesAsked()) === pagesOf && (await siteBlocks(true)) === visibleBefore, `${res.status} ${asked.length} of ${pagesOf}, ${askedBefore} before`);
   check("asked twice is refused: every page already waits", (await sitePost({ host: other, action: "retake" })).status === 409);
+  // One of them fails in the crawler: no run looks at it again by itself, so asking again must (15 Dec 2026, farfetch.com).
+  const failedPage = (await one<{ url: string }>("UPDATE retake_jobs SET state='failed', note='The capture did not work', finished_at=now() - interval '2 days', updated_at=now() - interval '2 days' WHERE id=(SELECT id FROM retake_jobs WHERE host=$1 AND state='queued' ORDER BY url LIMIT 1) RETURNING url", [other]))!.url;
+  const jobsOf = () => rows<{ state: string }>("SELECT state FROM retake_jobs WHERE host=$1 AND url=$2 ORDER BY requested_at", [other, failedPage]);
+  const standing = (await (await retakesRoute.GET(req("/api/reviews/retakes", { cookie: staff }))).json()) as { jobs: { url: string; state: string; again?: boolean }[] } | null;
+  check("a failed retake is still shown two days later, as one to try again", Boolean(standing?.jobs.some((j) => j.url === failedPage && j.state === "failed" && j.again)), JSON.stringify(standing).slice(0, 200));
+  res = await sitePost({ host: other, action: "retake" });
+  out = await res.json();
+  check("asked again, only the failed page goes back to the crawler, and the answer says so", res.status === 201 && /tries again 1 page whose last retake failed/.test(out.review?.resolutionNote ?? "")
+    && (await jobsOf()).map((j) => j.state).join() === "failed,queued" && (await waitingRetakes()) === retakesBefore + asked.length, `${res.status} ${JSON.stringify(out).slice(0, 300)} ${JSON.stringify(await jobsOf())}`);
   const retakeList = (await run("npm", ["run", "-s", "retakes"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
   check("the crawler's list has the site, and the site is in Retakes waiting, each page counted once", retakeList.includes(other) && (await siteCounts()).retakes === 1
     && (await sitePile("retakes")).items.some((i) => i.store.host === other && (i as unknown as { retakes: number }).retakes === pagesOf), retakeList.slice(0, 200));

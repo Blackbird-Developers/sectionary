@@ -42,7 +42,12 @@ type Sql = postgres.Sql;
 export const RETAKE_CLIPS = ["--clips", "--sliders", "--product", "--play", "--interact"] as const;
 
 /** A page's line in crawl-log.jsonl, as crawl --retakes writes it (src/crawl.ts, retakePage). */
-export type LogLine = { host?: string; url?: string; action?: string; reason?: string | null; explore?: { from?: string; found?: number } };
+export type LogLine = { host?: string; url?: string; action?: string; reason?: string | null; explore?: { from?: string; found?: number } & Partial<LookedAt> };
+
+/** What the search for new pages looked at (src/crawl.ts, explorePages): the store's different pages, and what was left out of them. */
+export type LookedAt = { pages: number; known: number; skipped: number; sameTemplate: number; gone: number };
+/** A home page's retake that looks for new pages: how many it found, captured and could not capture (each one's reason), and what it looked at. */
+export type Explored = { found: number; captured: number; failed?: string[]; looked?: LookedAt };
 
 /** The day's run label in Incoming: every instant retake of a day lands in one group. */
 export const runLabel = (now: Date) => `Retakes ${now.toISOString().slice(0, 10)}`;
@@ -51,17 +56,53 @@ export const runLabel = (now: Date) => `Retakes ${now.toISOString().slice(0, 10)
 export const roundFolder = (now: Date, runId: string, round: number) =>
   path.join("data", "retakes", `${now.toISOString().replace(/[:.]/g, "-").slice(0, 19)}-${runId.slice(0, 8)}-${round}`);
 
-/** What a home page's retake that looked for new pages found, for its job's note: while it goes, or once it is done. */
-export function exploreNote(e: { found: number; captured: number }, going: boolean): string {
-  if (!e.found) return going ? "Looking for new pages on the home page…" : "Found no page on the home page that the site does not have yet.";
-  const of = `${e.captured} of ${e.found} new page${e.found === 1 ? "" : "s"}`;
-  return going ? `Captured ${of}…` : `Also captured ${of}; ${e.captured === 1 ? "it waits" : "they wait"} in Incoming.`;
+/** With this many new pages or fewer, the note says what else there was: "why only two?" (Ben, 15 Dec 2026). */
+const FEW_PAGES = 3;
+
+/** Why the crawler could not capture a page, in words: what the store did, then the crawler's own words for it. */
+function inWords(reason: string): string {
+  const own = reason.replace(/\s+/g, " ").trim();
+  if (!own) return "the crawler does not say why";
+  const short = own.length > 160 ? `${own.slice(0, 157)}…` : own;
+  if (/http-(401|403|429|503)|human-check|access-denied/i.test(own)) return `the store refused the crawler (${short})`;
+  if (/timeout|timed out/i.test(own)) return `the page took too long (${short})`;
+  return short;
+}
+
+/** "Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out, 3 gone." */
+function lookedLine(l: LookedAt | undefined): string {
+  if (!l?.pages) return "";
+  const parts = [
+    l.known > 0 && `${l.known} the site has already`,
+    l.skipped > 0 && `${l.skipped} legal, help and other pages left out`,
+    l.sameTemplate > 0 && `${l.sameTemplate} built like a page it has`,
+    l.gone > 0 && `${l.gone} gone`,
+  ].filter(Boolean);
+  return ` Looked at ${l.pages} page${l.pages === 1 ? "" : "s"}${parts.length ? `: ${parts.join(", ")}` : ""}.`;
+}
+
+/**
+ * What a home page's retake that looked for new pages found, for its job's note: while it goes, or once it is done. The
+ * app reads the number from "Also captured 7 of 7 new pages; …" and shows what follows it (newPagesOf and
+ * aboutNewPages, web/src/lib/retake-progress.ts): keep those words.
+ */
+export function exploreNote(e: Explored, going: boolean): string {
+  const pages = (n: number) => `new page${n === 1 ? "" : "s"}`;
+  if (going) return e.found ? `Captured ${e.captured} of ${e.found} ${pages(e.found)}…` : "Looking for new pages…";
+  const looked = e.found <= FEW_PAGES ? lookedLine(e.looked) : "";
+  if (!e.found) return `Found no new page.${looked}`;
+  // The reason most of them gave: a store that refuses one refuses them all.
+  const failed = e.failed ?? [];
+  const reasons = failed.map(inWords);
+  const why = [...new Set(reasons)].sort((a, b) => reasons.filter((r) => r === b).length - reasons.filter((r) => r === a).length)[0];
+  if (!e.captured) return `Found ${e.found} ${pages(e.found)} but captured none${why ? `: ${why}` : ""}.${looked}`;
+  const missed = e.found - e.captured;
+  return `Also captured ${e.captured} of ${e.found} ${pages(e.found)}; ${e.captured === 1 ? "it waits" : "they wait"} in Incoming.${missed ? ` ${missed} could not be captured${why ? `: ${why}` : ""}.` : ""}${looked}`;
 }
 
 /** What a failed or skipped page's log line says, for the job's note. */
 export function failureNote(line: LogLine): string {
-  const reason = (line.reason ?? "").replace(/\s+/g, " ").trim();
-  const why = reason ? `: ${reason.length > 160 ? `${reason.slice(0, 157)}…` : reason}` : "";
+  const why = line.reason?.trim() ? `: ${inWords(line.reason)}` : "";
   if (line.action === "skipped") return `The crawler skipped the page${why}`;
   return `The capture did not work${why}`;
 }
@@ -145,7 +186,7 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
   const scripts = readScripts();
   const failed = new Set<string>();
   // The new pages a home page's retake found and captured, by its job, for the job's note.
-  const explored = new Map<string, { found: number; captured: number }>();
+  const explored = new Map<string, Explored>();
   // Each page's line in the crawl's log moves its job on while the crawl goes.
   let offset = 0;
   const follow = async () => {
@@ -156,11 +197,16 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
       if (line.explore?.from) {
         const from = working.find((x) => pageKey(x.page.host, x.page.url) === pageKey(line.host!, line.explore!.from!));
         if (!from) continue;
-        const e = explored.get(from.job.id) ?? { found: 0, captured: 0 };
-        if (line.action === "explored") e.found = line.explore.found ?? 0;
-        else if (line.action === "captured" || line.action === "partial") e.captured += 1;
+        const e: Explored = explored.get(from.job.id) ?? { found: 0, captured: 0, failed: [] };
+        const x = line.explore;
+        if (line.action === "explored") {
+          e.found = x.found ?? 0;
+          e.looked = { pages: x.pages ?? 0, known: x.known ?? 0, skipped: x.skipped ?? 0, sameTemplate: x.sameTemplate ?? 0, gone: x.gone ?? 0 };
+        } else if (line.action === "captured" || line.action === "partial") e.captured += 1;
+        else (e.failed ??= []).push(line.reason ?? "");
         explored.set(from.job.id, e);
-        await setJobs(sql, [from.job.id], { note: exploreNote(e, true), etaSeconds: (e.found - e.captured) * ESTIMATE.pageSeconds + ESTIMATE.finishSeconds + ESTIMATE.importSeconds });
+        const left = Math.max(0, e.found - e.captured - (e.failed?.length ?? 0));
+        await setJobs(sql, [from.job.id], { note: exploreNote(e, true), etaSeconds: left * ESTIMATE.pageSeconds + ESTIMATE.finishSeconds + ESTIMATE.importSeconds });
         continue;
       }
       const w = working.find((x) => pageKey(x.page.host, x.page.url) === pageKey(line.host!, line.url!));

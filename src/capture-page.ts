@@ -12,6 +12,7 @@ import { measureStyles, STYLE_THRESHOLDS, type BlockStyleC, type OutlineNodeC, t
 import { Politeness, botUserAgent, BOT_NAME, BOT_VERSION, DESKTOP_BASE_UA, MOBILE_BASE_UA, type Lane } from './polite.js';
 import { isEmptyCartBlock } from './empty-cart.js';
 import type { PlacedLink } from './discover.js';
+import { MENU_LIMITS, openedMenuLinks } from './menu-links.js';
 import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
@@ -50,6 +51,8 @@ export type CaptureOptions = {
   viewportTimeoutMs: number;
   /** Also return the page's same-origin links (from the first successful viewport). */
   wantLinks: boolean;
+  /** With wantLinks: also open the header's menus, once every picture is taken, for the links only an open menu holds (src/menu-links.ts). A site retake that looks for new pages. */
+  openMenus?: boolean;
   /** The store this page belongs to. A store that redirects to a regional host (us.brand.com) still files under its own name. Default: the URL's host without www. */
   host?: string;
   /** Platform lane for the robots.txt request (Shopify throttles per IP across stores). */
@@ -274,7 +277,7 @@ export type PageResult = {
 };
 
 // A leading language or region segment: /gl, /en-us, /us/en, /en_GB.
-const LOCALE_PREFIX = /^\/(?:[a-z]{2}(?:[-_][a-z]{2})?)(?:\/(?:[a-z]{2}(?:[-_][a-z]{2})?))?(?=\/|$)/i;
+export const LOCALE_PREFIX = /^\/(?:[a-z]{2}(?:[-_][a-z]{2})?)(?:\/(?:[a-z]{2}(?:[-_][a-z]{2})?))?(?=\/|$)/i;
 
 export function pageType(url: URL): string {
   const p = url.pathname.replace(/\/+$/, '') || '/';
@@ -563,8 +566,9 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     mctx.platform = site.platform;
     const meta = await page.evaluate(pageMeta);
     // Same-origin links as before (a first crawl's chooseFromLinks); with where each sits and the store's subdomains for a site retake (src/discover.ts).
-    const placedLinks = opts.wantLinks ? await page.evaluate(collectPlacedLinks, 600).catch(() => [] as { url: string; place: 'menu' | 'body' | 'footer' }[]) : [];
-    const here = new URL(page.url()).origin;
+    const placedLinks: PlacedLink[] = opts.wantLinks ? await page.evaluate(collectPlacedLinks, 600).catch(() => []) : [];
+    const capturedAt = page.url();
+    const here = new URL(capturedAt).origin;
     const links = placedLinks.filter((l) => { try { return new URL(l.url).origin === here; } catch { return false; } }).map((l) => l.url).slice(0, 400);
     const collected = await page.evaluate(collectBlocks, { minHeight: recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: recipe?.cut ?? null });
     if (recipe?.cut) recipeNotes.push(collected.strategy.replace(/\+refine$/, '') === recipe.cut ? `cut by ${recipe.cut}` : `${recipe.cut} found too little, cut by ${collected.strategy}`);
@@ -800,7 +804,14 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
+    const finalUrl = page.url();
+    // The links only an open menu holds (src/menu-links.ts), for a site retake's new pages: after everything above, so
+    // an open menu is in no picture.
+    if (opts.wantLinks && opts.openMenus && vp === 'desktop') {
+      await dismissOverlays(page, false);
+      placedLinks.push(...(await openedMenuLinks(page, placedLinks, capturedAt)));
+    }
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl, emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -870,7 +881,9 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
       // The waits for each block to load (src/block-settle.ts).
       SETTLE.viewportMs +
       // The A/B versions step's own budget, plus the pictures of a test that started just before it ran out.
-      (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0);
+      (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0) +
+      // The header's menus, opened last for their links (src/menu-links.ts).
+      (opts.wantLinks && opts.openMenus ? MENU_LIMITS.pageMs + MENU_LIMITS.menuMs : 0);
     timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);
   });
   let r: ViewportResult;

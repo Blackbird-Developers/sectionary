@@ -42,6 +42,8 @@ export type ReviewNumbers = {
   later: number;
   /** Retake jobs on their way in AWS now; null before the watcher's first answer. */
   running: number | null;
+  /** Pages whose retake failed and waits for Try again. */
+  stuck: number;
   /** Which numbers could not be had. */
   failed: ReadonlySet<string>;
 };
@@ -62,6 +64,8 @@ export function useReviewNumbers(all = false): ReviewNumbers {
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const status = useRetakeStatus();
   const running = status ? status.jobs.filter((j) => isActive(j.state)).length : null;
+  // Failed, and nothing tries them again by itself: they need a person as the ones whose tries ran out do.
+  const stuck = status ? status.jobs.filter((j) => j.again).length : 0;
 
   const load = useCallback(() => {
     const ok = (key: string) => setFailed((f) => (f.has(key) ? new Set([...f].filter((k) => k !== key)) : f));
@@ -123,7 +127,7 @@ export function useReviewNumbers(all = false): ReviewNumbers {
     lastRunning.current = running;
   }, [running, load]);
 
-  return { incoming, counts: counts?.counts ?? null, ages: counts?.ages ?? null, sites, design, ab, mine, later, running, failed };
+  return { incoming, counts: counts?.counts ?? null, ages: counts?.ages ?? null, sites, design, ab, mine, later, running, stuck, failed };
 }
 
 const COULD_NOT: StepCard = { count: null, sub: "The number could not be loaded.", next: "", act: false };
@@ -136,7 +140,7 @@ export function stepCards(n: ReviewNumbers): Record<BlockStep, StepCard> {
     blocks: or("counts", fixCard(n.counts ? { open: n.counts.open, unsure: n.counts["ai-unsure"] } : null)),
     retakes: or(
       "counts",
-      retakesCard(n.counts && n.ages && n.running !== null ? { running: n.running, waiting: n.counts.retakes, needs: n.ages.retakesNeedPerson ?? 0, later: n.later } : null),
+      retakesCard(n.counts && n.ages && n.running !== null ? { running: n.running, waiting: n.counts.retakes, needs: (n.ages.retakesNeedPerson ?? 0) + n.stuck, later: n.later } : null),
     ),
     learned: learnedCard(),
   };

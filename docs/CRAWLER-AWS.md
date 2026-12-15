@@ -134,6 +134,9 @@ under 1 to upload and import) and then follows the typical retake of late.
 
 - **It follows the same rules** as `retakes`: a page whose retakes did not fix
   it twice waits for a person, and the job says so instead of capturing it.
+- **A failed retake is never tried again by itself.** It stays in the Failed
+  list in Retakes until someone presses Try again, asks for a retake of that
+  page again, or closes it. A store that refuses the crawler refuses it again.
 - **A run that stops answering** (no heartbeat for 3 minutes, or its task
   stopped) is closed by the dispatcher, and its pages fail with a note. Try
   again queues them anew.

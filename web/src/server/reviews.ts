@@ -10,6 +10,7 @@ import {
 import type { QueueAges, QueueItem, QueueSource, RetakeWhen, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
 import { cleanRecipe, escalationNote, MAX_ATTEMPTS, recipeLine, RETAKE_RULES } from "@/lib/recipes";
 import { pageTries } from "@/server/retake-plan";
+import { retryFailed } from "@/server/retake-jobs";
 
 // Block reviews (migration 22): the one place a block is hidden from the wall or brought back by
 // the app. The routes under /api/reviews call these after the staff check (server/staff.ts); the
@@ -186,6 +187,8 @@ export async function openRetake(tx: Tx, by: Reviewer, of: { about: "block" | "p
     if (also && !String(waiting.comment ?? "").includes(also)) {
       await tx`UPDATE block_reviews SET comment=left(concat_ws(' ', comment, ${also}::text), 6000), updated_at=now() WHERE id=${waiting.id}`;
     }
+    // Its last try failed: the crawler takes it again, as if Try again was pressed.
+    if (!of.later) await retryFailed(tx, of.key.host, of.key.url, idOf(by));
     return null;
   }
   const sql = database();

@@ -340,3 +340,38 @@ test('readSitemaps: Shopify\'s index, then its file of pages only; at most three
   const none = fakePolite({});
   assert.deepEqual(await readSitemaps(none.polite, 'https://x.com', { pages: true, collections: false }, 'other', ['x.com']), []);
 });
+
+// ---- What a script-built store hides (ouraring.com, 15 Dec 2026) --------------------------------------------------
+
+test('readSitemaps: an index whose files say nothing is read all the same, each address for what it is', async () => {
+  const set = (...paths: string[]) => `<urlset>${paths.map((p) => `<url><loc>https://ring.com${p}</loc></url>`).join('')}</urlset>`;
+  const { polite, asked } = fakePolite({
+    'https://ring.com/sitemap.xml': { body: '<sitemapindex><sitemap><loc>https://ring.com/sitemap-0.xml</loc></sitemap><sitemap><loc>https://ring.com/growth/sitemap.xml</loc></sitemap><sitemap><loc>https://ring.com/blog/sitemap.xml</loc></sitemap><sitemap><loc>https://ring.com/all.xml.gz</loc></sitemap></sitemapindex>' },
+    'https://ring.com/sitemap-0.xml': { body: set('/') },
+    'https://ring.com/growth/sitemap.xml': { body: set('/membership', '/heart-health', '/products/ring', '/collections/rings', '/blog/sleep', '/pages/gift') },
+  }, ['https://ring.com/sitemap.xml', 'https://ring.com/growth/sitemap.xml']);
+  const paths = (l: PlacedLink[]) => l.map((x) => new URL(x.url).pathname);
+  const all = await readSitemaps(polite, 'https://ring.com', { pages: true, collections: true, products: true }, 'other', ['ring.com']);
+  assert.deepEqual(paths(all), ['/membership', '/heart-health', '/products/ring', '/collections/rings', '/pages/gift']);
+  assert.ok(all.every((l) => l.kind === undefined), 'guesses: the file did not say what they are');
+  assert.deepEqual(asked.map((u) => new URL(u).pathname), ['/sitemap.xml', '/growth/sitemap.xml', '/sitemap-0.xml'], 'three requests, each file once, never the blog\'s or a packed one');
+  assert.deepEqual(paths(await readSitemaps(polite, 'https://ring.com', { pages: true, collections: false }, 'other', ['ring.com'])), ['/membership', '/heart-health', '/pages/gift'], 'only what was asked for');
+});
+
+test('what a sitemap lists comes after the store\'s own links; a colour of a page after the pages; only its languages', () => {
+  const links: PlacedLink[] = [
+    ...['/store/rings/ring-4/silver', '/store/rings/ring-4', '/sleep', '/fr/sleep-fr', '/lp/summer'].map((p): PlacedLink => ({ url: `https://ring.com${p}`, place: 'sitemap' })),
+    { url: 'https://ring.com/membership', place: 'menu' },
+    { url: 'https://ring.com/gift-guide', place: 'body' },
+  ];
+  const r = rankNew(links, { hosts: ['ring.com'], known: ['https://ring.com/'] });
+  assert.deepEqual(r.landing.map((c) => new URL(c.url).pathname), ['/gift-guide', '/membership', '/store/rings/ring-4', '/sleep', '/lp/summer', '/store/rings/ring-4/silver']);
+});
+
+test('membership is a page; tax, compliance and licence texts and the error page are not; and what was left out is counted', () => {
+  const tally = { pages: 0, known: 0, skipped: 0 };
+  const links = ['/membership', '/uk-tax-strategy', '/fcc-compliance-statements/oa11', '/psti-soc', '/social-use-agreement', '/guidelines-for-commercial-use', '/404', '/about-us', '/about-us/', '/pages/tax-free-weekend'].map((p) => `https://ring.com${p}`);
+  const r = rankNew(links, { hosts: ['ring.com'], known: ['https://ring.com/', 'https://ring.com/about-us'], tally });
+  assert.deepEqual(r.landing.map((c) => new URL(c.url).pathname), ['/pages/tax-free-weekend', '/membership']);
+  assert.deepEqual(tally, { pages: 9, known: 1, skipped: 6 });
+});

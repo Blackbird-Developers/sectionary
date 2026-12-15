@@ -281,7 +281,8 @@ function SiteFlagPanel({
   const verdict = kind === "valuable" || kind === "problem" || kind === "not-valuable";
   const issueState = !kind ? "waiting" : kind === "valuable" ? "skipped" : issue ? "done" : kind === "problem" && !said ? "needed" : said ? "done" : "optional";
   const commentNeeded = said === "other" && !note && !waiting?.comment && kind !== null && kind !== "valuable";
-  const retakeWaits = Boolean(state && page && state.retakes > 0 && reach === "pages");
+  // One whose last retake failed can be asked again: the crawler then tries it again (server/retake-jobs.ts, retryFailed).
+  const retakeWaits = Boolean(state && page && state.retakes > 0 && !state.failed && reach === "pages");
   const missing: string | null =
     !kind ? `choose what to do with this ${page ? "page" : "site"} (step 1).`
     : kind === "hide" && choosing && chosen.length === 0 ? "press the blocks to hide, or choose all of them (step 1)."
@@ -479,7 +480,13 @@ function SiteFlagPanel({
       {state && state.retakes > 0 && (
         <p className="mt-2 flex items-center gap-2 rounded-lg bg-muted px-2.5 py-2 text-[12px]">
           <RotateCcw className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-          {page ? "This page is waiting to be captured again." : `${state.retakes} ${state.retakes === 1 ? "page is" : "pages are"} waiting to be captured again.`}
+          {page && state.failed ? "The last retake of this page failed. Ask for a retake again and the crawler tries once more."
+            : page ? "This page is waiting to be captured again." : `${state.retakes} ${state.retakes === 1 ? "page is" : "pages are"} waiting to be captured again.`}
+        </p>
+      )}
+      {state && !page && state.failed > 0 && (
+        <p className="mt-2 text-[12px] text-pretty text-destructive">
+          The last retake failed for {state.failed === 1 ? "1 page" : `${state.failed} pages`}. Ask for a retake again, or press Try again in Retakes.
         </p>
       )}
 

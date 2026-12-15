@@ -108,8 +108,8 @@ export type LaterRetake = {
 
 /** What a site flag, verdict or action did. `flagged`: the site still has a review waiting. `hidden`: it is hidden from the wall now. */
 export type SiteReviewOutcome = { review: SiteReviewRecord; flagged: boolean; hidden: boolean };
-/** A site as the flag popup shows it. `hiddenBlocks`: how many of its blocks a site-wide hide keeps off the wall. `retakes`: its pages waiting for the crawler after a site retake. */
-export type SiteState = { host: string; flagged: boolean; hiddenBlocks: number; retakes: number; verdict: SiteReviewRecord | null; items: SiteReviewRecord[] };
+/** A site as the flag popup shows it. `hiddenBlocks`: how many of its blocks a site-wide hide keeps off the wall. `retakes`: its pages waiting for the crawler after a site retake. `failed`: its pages whose last retake failed, which nothing tries again until a person asks. */
+export type SiteState = { host: string; flagged: boolean; hiddenBlocks: number; retakes: number; failed: number; verdict: SiteReviewRecord | null; items: SiteReviewRecord[] };
 export type SiteQueueSource = "open" | "unreviewed" | "hidden" | "retakes" | "problem" | "not-valuable" | "valuable";
 export type SiteQueueItem = {
   store: Store;

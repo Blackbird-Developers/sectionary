@@ -10,10 +10,10 @@ import { startLocalDb, type LocalDb } from "./local-db.js";
 import { look } from "./retake-dispatch.js";
 import { capturedAtIn, exploreNote, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
 import {
-  captureAt, claimQueued, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, setJobs,
+  captureAt, claimQueued, failedRetakes, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, retryFailed, setJobs,
   startLater,
 } from "../../web/src/server/retake-jobs.ts";
-import { newPagesOf, pageKey, progressLine } from "../../web/src/lib/retake-progress.ts";
+import { aboutNewPages, newPagesOf, pageKey, progressLine } from "../../web/src/lib/retake-progress.ts";
 
 let local: LocalDb;
 let sql: postgres.Sql;
@@ -60,6 +60,34 @@ test("try again queues a job only while the page's retake is open, and keeps an 
   const again = await requestRetake(sql, HOST, URL1, null);
   assert.ok(again && again !== job.id);
   assert.equal(await requestRetake(sql, HOST, URL1, null), again, "the unfinished job is kept");
+});
+
+test("a failed retake keeps showing, however old, until it is tried again or its retake closes; asking again tries it again", async () => {
+  const [r] = await retake(URL1);
+  const [job] = await sql`SELECT id FROM retake_jobs`;
+  await finishJob(sql, job.id, { state: "failed", note: "The capture did not work: desktop: http-403" });
+  await sql`UPDATE retake_jobs SET requested_at = now() - interval '3 days', updated_at = now() - interval '3 days'`;
+  const shown = async () => (await retakeStatus(sql)).jobs.map((j) => [j.url, j.state, j.again]);
+  assert.deepEqual(await shown(), [[URL1, "failed", true]], "nothing tries it again by itself, so it must be seen");
+  assert.deepEqual(await failedRetakes(sql, HOST), [URL1]);
+  assert.deepEqual(await failedRetakes(sql, HOST, URL2), []);
+
+  // Left for later: it starts with the others, so it is not a failure to look at.
+  await sql`UPDATE block_reviews SET retake_later = true WHERE id = ${r.id}`;
+  assert.deepEqual(await shown(), []);
+  await sql`UPDATE block_reviews SET retake_later = false WHERE id = ${r.id}`;
+  await sql`DELETE FROM retake_jobs WHERE state = 'queued'`;
+
+  // Asked again: one new job, and the old failure is not shown any more.
+  assert.equal(await retryFailed(sql, HOST, URL1, null), 1);
+  assert.equal(await retryFailed(sql, HOST, undefined, null), 0, "it is on its way");
+  assert.deepEqual(await shown(), [[URL1, "queued", false]]);
+
+  // Failed once more, then closed by a person: gone once its 20 minutes are over.
+  await sql`UPDATE retake_jobs SET state = 'failed', updated_at = now() - interval '1 hour' WHERE state = 'queued'`;
+  assert.deepEqual(await shown(), [[URL1, "failed", true]]);
+  await sql`UPDATE block_reviews SET status = 'rejected' WHERE id = ${r.id}`;
+  assert.deepEqual(await shown(), []);
 });
 
 test("a run claims the queued jobs, moves them on and ends them; the status lists them with a typical time", async () => {
@@ -175,6 +203,16 @@ test("the app reads the number of new pages from the note a run leaves", () => {
   for (const [found, captured] of [[7, 7], [1, 1], [10, 3], [4, 0], [0, 0]]) {
     assert.equal(newPagesOf(done(found, captured)), captured, done(found, captured).note);
   }
+  // What the note adds to the number reaches the app too.
+  const said = (e: Parameters<typeof exploreNote>[0]) => aboutNewPages({ state: "done", note: exploreNote(e, false) });
+  const looked = { pages: 81, known: 12, skipped: 32, sameTemplate: 2, gone: 1 };
+  assert.equal(said({ found: 0, captured: 0, looked }), "Found no new page. Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out, 2 built like a page it has, 1 gone.");
+  assert.equal(said({ found: 0, captured: 0, looked: { pages: 1, known: 1, skipped: 0, sameTemplate: 0, gone: 0 } }), "Found no new page. Looked at 1 page: 1 the site has already.");
+  assert.equal(said({ found: 0, captured: 0 }), "Found no new page.");
+  assert.equal(said({ found: 6, captured: 0, failed: ["desktop: http-403", "desktop: http-403", "page-timeout"], looked }), "Found 6 new pages but captured none: the store refused the crawler (desktop: http-403).");
+  assert.equal(said({ found: 7, captured: 6, failed: ["no block could be captured"], looked }), "1 could not be captured: no block could be captured.");
+  assert.equal(said({ found: 1, captured: 1, looked }), "Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out, 2 built like a page it has, 1 gone.");
+  assert.equal(said({ found: 8, captured: 8, looked }), null);
   assert.equal(newPagesOf({ state: "capturing", note: exploreNote({ found: 7, captured: 2 }, true) }), 0, "not while it goes");
   const job = { id: "j", host: HOST, url: URL2, attempt: 1, recipe: null, captureId: "c", requestedAt: "2026-12-15T14:00:00.000Z", startedAt: null, etaAt: null, finishedAt: null, updatedAt: "2026-12-15T14:00:00.000Z" };
   assert.equal(progressLine({ ...job, ...done(7, 7) }, null, 0), "Retake done: the new capture and 7 new pages wait in Incoming.");
@@ -184,7 +222,8 @@ test("the run's helpers: its folder and label, a page's log lines, its manifest 
   const now = new Date("2026-12-07T20:01:02.345Z");
   assert.equal(runLabel(now), "Retakes 2026-12-07");
   assert.equal(roundFolder(now, "abcdef12-3456", 2), path.join("data", "retakes", "2026-12-07T20-01-02-abcdef12-2"));
-  assert.equal(failureNote({ action: "failed", reason: "desktop: http-403" }), "The capture did not work: desktop: http-403");
+  assert.equal(failureNote({ action: "failed", reason: "desktop: http-403" }), "The capture did not work: the store refused the crawler (desktop: http-403)");
+  assert.equal(failureNote({ action: "failed", reason: "no block could be captured" }), "The capture did not work: no block could be captured");
   assert.equal(failureNote({ action: "skipped", reason: null }), "The crawler skipped the page");
 
   const dir = mkdtempSync(path.join(tmpdir(), "retake-run-"));

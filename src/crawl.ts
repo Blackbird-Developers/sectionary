@@ -55,7 +55,7 @@ import { capturePage, pageSlug, pageType, DEFAULT_CAPTURE, type CaptureOptions, 
 import { drainPending, emptyPending, waitingCarts, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
 import { parseMomentKinds } from './moment-logic.js';
 import type { MomentKind } from '../web/src/contracts/manifest.js';
-import { checkPage, chooseFromLinks, discoverShopify, EXPLORE_LIMITS, pickChecked, rankNew, readSitemaps, type PlacedLink } from './discover.js';
+import { checkPage, chooseFromLinks, discoverShopify, EXPLORE_LIMITS, pickChecked, rankNew, readSitemaps, type PlacedLink, type Tally } from './discover.js';
 import { buildIndex } from './build-index.js';
 import { Politeness, installFetchCrashGuard, laneFor } from './polite.js';
 import { readBook, readPlan, recipeFor, recipeWords } from './recipe.js';
@@ -437,7 +437,7 @@ async function retakePage(ctx: Ctx, p: RetakePlanPage, madeAt: string): Promise<
   const done = existsSync(manifest) ? (JSON.parse(await readFile(manifest, 'utf8').catch(() => '{}')) as { page?: { capturedAt?: string }; blocks?: unknown[] }) : null;
   if (done?.page?.capturedAt && done.page.capturedAt > madeAt) return { ...blank, status: 'captured', reason: 'already captured by this plan', blocks: done.blocks?.length ?? 0 };
   await setAsidePage(ctx.opts.out, p.host, blank.slug);
-  const r = await captureResilient(ctx, p.url, { host: p.host, lane: laneFor(p.platform), recipe: p.recipe, wantLinks: Boolean(p.explore) });
+  const r = await captureResilient(ctx, p.url, { host: p.host, lane: laneFor(p.platform), recipe: p.recipe, wantLinks: Boolean(p.explore), openMenus: Boolean(p.explore) });
   await ctx.log({ host: p.host, url: p.url, action: r.status, retake: { attempt: p.attempt, retakes: p.retakes, recipe: p.recipe }, reason: r.reason, blocks: r.blocks, ms: r.ms });
   if (p.explore && (r.status === 'captured' || r.status === 'partial') && !ctx.stopping()) await explorePages(ctx, p, r, madeAt);
   return r;
@@ -472,16 +472,17 @@ async function explorePages(ctx: Ctx, p: RetakePlanPage, home: PageResult, madeA
     }
   }
   const hosts = [p.host, new URL(p.url).hostname, new URL(origin).hostname];
-  // The sitemap holds the pages a store does not link from its home page (campaigns, ads' landing pages); off Shopify, its collections too.
-  const fromSitemap = ctx.stopping() ? [] : await readSitemaps(ctx.polite, origin, { pages: limits.landing > 0, collections: limits.collections > 0 && !shopify }, lane, hosts);
+  // The sitemap holds the pages a store does not link from its home page (campaigns, ads' landing pages); off Shopify, its collections and products too.
+  const fromSitemap = ctx.stopping() ? [] : await readSitemaps(ctx.polite, origin, { pages: limits.landing > 0, collections: limits.collections > 0 && !shopify, products: limits.products > 0 && !shopify }, lane, hosts);
   links.push(...fromSitemap);
-  const ranked = rankNew(links, { hosts, known: [...(p.known ?? []), p.url] });
+  const tally: Tally = { pages: 0, known: 0, skipped: 0 };
+  const ranked = rankNew(links, { hosts, known: [...(p.known ?? []), p.url], tally });
   const pick = await pickChecked(ranked, { explore, knownTemplates: p.knownTemplates, check: (url) => checkPage(ctx.polite, url, lane), stopping: ctx.stopping });
   const found = pick.urls;
   const what = explore === 'more' ? 'more shop pages' : explore === 'landing' ? 'landing pages' : 'more shop and landing pages';
   const checked = `${pick.checks} checked${pick.blind ? ' (then by address: the store refuses plain requests)' : ''}, ${pick.sameTemplate} on a template it has, ${pick.gone} gone`;
-  console.log(`  ${p.host}: looking for ${what}: ${found.length} new of ${links.length} link(s), ${fromSitemap.length} from the sitemap; ${checked}${found.length ? `: ${found.map((u) => new URL(u).pathname).join(', ')}` : ''}`);
-  await ctx.log({ host: p.host, url: p.url, action: 'explored', explore: { from: p.url, found: found.length, urls: found, sitemap: fromSitemap.length, checked: pick.checks, sameTemplate: pick.sameTemplate, gone: pick.gone } });
+  console.log(`  ${p.host}: looking for ${what}: ${found.length} new of ${links.length} link(s), ${fromSitemap.length} from the sitemap, so ${tally.pages} page(s), ${tally.known} here already, ${tally.skipped} legal, service and the like; ${checked}${found.length ? `: ${found.map((u) => new URL(u).pathname).join(', ')}` : ''}`);
+  await ctx.log({ host: p.host, url: p.url, action: 'explored', explore: { from: p.url, found: found.length, urls: found, sitemap: fromSitemap.length, ...tally, checked: pick.checks, sameTemplate: pick.sameTemplate, gone: pick.gone } });
   for (const url of found) {
     if (ctx.stopping()) break;
     const u = new URL(url);

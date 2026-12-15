@@ -4,6 +4,7 @@ import { database, limited, pgArray } from "@/server/db";
 import { latestPages, toStore } from "@/server/sites";
 import { NAMED, rowName } from "@/server/page-named";
 import { contentChanged } from "@/server/content-version";
+import { failedRetakes, retryFailed } from "@/server/retake-jobs";
 import { ReviewError, type Reviewer } from "@/server/reviews";
 import {
   cleanSiteReview, EXPLORE_WORDS, hiddenReason, isRetakeExplore, isSiteAction, isSiteIssue, isSiteVerdict, joinExplore, SITE_PICK, siteIssueLabel, siteVerdictLabel, WHOLE_SITE,
@@ -155,7 +156,9 @@ async function exploreSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, explore: 
     const before = (waiting.capture_key as { explore?: unknown } | null)?.explore;
     const joined = joinExplore(isRetakeExplore(before) ? before : null, explore);
     await tx`UPDATE block_reviews SET capture_key = capture_key || ${json({ explore: joined })}, updated_at=now() WHERE id=${waiting.id}`;
-    return { made: [], note: `Its home page was already waiting for a retake: the crawler now also looks for ${EXPLORE_WORDS[joined]} from it.` };
+    const retried = !later && (await retryFailed(tx, site.host, url, idOf(by))) > 0;
+    return { made: [], note: retried ? `The last retake of its home page failed: the crawler tries it again now, and looks for ${EXPLORE_WORDS[joined]} from it.`
+      : `Its home page was already waiting for a retake: the crawler now also looks for ${EXPLORE_WORDS[joined]} from it.` };
   }
   const why = reasonOf(issue, comment);
   const key: CaptureKey & { explore: RetakeExplore } = {
@@ -187,6 +190,10 @@ async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: str
     WHERE p.site_id=${site.id} ${page ? sql`AND p.url=${page}` : sql``}
       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status IN ('open', 'needs_person') AND r.about <> 'block' AND r.capture_key->>'host'=${site.host} AND r.capture_key->>'url'=p.url)
     ORDER BY p.url`;
+  // A page whose last retake failed still has it open: asked again, the crawler takes that one again.
+  const retried = later ? 0 : await retryFailed(tx, site.host, page ?? undefined, idOf(by));
+  const again = retried ? (page ? "The last retake of this page failed: the crawler tries it again now." : `The crawler also tries again ${retried} page${retried === 1 ? "" : "s"} whose last retake failed.`) : "";
+  if (!pages.length && retried) return { made: [], note: again };
   if (!pages.length) throw new ReviewError(page ? "This page is already waiting for a retake." : "Every page of it is already waiting for a retake.", 409, "ALREADY_WAITING");
   const why = reasonOf(issue, comment);
   const made: string[] = [];
@@ -198,7 +205,7 @@ async function retakeSite(sql: Sql, tx: Tx, site: Site, by: Reviewer, issue: str
     made.push(row.id as string);
   }
   const asked = page ? `Asked for a retake of the full page ${pathOf(page)}.` : `Asked for a retake of ${made.length} page${made.length === 1 ? "" : "s"} of ${site.host}.`;
-  return { made, note: later ? `${asked}${LATER_NOTE}` : asked };
+  return { made, note: later ? `${asked}${LATER_NOTE}` : [asked, again].filter(Boolean).join(" ") };
 }
 
 /** Take back what a site review did: bring its hide back, or withdraw the retakes it asked for that still wait. */
@@ -384,18 +391,20 @@ export async function siteState(value: string, page?: string | null): Promise<Si
   const [site] = await sql`SELECT id, host FROM sites WHERE host=${host} LIMIT 1`;
   if (!site) return null;
   const about = page?.trim() || null;
-  const [rows, [stand]] = await Promise.all([
+  const [rows, [stand], failed] = await Promise.all([
     sql`SELECT * FROM site_reviews WHERE site_id=${site.id} AND page_url IS NOT DISTINCT FROM ${about} ORDER BY created_at DESC LIMIT 12`,
     about
       ? sql`SELECT 0 AS hidden, (SELECT count(*)::int FROM block_reviews k WHERE k.action='retake' AND k.status IN ('open', 'needs_person') AND k.capture_key->>'host'=${site.host as string} AND k.capture_key->>'url'=${about}) AS retakes`
       : sql`SELECT (SELECT count(DISTINCT x)::int FROM block_reviews h CROSS JOIN LATERAL unnest(h.applied_blocks) x WHERE ${SITE_HIDE(sql, site.host as string)}) AS hidden,
           (SELECT count(DISTINCT k.capture_key->>'url')::int FROM block_reviews k WHERE ${SITE_RETAKE(sql, site.host as string)}) AS retakes`,
+    failedRetakes(sql, site.host as string, about ?? undefined),
   ]);
   const items = rows.map(toSiteReview);
   return {
     host: site.host as string,
     hiddenBlocks: stand.hidden as number,
     retakes: stand.retakes as number,
+    failed: failed.length,
     flagged: items.some((r) => r.status === "open" || r.status === "needs_person"),
     verdict: [...items].filter((r) => r.status === "applied" && r.verdict).sort((a, b) => (b.resolvedAt ?? "").localeCompare(a.resolvedAt ?? ""))[0] ?? null,
     items,
