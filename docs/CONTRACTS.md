@@ -211,7 +211,12 @@ The crawler has no database, so recipes reach it in two files, both
   then 2 after one that did not work), `why` in words, the `recipe`, and the
   page retakes (`block_reviews` ids) the try answers. The platform records
   each try and its recipe on those retakes (`block_reviews.attempt` and
-  `.recipe`, migration 0030).
+  `.recipe`, migration 0030). A home page's try that also looks for new pages
+  (a site retake's reach) carries `explore` (`more`, `landing` or `whole`),
+  `known` (the store's page addresses, never captured again) and
+  `knownTemplates` (its collection and product pages' templates, as
+  `shopify:<id>` from the section ids its blocks keep), so the crawler takes
+  no new collection or product built on one of them (src/discover.ts).
 - A recipe book (`RecipeBook`), written by `npm run recipes -- --out FILE` and
   read by `npm run crawl -- --recipes FILE`: each store's recipe for every page
   (`pageType` null) and per page type, the page type's on top. It never holds

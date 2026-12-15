@@ -620,15 +620,16 @@ export const SITE_ACTION_LABEL: Record<SiteAction, string> = { hide: "Hide from 
 /**
  * How far a site retake reaches. Stores like nike.com came through with only their home and cart page, as the
  * crawler did not recognise their other pages' addresses. "pages" captures the pages the site has again; the others
- * retake its home page and have the crawler follow the home page's links to pages the site does not have yet:
- * shop pages (collections and products), landing pages (campaigns, about, lookbooks…), or both. The choice rides
+ * retake its home page and have the crawler find pages the site does not have yet, from the home page's links, the
+ * store's sitemap and, on Shopify, its catalogue, each checked before it is captured (src/discover.ts): shop pages
+ * (collections and products, none on a template it has), landing pages (campaigns, about, lookbooks…), or both. The choice rides
  * on the home page's retake (block_reviews.capture_key.explore) and reaches the crawler in the retake plan
  * (RetakePlanPage.explore, contracts/manifest.ts).
  */
 export const RETAKE_REACH = [
   { key: "pages", label: "Pages it has", hint: "Captures every page it already has again" },
-  { key: "more", label: "More pages", hint: "Follows the home page's links to collection and product pages it does not have yet" },
-  { key: "landing", label: "Landing pages", hint: "Follows the home page's links to campaign, about and other landing pages it does not have yet" },
+  { key: "more", label: "More pages", hint: "Finds collection and product pages it does not have yet, none on a template it has" },
+  { key: "landing", label: "Landing pages", hint: "Finds campaign, about and other landing pages it does not have yet, from the home page and the sitemap" },
   { key: "whole", label: "Whole site", hint: "The whole site was not captured: finds more shop pages and landing pages" },
 ] as const;
 export type RetakeReach = (typeof RETAKE_REACH)[number]["key"];

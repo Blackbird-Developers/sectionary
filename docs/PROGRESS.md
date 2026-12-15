@@ -7,6 +7,36 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-15 · Ben (with Claude)
+
+**Site retakes find landing pages, and no two pages on one template.** A "More
+pages", "Landing pages" or "Whole site" retake only followed the home page's
+links and judged each page by its address. Menu links (collections, products)
+filled every slot: Nike's "Landing pages" retake on 12 Dec took two product
+grids, Oura's "More pages" took /why-oura as a shop page, and cocofloss and
+myzoobox each got two or three collections on one template.
+
+- More places to look (src/discover.ts): each home page link now says where it
+  sits (menu, page body, footer; collectPlacedLinks), the store's own
+  subdomains count (go.brand.com, not checkout or help), and the store's
+  sitemap adds its pages, most recently changed first (at most three files).
+- Each candidate is read once as plain HTML before it is chosen (checkPage, at
+  most twenty a retake): a page that is gone or sends visitors home is left
+  out, one of another kind moves to that kind's slot, and a "Landing pages"
+  retake never takes a grid or a product. A store that refuses plain requests
+  is judged by address after three tries.
+- No two collections or products on one template: Shopify's newer themes name
+  the template in every section id, which our blocks keep, so the retake plan
+  sends the store's templates (`knownTemplates`, web/src/server/retake-plan.ts)
+  and the crawler skips a new page on one of them or one it just took. Landing
+  pages are not compared: page builders put very different pages on one
+  template. About two thirds of our Shopify product and collection pages carry
+  a template id; other platforms rarely name one.
+- BOT_VERSION 1.2; the bot page says so.
+- Waiting: review by Buna (retake-plan.ts) and Leke (bot page, review rules).
+  The first retake after the deploy shows it working; its log line says how
+  many were checked, gone and on a template the store has.
+
 ## 2026-12-10 (afternoon) · Leke (with Claude)
 
 **A store's newer crawl replaces its older product and collection pages, and a

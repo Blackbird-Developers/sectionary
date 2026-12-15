@@ -224,6 +224,12 @@ export type RetakePlanPage = {
   explore?: "more" | "landing" | "whole";
   /** With explore: the pages the store has already, which are not captured again. */
   known?: string[];
+  /**
+   * With explore: the templates of the collection and product pages the store has already, as src/discover.ts
+   * templateOf writes them ("shopify:27844559667294", from the section ids its blocks keep), so a new collection or
+   * product on one of them is not captured. Absent or empty: nothing to compare with (additive).
+   */
+  knownTemplates?: string[];
 };
 
 export type RetakePlan = { version: 1; madeAt: string; pages: RetakePlanPage[] };

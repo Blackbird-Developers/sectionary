@@ -3,8 +3,8 @@
 // Every request goes through the politeness rules, and the final list is
 // filtered by robots.txt (Shopify's default disallows /cart, /checkout and
 // /account, so those drop out on third-party stores).
-import { Politeness, PoliteError } from './polite.js';
-import { pageType } from './capture-page.js';
+import { Politeness, PoliteError, type Lane } from './polite.js';
+import { pageSlug, pageType } from './capture-page.js';
 
 /**
  * Page discovery for stores with no catalogue feed (everything that is not
@@ -116,12 +116,35 @@ export const EXPLORE_LIMITS: Record<Explore, { collections: number; products: nu
   whole: { collections: 3, products: 3, landing: 4 },
 };
 
+/**
+ * How many candidate pages one retake reads as plain HTML before it chooses (checkPage, one request each, paced like
+ * every other): enough to look past a few pages on a template the store has, few enough to stay light on the store.
+ * After three in a row the store would not answer, it stops asking and goes by the addresses alone.
+ */
+export const EXPLORE_CHECKS = { max: 20, refusedInARow: 3 };
+/** The store's sitemap: at most this many files (the one robots.txt names and one or two it lists), entries kept from each. */
+export const SITEMAP_LIMITS = { files: 3, entries: 60, bytes: 5_000_000 };
+/** A page's HTML read for its check is cut here: the template and the page's kind sit near the top. */
+const PAGE_BYTES = 3_000_000;
+
+/** Where a link to a new page was found: the home page's menu, body (banners, buttons, the announcement bar) or footer, the store's sitemap, or its catalogue feed. */
+export type LinkPlace = 'menu' | 'body' | 'footer' | 'sitemap' | 'feed';
+/** A link, where it was found, and what kind of page it is when its source says so (a sitemap of pages). */
+export type PlacedLink = { url: string; place?: LinkPlace; kind?: 'collection' | 'product' | 'page' };
+export type Slot = 'collection' | 'product' | 'landing';
+const SLOTS: readonly Slot[] = ['collection', 'product', 'landing'];
+/** A candidate for a slot. `sure`: its address or its source says what it is; otherwise it is a guess its check may correct. */
+export type Candidate = { url: string; sure: boolean };
+export type Ranked = Record<Slot, Candidate[]>;
+
 /** Page types that are never a new page worth capturing: the cart and checkout, search, accounts, the blog. */
 const NEVER = new Set(['home', 'cart', 'checkout', 'search', 'account', 'blog', 'article']);
 /** Legal and policy pages, wherever the word sits in the path (/pages/privacy-policy, /legal/terms-of-use). */
 const LEGAL = /(^|[/_-])(privacy|terms|cookies?|polic(y|ies)|legal|imprint|impressum|accessibility|gdpr|disclaimer)([/_.-]|$)/i;
 /** Service pages, when a whole segment of the path is one of these (/help, /contact-us/, /pages/faq); not /track-pants. */
 const SERVICE = /(^|\/)(customer_authentication|customers?|auth|oauth|help|support|faqs?|contact|contact-us|customer-service|customer-care|careers|jobs|store-locator|stores|find-a-store|sitemap|login|logout|sign-?in|sign-?up|register|account|my-account|orders?|order-status|track|track-order|tracking|returns?|refunds?|shipping|delivery|gift-?cards?|wishlist|compare|affiliates?|press|investors?|newsroom|unsubscribe|password|membership)(\/|$)/i;
+/** A store's subdomains that are never a store page: checkout, accounts, help, careers, mail links, files. */
+const SERVICE_SUB = /^(checkout|pay|account|accounts|login|auth|id|sso|help|support|status|careers|jobs|investors?|ir|press|blog|community|forum|developers?|api|docs|cdn|static|images?|img|media|assets|files|mail|email|click|links?|track|tracking|returns?|orders?|wholesale|b2b|admin)\./i;
 const FILE = /\.(pdf|jpe?g|png|gif|webp|avif|svg|zip|xml|json|txt|mp4|webm|mov)$/i;
 /** Filter, sort, paging and tracking variants of a page are the same page (as chooseFromLinks). */
 const VARIANT = /(sort|filter|page|utm_|variant|q=)/i;
@@ -130,27 +153,43 @@ const bare = (host: string) => host.toLowerCase().replace(/^www\./, '');
 /** One page however it is written: its host without www, its path without a trailing slash, its query. */
 export const pageKey = (u: URL) => `${bare(u.hostname)}${(u.pathname.replace(/\/+$/, '') || '/').toLowerCase()}${u.search}`;
 
+/** The store's own host, or one of its subdomains (go.brand.com, where stores keep campaign pages), but not checkout, help and the like. */
+export function onStore(hostname: string, hosts: ReadonlySet<string>): boolean {
+  const h = bare(hostname);
+  if (hosts.has(h)) return true;
+  for (const s of hosts) if (h.endsWith(`.${s}`)) return !SERVICE_SUB.test(h.slice(0, h.length - s.length));
+  return false;
+}
+
 /**
- * The pages to capture for a site retake that looks for new pages, from the links on its home page (document
- * order, so the store's own navigation first) and, on Shopify, its catalogue feeds after them. Only the store's own
- * hosts, never a page it has already (`known`), never a cart, an account, a legal or a service page.
- *   - shop pages: collections and products. Stores whose addresses say nothing (nike.com's /w/… and /t/…) fill up
- *     from the other links: one two deep whose last part holds an id (three digits or more: CN8490-002) is taken for
- *     a product, the rest for collections (nike.com's /w/mens-shoes-nik1zy7ok has digits, but no id).
- *   - landing pages: /pages/… first, then the other links the shop pages did not take (campaigns, about, lookbooks).
- * Collections, then products, then landing pages.
+ * The candidates for a site retake that looks for new pages, best first in each slot: from the links on its home page
+ * (document order, so the store's own navigation first), its catalogue feed on Shopify and its sitemap. Only the store's
+ * own hosts and subdomains, never a page it has already (`known`), never a cart, an account, a legal or a service page.
+ *   - collections and products: what the address says (/collections/…, /products/…), or the feed or sitemap. An
+ *     address that says nothing is a guess: an id at its end (nike.com's /t/…/CN8490-002) is a product; a menu link
+ *     is a collection first, a link in the page's banners and buttons a landing page first.
+ *   - landing pages: the ones the home page puts forward in its body first (today's campaigns), then /pages/… and the
+ *     sitemap's pages (newest first), then the footer's, then the menu's.
+ * A link with no place (an older capture's links) ranks as before: /pages/ first, then the rest.
  */
-export function chooseNew(links: readonly string[], o: { hosts: readonly string[]; known: readonly string[]; explore: Explore }): string[] {
+export function rankNew(links: readonly (string | PlacedLink)[], o: { hosts: readonly string[]; known: readonly string[] }): Ranked {
   const hosts = new Set(o.hosts.map(bare));
   const seen = new Set<string>();
+  const slugs = new Set<string>();
   for (const k of o.known) {
-    try { seen.add(pageKey(new URL(k))); } catch { /* not an address */ }
+    try {
+      const u = new URL(k);
+      seen.add(pageKey(u));
+      slugs.add(pageSlug(u));
+    } catch { /* not an address */ }
   }
-  const pick = { collection: [] as string[], product: [] as string[], page: [] as string[], numbered: [] as string[], other: [] as string[] };
-  for (const link of links) {
+  const scored: Record<Slot, { url: string; sure: boolean; rank: number; at: number }[]> = { collection: [], product: [], landing: [] };
+  let at = 0;
+  for (const raw of links) {
+    const link: PlacedLink = typeof raw === 'string' ? { url: raw } : raw;
     let u: URL;
-    try { u = new URL(link); } catch { continue; }
-    if (!/^https?:$/.test(u.protocol) || !hosts.has(bare(u.hostname))) continue;
+    try { u = new URL(link.url); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol) || !onStore(u.hostname, hosts)) continue;
     u.hash = '';
     if (u.search && VARIANT.test(u.search)) continue;
     const path = u.pathname;
@@ -160,31 +199,271 @@ export function chooseNew(links: readonly string[], o: { hosts: readonly string[
     seen.add(key);
     const t = pageType(u);
     if (NEVER.has(t)) continue;
+    // Pages are kept in a folder named after their path: brand.com/summer and go.brand.com/summer would share one.
+    const slug = pageSlug(u);
+    if (slugs.has(slug)) continue;
+    slugs.add(slug);
     const url = u.toString();
-    if (t === 'collection' || t === 'collection-list') pick.collection.push(url);
-    else if (t === 'product') pick.product.push(url);
-    else if (t === 'page') pick.page.push(url);
+    const place = link.place;
+    const n = at++;
+    const add = (slot: Slot, sure: boolean, rank: number) => scored[slot].push({ url, sure, rank, at: n });
+    const kind = t === 'collection' || t === 'collection-list' ? 'collection' : t === 'product' ? 'product' : t === 'page' ? 'page' : (link.kind ?? null);
+    if (kind === 'collection') add('collection', true, place === 'sitemap' ? 1 : 0);
+    else if (kind === 'product') add('product', true, 0);
+    else if (kind === 'page') add('landing', true, place === 'body' ? 0 : place === 'footer' ? 2 : 1);
     else {
       const parts = path.split('/').filter(Boolean);
-      if (parts.length >= 2 && /\d{3,}/.test(parts[parts.length - 1])) pick.numbered.push(url);
-      else pick.other.push(url);
+      if (parts.length >= 2 && /\d{3,}/.test(parts[parts.length - 1])) add('product', false, 1);
+      else {
+        add('collection', false, place === 'menu' || place === undefined ? 1 : place === 'body' ? 2 : 3);
+        add('landing', false, place === 'body' ? 0 : place === undefined || place === 'footer' || place === 'sitemap' ? 2 : 3);
+      }
     }
   }
+  const best = (list: (typeof scored)[Slot]) => list.sort((a, b) => a.rank - b.rank || a.at - b.at).map(({ url, sure }) => ({ url, sure }));
+  return { collection: best(scored.collection), product: best(scored.product), landing: best(scored.landing) };
+}
+
+/**
+ * The new pages by their addresses alone (no checks): collections, then products, then landing pages, within the
+ * reach's limits. An address that says nothing fills the collections first, as it always has.
+ */
+export function chooseNew(links: readonly (string | PlacedLink)[], o: { hosts: readonly string[]; known: readonly string[]; explore: Explore }): string[] {
+  const r = rankNew(links, o);
   const limits = EXPLORE_LIMITS[o.explore];
   const taken = new Set<string>();
-  const take = (from: string[], n: number) => {
+  const take = (from: Candidate[], n: number) => {
     const out: string[] = [];
-    for (const url of from) {
+    for (const c of from) {
       if (out.length >= n) break;
-      if (!taken.has(url)) { taken.add(url); out.push(url); }
+      if (!taken.has(c.url)) { taken.add(c.url); out.push(c.url); }
     }
     return out;
   };
-  const collections = take(pick.collection, limits.collections);
-  const products = take(pick.product, limits.products);
-  products.push(...take(pick.numbered, limits.products - products.length));
-  collections.push(...take(pick.other, limits.collections - collections.length));
-  const landing = take(pick.page, limits.landing);
-  landing.push(...take(pick.other, limits.landing - landing.length));
-  return [...collections, ...products, ...landing];
+  return [...take(r.collection, limits.collections), ...take(r.product, limits.products), ...take(r.landing, limits.landing)];
+}
+
+// ---- Checking a candidate before it is captured ----------------------------------------------------------------
+
+/** What a page is, by its HTML: other = a blog post, search results, a cart, a login… never taken. */
+export type PageKind = 'product' | 'collection' | 'page' | 'home' | 'other';
+/**
+ * A candidate's check. gone: it is not there (404, refused by robots.txt, not a web page, or it sends visitors to the
+ * home page, a login or the cart); unchecked: the store did not answer a plain request (often a bot wall that lets
+ * a browser in), so its address decides. `strong`: the HTML says what the page is (Shopify's own page type, og:type,
+ * structured data); otherwise the kind is a guess from its links.
+ */
+export type PageCheck = { state: 'ok' | 'gone' | 'unchecked'; kind: PageKind | null; strong: boolean; template: string | null; reason?: string };
+
+/** Shopify names every page's kind in its analytics meta: {"page":{"pageType":"collection",…}}. */
+const SHOPIFY_KIND: Record<string, PageKind> = { home: 'home', index: 'home', product: 'product', collection: 'collection', 'list-collections': 'collection', page: 'page' };
+
+/**
+ * The template a page was built with, when its HTML says: Shopify's newer themes name it in every section's id
+ * (shopify-section-template--27844559667294__main: one number per template file, so two products on one template
+ * share it, and a product on another, product.floss-refresh, does not); older themes and WordPress put it in the
+ * body's classes (template-product, page-template-landing). Null when the page names none.
+ */
+export function templateOf(html: string): string | null {
+  const id = html.match(/shopify-section-template--(\d+)__/)?.[1];
+  if (id) return `shopify:${id}`;
+  const body = html.match(/<body\b[^>]*?\bclass\s*=\s*["']([^"']*)["']/i)?.[1];
+  if (body) {
+    const named = body.split(/\s+/).filter((c) => /^(template[-_]|page-template|[a-z]+-template-)/i.test(c)).map((c) => c.toLowerCase()).sort();
+    if (named.length) return `body:${named.join(' ')}`;
+  }
+  return null;
+}
+
+const metaContent = (html: string, property: string): string | null => {
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!new RegExp(`(property|name)\\s*=\\s*["']${property.replace('.', '\\.')}["']`, 'i').test(tag)) continue;
+    return tag.match(/\bcontent\s*=\s*["']([^"']*)["']/i)?.[1]?.trim().toLowerCase() ?? null;
+  }
+  return null;
+};
+
+/** What a page is and its template, from its HTML (see PageCheck). */
+export function readPage(html: string, url: URL): { kind: PageKind | null; strong: boolean; template: string | null } {
+  const template = templateOf(html);
+  const shop = html.match(/"page"\s*:\s*\{[^{}]*?"pageType"\s*:\s*"([^"]+)"/)?.[1]?.toLowerCase();
+  if (shop) return { kind: SHOPIFY_KIND[shop] ?? 'other', strong: true, template };
+  const og = metaContent(html, 'og:type');
+  if (og === 'product' || og === 'product.item') return { kind: 'product', strong: true, template };
+  if (og === 'product.group') return { kind: 'collection', strong: true, template };
+  const types: string[] = [];
+  for (const m of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    for (const t of m[1].matchAll(/"@type"\s*:\s*(\[[^\]]*\]|"[^"]*")/g)) for (const x of t[1].matchAll(/"([^"]+)"/g)) types.push(x[1]);
+  }
+  const count = (name: string) => types.filter((t) => t === name).length;
+  if (types.includes('SearchResultsPage') || types.includes('BlogPosting') || types.includes('NewsArticle')) return { kind: 'other', strong: true, template };
+  if (types.some((t) => t === 'ItemList' || t === 'CollectionPage' || t === 'OfferCatalog') || count('Product') >= 3) return { kind: 'collection', strong: true, template };
+  if (count('Product') + count('ProductGroup') >= 1) return { kind: 'product', strong: true, template };
+  if (html.length < 2000) return { kind: null, strong: false, template };
+  // No word from the page itself: a grid links to many products.
+  const products = new Set<string>();
+  for (const m of html.matchAll(/\bhref\s*=\s*["']([^"'#]+)["']/gi)) {
+    try {
+      const u = new URL(m[1].replace(/&amp;/g, '&'), url);
+      if (bare(u.hostname) === bare(url.hostname) && pageType(u) === 'product') products.add(u.pathname.replace(/\/+$/, ''));
+    } catch { /* not an address */ }
+  }
+  if (products.size >= 12) return { kind: 'collection', strong: false, template };
+  return { kind: pageType(url) === 'product' ? 'product' : 'page', strong: false, template };
+}
+
+/** Read a candidate once as plain HTML, through the politeness rules (robots.txt, pacing, block list), and say what it is. */
+export async function checkPage(polite: Politeness, url: string, lane: Lane): Promise<PageCheck> {
+  const none = { kind: null, strong: false, template: null };
+  let r: Response;
+  try {
+    r = await polite.fetch(url, { headers: { accept: 'text/html,application/xhtml+xml' } }, lane);
+  } catch (e) {
+    if (e instanceof PoliteError) return { state: 'gone', ...none, reason: e.reason };
+    return { state: 'unchecked', ...none, reason: (e as Error).message.split('\n')[0].slice(0, 80) };
+  }
+  const drop = () => r.body?.cancel().catch(() => {});
+  if (r.status === 404 || r.status === 410) { await drop(); return { state: 'gone', ...none, reason: `http-${r.status}` }; }
+  if (!r.ok) { await drop(); return { state: 'unchecked', ...none, reason: `http-${r.status}` }; }
+  if (!/html/i.test(r.headers.get('content-type') || '')) { await drop(); return { state: 'gone', ...none, reason: 'not a web page' }; }
+  let final: URL;
+  try { final = new URL(r.url || url); } catch { final = new URL(url); }
+  const t = pageType(final);
+  if (NEVER.has(t) || /^\/password(\/|$)/.test(final.pathname)) { await drop(); return { state: 'gone', ...none, reason: `sends visitors to ${final.pathname}` }; }
+  let html: string;
+  try { html = (await r.text()).slice(0, PAGE_BYTES); } catch (e) { return { state: 'unchecked', ...none, reason: (e as Error).message.split('\n')[0].slice(0, 80) }; }
+  return { state: 'ok', ...readPage(html, final) };
+}
+
+export type Picked = { urls: string[]; checks: number; gone: number; sameTemplate: number; moved: number; blind: boolean };
+
+/**
+ * The new pages to capture, each checked first (checkPage): one that is gone is left out; one that turns out to be
+ * another kind than its address suggested moves to that kind's slot, or is left out when that slot is full or not
+ * asked for (a "Landing pages" retake never takes a product grid); and a collection or product on a template the store
+ * has already (`knownTemplates`, from its earlier captures) or one just taken is left out, so no two are built the same
+ * way. Landing pages are never compared by template: page builders put very different pages on one template.
+ * Order of the checks: sure collections, products, landing pages, then the links that may be collections.
+ */
+export async function pickChecked(
+  r: Ranked,
+  o: { explore: Explore; knownTemplates?: readonly string[]; check: (url: string) => Promise<PageCheck>; stopping?: () => boolean; max?: number },
+): Promise<Picked> {
+  const limits = EXPLORE_LIMITS[o.explore];
+  const room: Record<Slot, number> = { collection: limits.collections, product: limits.products, landing: limits.landing };
+  const picked: Record<Slot, string[]> = { collection: [], product: [], landing: [] };
+  const templates = new Set(o.knownTemplates ?? []);
+  const tried = new Set<string>();
+  const max = o.max ?? EXPLORE_CHECKS.max;
+  const out: Picked = { urls: [], checks: 0, gone: 0, sameTemplate: 0, moved: 0, blind: false };
+  let refused = 0;
+  const full = (s: Slot) => picked[s].length >= room[s];
+  const queue: [Slot, Candidate][] = [
+    ...r.collection.filter((c) => c.sure).map((c): [Slot, Candidate] => ['collection', c]),
+    ...r.product.map((c): [Slot, Candidate] => ['product', c]),
+    ...r.landing.map((c): [Slot, Candidate] => ['landing', c]),
+    ...r.collection.filter((c) => !c.sure).map((c): [Slot, Candidate] => ['collection', c]),
+  ];
+  for (const [want, c] of queue) {
+    if (SLOTS.every(full) || o.stopping?.()) break;
+    if (tried.has(c.url)) continue;
+    // A page whose address says what it is waits for room in its own slot; a guess may still fill another.
+    if (full(want) && (c.sure || SLOTS.every((s) => s === want || full(s)))) continue;
+    if (!out.blind && out.checks >= max) break;
+    tried.add(c.url);
+    let res: PageCheck;
+    if (out.blind) res = { state: 'unchecked', kind: null, strong: false, template: null };
+    else {
+      res = await o.check(c.url);
+      out.checks += 1;
+      refused = res.state === 'unchecked' ? refused + 1 : 0;
+      if (refused >= EXPLORE_CHECKS.refusedInARow) out.blind = true;
+    }
+    if (res.state === 'gone') { out.gone += 1; continue; }
+    // The address of a sure candidate outweighs a guess from the HTML; Shopify's own page type, og:type and structured data outweigh the address.
+    const kind = res.kind === null || (c.sure && !res.strong) ? null : res.kind;
+    const slot: Slot | null = kind === null ? want : kind === 'collection' ? 'collection' : kind === 'product' ? 'product' : kind === 'page' ? 'landing' : null;
+    if (!slot || full(slot)) continue;
+    if (slot !== 'landing' && res.template) {
+      if (templates.has(res.template)) { out.sameTemplate += 1; continue; }
+      templates.add(res.template);
+    }
+    if (slot !== want) out.moved += 1;
+    picked[slot].push(c.url);
+  }
+  out.urls = [...picked.collection, ...picked.product, ...picked.landing];
+  return out;
+}
+
+// ---- The store's sitemap ----------------------------------------------------------------------------------------
+
+/** A sitemap file of pages: Shopify's sitemap_pages_1.xml, Yoast's page-sitemap.xml, WordPress's wp-sitemap-posts-page-1.xml, BigCommerce's ?type=pages. */
+const PAGES_FILE = /(sitemap[_-]pages?(?![a-z])|(^|\/)pages?[_-]sitemap|posts-page|type=pages)/i;
+/** A sitemap file of collections or categories. */
+const COLLECTIONS_FILE = /(sitemap[_-]collections|(^|\/)collections?[_-]sitemap|categor(y|ies)|product_cat|type=categories)/i;
+
+const unXml = (s: string) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+const locOf = (block: string) => block.match(/<loc>\s*(?:<!\[CDATA\[)?\s*([^<\]\s]+)/i)?.[1];
+
+/** A sitemap's own addresses (an index's files), in order. */
+export function sitemapFiles(xml: string): string[] {
+  return [...xml.matchAll(/<sitemap>([\s\S]*?)<\/sitemap>/gi)].map((m) => locOf(m[1])).filter((u): u is string => Boolean(u)).map(unXml);
+}
+
+/** A sitemap's pages, the most recently changed first (lastmod; those without one keep their order, after). */
+export function sitemapEntries(xml: string): string[] {
+  const out: { url: string; at: number; n: number }[] = [];
+  let n = 0;
+  for (const m of xml.matchAll(/<url>([\s\S]*?)<\/url>/gi)) {
+    const loc = locOf(m[1]);
+    if (!loc) continue;
+    const mod = Date.parse(m[1].match(/<lastmod>\s*([^<\s]+)/i)?.[1] ?? '');
+    out.push({ url: unXml(loc), at: Number.isFinite(mod) ? mod : -Infinity, n: n++ });
+  }
+  return out.sort((a, b) => b.at - a.at || a.n - b.n).map((e) => e.url);
+}
+
+/**
+ * The store's sitemap entries worth a look for a site retake: its pages (where landing pages live, linked from its
+ * home page or not) and, when asked, its collections. At most SITEMAP_LIMITS.files requests: the sitemap robots.txt
+ * names (else /sitemap.xml) and, when that is an index, its file of pages and its file of collections. Anything that
+ * goes wrong leaves what was read so far; it never throws.
+ */
+export async function readSitemaps(polite: Politeness, origin: string, want: { pages: boolean; collections: boolean }, lane: Lane, hosts: readonly string[]): Promise<PlacedLink[]> {
+  if (!want.pages && !want.collections) return [];
+  const own = new Set(hosts.map(bare));
+  const mine = (u: string) => { try { return onStore(new URL(u).hostname, own); } catch { return false; } };
+  let files = 0;
+  const read = async (url: string): Promise<string | null> => {
+    if (files >= SITEMAP_LIMITS.files) return null;
+    files += 1;
+    try {
+      const r = await polite.fetch(url, { headers: { accept: 'application/xml,text/xml;q=0.9,*/*;q=0.5' } }, lane);
+      if (!r.ok) { await r.body?.cancel().catch(() => {}); return null; }
+      return (await r.text()).slice(0, SITEMAP_LIMITS.bytes);
+    } catch {
+      return null;
+    }
+  };
+  const listed = await polite.sitemaps(origin, lane).catch(() => [] as string[]);
+  const first = listed.find(mine) ?? `${origin}/sitemap.xml`;
+  const xml = await read(first);
+  if (!xml) return [];
+  const out: PlacedLink[] = [];
+  if (/<sitemapindex\b/i.test(xml)) {
+    const children = sitemapFiles(xml).filter(mine);
+    const named = (re: RegExp) => children.find((u) => { try { const x = new URL(u); return re.test(decodeURIComponent(x.pathname + x.search)); } catch { return false; } });
+    const wanted: [string | undefined, 'page' | 'collection'][] = [[want.pages ? named(PAGES_FILE) : undefined, 'page'], [want.collections ? named(COLLECTIONS_FILE) : undefined, 'collection']];
+    for (const [file, kind] of wanted) {
+      if (!file) continue;
+      const part = await read(file);
+      if (part) out.push(...sitemapEntries(part).filter(mine).slice(0, SITEMAP_LIMITS.entries).map((url) => ({ url, place: 'sitemap' as const, kind })));
+    }
+  } else {
+    // One file for the whole store: only what the addresses say (pages, collections); its products are too many to judge.
+    const fits = (u: string) => { try { const t = pageType(new URL(u)); return (want.pages && t === 'page') || (want.collections && t === 'collection'); } catch { return false; } };
+    out.push(...sitemapEntries(xml).filter((u) => mine(u) && fits(u)).slice(0, SITEMAP_LIMITS.entries).map((url) => ({ url, place: 'sitemap' as const })));
+  }
+  return out;
 }
