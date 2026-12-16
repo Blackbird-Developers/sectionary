@@ -185,3 +185,10 @@ export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeco
 
 /** The hour (UTC) at which the retakes left for later start by themselves (migration 0047, platform/src/retake-dispatch.ts). */
 export const LATER_HOUR_UTC = 2;
+
+/** 02:00 UTC in the reader's own time, as "03:00". */
+export function nightlyLocal(now = new Date()): string {
+  const at = new Date(now);
+  at.setUTCHours(LATER_HOUR_UTC, 0, 0, 0);
+  return at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}

@@ -1,17 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Check, ExternalLink, ImagePlus, LoaderCircle, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Clock, ExternalLink, ImagePlus, LoaderCircle, Play, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { pokeReviewSteps } from "@/components/review-frame";
+import { ChoiceCard } from "@/components/review-step-guide";
 import { BlockImage } from "@/components/sharp-image";
 import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
+import { nightlyLocal } from "@/lib/retake-progress";
 import { siteReviewApi, type SiteBlock } from "@/lib/reviews";
 import { cn } from "@/lib/utils";
 import {
-  AB_FILTER_LABELS, AB_FILTERS, AB_LOOK_LABELS, AB_PICTURE_LIMITS, AB_REASONS, AB_REVIEW_LIMITS, abReviewApi, countsOf, inPile, pageChoices, runWords,
-  samePlace, statusOf,
-  type AbFilter, type AbPageChoice, type AbPicture, type AbReason, type AbReviewAnswer, type AbReviewList, type AbReviewTest,
+  AB_FILTER_LABELS, AB_FILTERS, AB_LOOK_LABELS, AB_PICTURE_LIMITS, AB_REASONS, AB_REVIEW_LIMITS, abReviewApi, countsOf, inPile, isLater, isOnItsWay,
+  missedWords, pageChoices, samePlace, statusOf, waitWords,
+  type AbFilter, type AbPageChoice, type AbPicture, type AbReason, type AbReviewAnswer, type AbReviewList, type AbReviewTest, type AbWhen,
 } from "@/lib/ab-review";
 
 const FIELD =
@@ -44,8 +46,8 @@ const pageWords = (url: string) => {
 /** What each pile holds, under the piles. */
 const PILE_HELP: Record<AbFilter, string> = {
   open: "Open each version with its link and look for the change. Then say whether we can picture it and where, or why not. The version links open the testing tool’s preview, so your visits stay out of the store’s results.",
-  waiting: "Answered Can picture: the crawler pictures them on its next run.",
-  missed: "The crawler’s last run could not picture these. Each says why, and what would help.",
+  waiting: "Answered Can picture: on their way, or left for later. Each says which.",
+  missed: "The crawler could not picture these. Each says why, and what would help. Then try again, now or later.",
   pictured: "Every version has its picture.",
   cannot: "Answered Can’t picture.",
   all: "Every live test, whatever its answer.",
@@ -55,6 +57,9 @@ const PILE_HELP: Record<AbFilter, string> = {
 /** Shown when the test is a redirect or whole pages: the reviewer only says the pages open. */
 const isWhole = (t: Pick<AbReviewTest, "look">) => t.look === "redirect" || t.look === "pages";
 
+/** How often the page looks again: while a test is on its way, and while one only waits (the night may start it). */
+const LOOK_MS = { going: 5_000, waiting: 60_000 } as const;
+
 /**
  * /review/ab (lib/ab-review.ts): every live A/B test of our stores, store by store. Each test says in short what it
  * changes and links to each version; the reviewer answers Can picture (which page, and where on it), Can't picture
@@ -62,9 +67,10 @@ const isWhole = (t: Pick<AbReviewTest, "look">) => t.look === "redirect" || t.lo
  * or whole pages only asks whether the pages open; a test Blimp reads as changing nothing visible suggests Can't
  * picture; a page change asks for the page from Blimp's own pages, never the home page standing in for every page,
  * then the part that changes, clicked on Blimp's picture of that page, and the reviewer's own pictures of each version
- * (pasted, dropped or picked). Each answer then shows how the crawler's newest run went: waiting, pictured, or missed
- * and what to fix. A test answered while a pile is open stays where it is until another pile is picked, so the list
- * never jumps under the reader.
+ * (pasted, dropped or picked). Can picture also asks when (migration 0051), as a page retake does: now starts the
+ * crawler in AWS, later waits for Start all or 02:00 UTC. Each answer then shows where it is: later, on its way and how
+ * long it has left, pictured, or missed, what to fix, and Try again. A test answered, or ended, while a pile is open
+ * stays where it is until another pile is picked, so the list never jumps under the reader.
  */
 export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
   const [stores, setStores] = useState(initial.stores);
@@ -73,6 +79,32 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
   const tests = useMemo(() => stores.flatMap((s) => s.tests), [stores]);
   const counts = useMemo(() => countsOf(tests), [tests]);
   const shown = stores.map((s) => ({ ...s, tests: s.tests.filter((t) => kept.has(t.id) || inPile(t, pile)) })).filter((s) => s.tests.length);
+  // The clock the time left is told by: it moves on with each look.
+  const [now, setNow] = useState(() => Date.now());
+  // An answer given while a look is on its way is newer than what the look brings back: that look is dropped.
+  const version = useRef(0);
+
+  const look = useCallback(async () => {
+    const at = version.current;
+    const list = await abReviewApi.list().catch(() => null); // The next look tries again.
+    if (!list || at !== version.current) return;
+    setKept((k) => {
+      const all = new Set(k);
+      for (const t of tests) if (inPile(t, pile)) all.add(t.id);
+      return all;
+    });
+    setStores(list.stores);
+    setNow(Date.now());
+  }, [tests, pile]);
+
+  const every = tests.some(isOnItsWay) ? LOOK_MS.going : counts.waiting ? LOOK_MS.waiting : null;
+  useEffect(() => {
+    if (!every) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void look();
+    }, every);
+    return () => window.clearInterval(timer);
+  }, [every, look]);
 
   const choose = (p: AbFilter) => {
     setPile(p);
@@ -80,6 +112,8 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
   };
 
   const answered = (test: AbReviewTest, answer: AbReviewAnswer | null, next: boolean) => {
+    version.current += 1;
+    setNow(Date.now());
     setStores((all) => all.map((s) => ({ ...s, tests: s.tests.map((t) => (t.id === test.id ? { ...t, answer } : t)) })));
     setKept((k) => new Set(k).add(test.id));
     pokeReviewSteps();
@@ -102,6 +136,7 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
         </div>
         <p className="text-[13px] text-pretty text-muted-foreground">{PILE_HELP[pile]}</p>
       </div>
+      {pile === "waiting" && <StartAll waiting={tests.filter(isLater).length} onStarted={look} />}
       {shown.length ? (
         shown.map((s) => (
           <section key={s.host} className="flex flex-col gap-2" aria-label={s.host}>
@@ -115,7 +150,7 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
             </h2>
             <ul className="flex flex-col gap-2">
               {s.tests.map((t) => (
-                <TestCard key={t.id} test={t} onAnswered={answered} />
+                <TestCard key={t.id} test={t} now={now} onAnswered={answered} />
               ))}
             </ul>
           </section>
@@ -129,7 +164,48 @@ export function AbReviewBoard({ initial }: { initial: AbReviewList }) {
   );
 }
 
-function TestCard({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbReviewTest, a: AbReviewAnswer | null, next: boolean) => void }) {
+/** The answers left for later, to start at once in one run: as Retakes on Review does for pages (components/later-retakes.tsx). */
+function StartAll({ waiting, onStarted }: { waiting: number; onStarted: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const start = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const started = await abReviewApi.startLater();
+      setNote(started ? `Started: ${plural(started, "test is", "tests are")} pictured in one run. Each card shows how far it is.` : "Nothing was waiting any more.");
+      await onStarted();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "That did not work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!waiting && !note) return null;
+  return (
+    <section aria-label="Left for later" className="flex flex-col gap-2 rounded-xl border bg-card p-3 text-[13px]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+        <div className="flex min-w-60 flex-1 flex-col">
+          <span className="font-medium">{waiting ? `Left for later: ${plural(waiting, "test", "tests")}` : "Left for later"}</span>
+          {waiting > 0 && (
+            <span className="text-[12px] text-pretty text-muted-foreground">
+              Start all pictures them now, in one run. Otherwise they start by themselves at 02:00 UTC ({nightlyLocal()} your time).
+            </span>
+          )}
+        </div>
+        {waiting > 0 && (
+          <Button size="sm" onClick={start} disabled={busy}>
+            <Play /> {busy ? "Starting…" : `Start all ${waiting}`}
+          </Button>
+        )}
+      </div>
+      {note && <p role="status" className="text-[12px] text-pretty text-muted-foreground">{note}</p>}
+    </section>
+  );
+}
+
+function TestCard({ test, now, onAnswered }: { test: AbReviewTest; now: number; onAnswered: (t: AbReviewTest, a: AbReviewAnswer | null, next: boolean) => void }) {
   return (
     <li id={`ab-${test.id}`} className={cn("flex scroll-mt-4 flex-col gap-3 rounded-xl border bg-card px-4 py-3.5", test.never && "opacity-70")}>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -159,7 +235,7 @@ function TestCard({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: Ab
       ) : (
         <>
           <Versions test={test} />
-          <Answer test={test} onAnswered={onAnswered} />
+          <Answer test={test} now={now} onAnswered={onAnswered} />
         </>
       )}
     </li>
@@ -267,7 +343,7 @@ function OutLink({ href, children }: { href: string; children: React.ReactNode }
   );
 }
 
-function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbReviewTest, a: AbReviewAnswer | null, next: boolean) => void }) {
+function Answer({ test, now, onAnswered }: { test: AbReviewTest; now: number; onAnswered: (t: AbReviewTest, a: AbReviewAnswer | null, next: boolean) => void }) {
   const [mode, setMode] = useState<"pick" | "can" | "cannot">("pick");
   const [changing, setChanging] = useState(false);
   // "I can see a change", on a test Blimp reads as changing nothing a shopper sees.
@@ -279,6 +355,7 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
   const [uploading, setUploading] = useState(0);
   const [note, setNote] = useState("");
   const [reason, setReason] = useState<AbReason | null>(null);
+  const [when, setWhen] = useState<AbWhen | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -292,6 +369,7 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
       setChanging(false);
       setNote("");
       setReason(null);
+      setWhen(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "That did not work. Try again.");
     } finally {
@@ -303,8 +381,11 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
 
   const a = test.answer;
   if (a && !changing) {
-    const words = a.verdict === "can" && a.run ? runWords(a.run, !!a.part) : null;
-    const pictured = test.versions.length > 0 && test.versions.every((v) => v.pictured);
+    const status = statusOf(test);
+    const wait = status === "waiting" ? waitWords(a, now) : null;
+    const missed = status === "missed" ? missedWords(a) : null;
+    const going = isOnItsWay(test);
+    const again = (w: AbWhen) => run(() => abReviewApi.again(a.id, w), false);
     return (
       <div className="flex flex-col gap-1.5 border-t pt-3">
         <p className="text-[13px] text-pretty">
@@ -315,18 +396,22 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
           {a.note ? <span className="text-muted-foreground"> · “{a.note}”</span> : null}
         </p>
         {a.pictures.length > 0 && <PictureRow test={test} pictures={a.pictures} />}
-        {a.verdict === "can" && !isWhole(test) && (
-          <p className={cn("rounded-lg px-3 py-2 text-[13px] text-pretty", pictured || a.run?.outcome === "pictured" ? "bg-emerald-500/10" : words ? "bg-amber-500/10" : "bg-muted/60")} role="status">
-            {pictured ? (
+        {a.verdict === "can" && (
+          <p className={cn("rounded-lg px-3 py-2 text-[13px] text-pretty", status === "pictured" ? "bg-emerald-500/10" : missed ? "bg-amber-500/10" : "bg-muted/60")} role="status">
+            {status === "pictured" ? (
               <span className="font-medium">Pictured.</span>
-            ) : words ? (
+            ) : missed ? (
               <>
-                <span className="font-medium">{a.run && day(a.run.at)}: </span>
-                {words.line}
-                {words.fix && <span className="text-muted-foreground"> {words.fix}</span>}
+                <span className="font-medium">{day(missed.at)}: </span>
+                {missed.line}
+                {missed.fix && !isWhole(test) && <span className="text-muted-foreground"> {missed.fix}</span>}
               </>
             ) : (
-              <span className="text-muted-foreground">Waiting for the crawler’s next run.</span>
+              <>
+                {going && <LoaderCircle className="mr-1.5 inline size-3.5 animate-spin align-[-2px] text-muted-foreground" aria-hidden />}
+                <span className="font-medium">{wait?.title ?? "Waiting."}</span>
+                {wait?.line && <span className="text-muted-foreground"> {wait.line}</span>}
+              </>
             )}
           </p>
         )}
@@ -335,9 +420,24 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
             {a.by}
             {a.at ? `, ${day(a.at)}` : ""}
           </span>
-          {words?.fix && !pictured && (
+          {missed?.fix && !isWhole(test) && (
             <Button size="sm" variant="outline" onClick={() => { setChanging(true); setMode("can"); }} disabled={busy}>
               Fix it
+            </Button>
+          )}
+          {status === "missed" && (
+            <>
+              <Button size="sm" variant="outline" onClick={() => again("now")} disabled={busy}>
+                <RotateCcw /> Try again now
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => again("later")} disabled={busy}>
+                Try again later
+              </Button>
+            </>
+          )}
+          {status === "waiting" && !going && (
+            <Button size="sm" variant="outline" onClick={() => again("now")} disabled={busy}>
+              <Play /> Picture it now
             </Button>
           )}
           <Button size="sm" variant="ghost" onClick={() => setChanging(true)} disabled={busy}>
@@ -352,14 +452,21 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
     );
   }
 
+  // A redirect's or a theme's pages open: nothing more to say but when.
+  const yes = (w: AbWhen) => {
+    if (test.page) void run(() => abReviewApi.answer({ testId: test.id, verdict: "can", pageUrl: test.page!, when: w }), true);
+  };
   return (
     <div className="flex flex-col gap-2 border-t pt-3">
       {mode === "pick" && isWhole(test) && (
         <div className="flex flex-col gap-2">
           <p className="text-[13px] font-medium">Do {test.versions.length === 2 ? "both pages" : "the pages"} open, and look as described?</p>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Button size="sm" onClick={() => test.page && run(() => abReviewApi.answer({ testId: test.id, verdict: "can", pageUrl: test.page! }), true)} disabled={busy || !test.page}>
-              {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null} Yes, picture {test.versions.length === 2 ? "both pages" : "the pages"}
+            <Button size="sm" onClick={() => yes("now")} disabled={busy || !test.page}>
+              {busy ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> : null} Yes, picture {test.versions.length === 2 ? "both pages" : "the pages"} now
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => yes("later")} disabled={busy || !test.page}>
+              Yes, later
             </Button>
             <PickRest busy={busy} changing={changing} onCannot={() => setMode("cannot")} onSkip={skip} onCancel={() => setChanging(false)} />
           </div>
@@ -404,8 +511,9 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
             e.preventDefault();
             if (!page.trim()) return setError("Pick the page where you saw the change.");
             if (uploading) return setError("Wait for your pictures to finish.");
+            if (!when) return setError("Pick when to picture it: now or later.");
             run(() => abReviewApi.answer({
-              testId: test.id, verdict: "can", pageUrl: page.trim(), note: note.trim() || undefined, partId: partId ?? undefined, pictures: pictures.map((p) => p.id),
+              testId: test.id, verdict: "can", pageUrl: page.trim(), note: note.trim() || undefined, partId: partId ?? undefined, pictures: pictures.map((p) => p.id), when,
             }), true);
           }}
         >
@@ -422,6 +530,7 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
               placeholder="For example: only in the cart drawer, after adding a product."
             />
           </label>
+          <WhenChoices value={when} onChange={(w) => { setWhen(w); setError(null); }} />
           <FormButtons busy={busy || uploading > 0} onCancel={() => setMode("pick")} />
         </form>
       )}
@@ -450,6 +559,19 @@ function Answer({ test, onAnswered }: { test: AbReviewTest; onAnswered: (t: AbRe
       )}
       {error && <p className="text-[12px] text-destructive" role="alert">{error}</p>}
     </div>
+  );
+}
+
+/** When to picture it: the two choices a page retake has (components/retake-when.tsx), in this review's words. */
+function WhenChoices({ value, onChange }: { value: AbWhen | null; onChange: (when: AbWhen) => void }) {
+  return (
+    <fieldset className="flex flex-col gap-1.5">
+      <legend className="mb-1 text-[12px] font-medium">When to picture it</legend>
+      <div role="radiogroup" aria-label="When to picture it" className="grid gap-2 sm:grid-cols-2">
+        <ChoiceCard on={value === "now"} onClick={() => onChange("now")} icon={<RotateCcw />} title="Now" about="Starts within seconds, in AWS. Takes about 8 minutes." />
+        <ChoiceCard on={value === "later"} onClick={() => onChange("later")} icon={<Clock />} title="Later, with others" about="Waits under Waiting. Someone presses Start all, or it starts by itself at 02:00 UTC." />
+      </div>
+    </fieldset>
   );
 }
 

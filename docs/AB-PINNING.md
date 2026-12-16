@@ -288,7 +288,8 @@ pictures only those tests, each on the page its answer gives
 - A failed safety check still stops pinning for the rest of the run; the tests
   it kept from being visited get their try back (notReallyTried).
 
-In AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes`,
+The review starts this by itself, now or in the night (docs/CRAWLER-AWS.md,
+"A/B pictures"). By hand, in AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes`,
 then the `image-process` and `import` it prints for the pages it kept.
 
 Next: the learner reads the answers and their words.
@@ -324,9 +325,9 @@ change, Nothing visible), and "Can picture" asks three things:
 
 Each ledger line of an asked run names the answer (`answer`) and Claude's check
 (`check`). `npm run ab-outcomes` (platform) keeps them in `ab_answer_runs`, once
-each, and the card shows the newest: waiting for a run, pictured, or missed with
-the reason in plain words and a **Fix it** button. The piles are To answer,
-Waiting for a run, Missed, Pictured, Can't picture, All live and Finished.
+each, and the card shows the newest: waiting, pictured, or missed with the
+reason in plain words, **Fix it** and **Try again**. The piles are To answer,
+Waiting, Missed, Pictured, Can't picture, All live and Finished.
 
 Before the first use, once, in CloudShell: `bash ops/aws/ab-pictures-setup.sh --check`,
 then without `--check`. It makes the bucket and lets the web app's task role

@@ -390,6 +390,28 @@ test('asked: once a day, two tries an answer, counted from the answer; pictured 
   assert.equal(planAsk([ie], [answer('p1')]).skips.length, 1);
 });
 
+test('asked: what came of each answer is said, for whoever sent it (ab-run)', () => {
+  const ie = needsTool('p5', { audience: { countries: ['IE'], excludedCountries: [], devices: [], rules: [] } });
+  const o = observation('shop.test', needsTool('p1'), needsTool('p2'), needsTool('p3'), needsTool('p4'), ie);
+  const there = (id: string): CaptureTry => ({ ...tried(id, DAY, 'not-pictured'), url: 'https://shop.test/products/other', at: `${DAY}T09:00:00.000Z` });
+  const a = (id: string, over: Partial<AskedPage> = {}) => answer(id, { answerId: `a-${id}`, ...over });
+  const said = (p: ReturnType<typeof planAsk>) => (p.answers ?? []).map((x) => `${x.answerId} ${x.state}`);
+  // p2 asks for the page p1 takes: the next run; p3 was tried today; p5 is for other shoppers; p9 is not live.
+  const p = planAsk([o], [a('p1'), a('p2'), a('p3', { url: 'https://shop.test/products/other' }), a('p5'), a('p9')], [there('p3')]);
+  assert.deepEqual(said(p), ['a-p1 asked', 'a-p2 again', 'a-p3 today', 'a-p5 skipped', 'a-p9 nowhere']);
+  assert.equal(p.skips[0].answer, 'a-p5', 'why it was skipped goes on its card');
+  assert.match(p.answers?.at(-1)?.note ?? '', /not show this test as live/);
+  // The store's visits for the day are used up.
+  const full = planAsk([o], [a('p1')], [{ ...tried('old', DAY, 'pictured'), visits: 6 }]);
+  assert.deepEqual(said(full), ['a-p1 later']);
+  assert.match(full.answers?.[0].note ?? '', /visits to this store for the day/);
+  // Pictured by an earlier run: done, unless Blimp says it does not show the pictures.
+  const was = [tried('p1', '2026-12-01', 'pictured')];
+  assert.deepEqual(said(planAsk([o], [a('p1')], was)), ['a-p1 pictured']);
+  assert.deepEqual(said(planAsk([o], [a('p1', { fresh: true })], was)), ['a-p1 asked']);
+  assert.equal(readAsked([a('p1', { fresh: true })])[0].fresh, true);
+});
+
 test('asked: a redirect answered "Can picture" is pictured page by page, on the page it runs on, whatever page the answer gave', () => {
   // Craftmix, 13 Dec 2026: /pages/variety-bundle sends half its visitors to /products/variety-pack.
   const moves = experiment('r1', { type: 'redirect', toolType: 'redirect' });
