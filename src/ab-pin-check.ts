@@ -23,6 +23,7 @@ import type { Manifest } from '../web/src/contracts/manifest.js';
 import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import { blockTestReports } from './ab-guard.js';
 import { PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
+import { TARGET_GONE } from './ab-targets.js';
 import { capturePage, DEFAULT_CAPTURE, type CaptureOptions, type PageResult } from './capture-page.js';
 import { Politeness } from './polite.js';
 
@@ -87,9 +88,10 @@ const reports = (detail: string) => `
  * one that will not hide (an inline !important), 'late' one that only arrives once the page is being made ready for
  * its pictures (when the people blur's style sheet goes in, after the first look for a bar). bubble: a store's chat
  * button named like a preview, small and fixed, only in a preview (Magic Mind's, 9 Dec 2026). keepParam: the script
- * leaves igTg in the address (Aurabora's, 9 Dec 2026).
+ * leaves igTg in the address (Aurabora's, 9 Dec 2026). video: a video named like a preview, far down the page, under a
+ * new number on each load (Act + Acre's YouTube video, 10 Dec 2026), on 'every' load or only in a 'preview'.
  */
-function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA; namedSection?: boolean; bubble?: boolean; keepParam?: boolean } = {}): string {
+function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?: boolean; widgetId?: string; widget?: 'none' | 'stubborn' | 'late'; extra?: keyof typeof EXTRA; namedSection?: boolean; bubble?: boolean; keepParam?: boolean; video?: 'every' | 'preview' } = {}): string {
   const json = JSON.stringify(config(exps)).replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   const deal = JSON.stringify(Object.fromEntries(exps.map((e) => [e.id, e.dealt])));
   const head = `var kv=JSON.parse(\`${json}\`);\nvar deal=${deal};${APPLY}`;
@@ -136,6 +138,13 @@ function toolScript(exps: Exp[], variant: { ignorePreview?: boolean; noStrings?:
     b.id = 'shop-chat-preview';
     b.style.cssText = 'position:fixed;right:24px;bottom:24px;width:90px;height:90px;border-radius:45px;background:#333;z-index:9999';
     document.body.append(b);
+  }
+  if (${variant.video === 'every' ? 'true' : variant.video === 'preview' ? 'inPreview' : 'false'}) {
+    var v = document.createElement('div');
+    v.id = 'youtube-' + Math.floor(1000 + Math.random() * 9000);
+    v.className = 'video-preview';
+    v.style.cssText = 'position:absolute;left:15px;width:70%;height:203px;background:#222;top:' + (innerHeight + 600) + 'px';
+    document.body.append(v);
   }
   // In the page's flow, named like the tool, and only in the preview (as Gruns' buy box, 9 Dec 2026): the page's own.
   if (inPreview && ${variant.namedSection ? 'true' : 'false'}) {
@@ -276,6 +285,25 @@ async function main(): Promise<void> {
         && b.variationId === 'exp-promo-b' && !b.captured && b.text.includes('Free returns, always') && g > 150
         && c.navigations.length === 2 && c.r.pinnedVisits === 2;
       note(name, ok, `${c.versions.map((v) => `${v.file} "${v.text.slice(0, 30)}"${v.captured ? ' (captured)' : ''}`).join(' | ')} · copy of the capture's picture: ${sameAsCapture} · green ${Math.round(g)} · ${c.navigations.length} pinned visit(s) · ${c.said}`);
+    }
+    {
+      // Tests that cannot show (src/ab-targets.ts): the store changed its page after the test was made, so the edit's
+      // part of the page is not on it. No pinned visit; the result says the part was missing.
+      const name = 'a test whose edit aims at a part not on the page: no pinned visit, said to be broken';
+      const old = TEXT_TEST({ versions: [TEXT_TEST().versions[0], { ...TEXT_TEST().versions[1], edit: { selector: '#promo-text-2025', find: 'Free shipping over $50', replace: 'Free returns, always' } }] });
+      const c = await capture(browser, name, { exps: [old], pin: ['exp-promo'] });
+      const t = c.r.abTargets?.['exp-promo'];
+      const ok = c.versions.length === 0 && c.navigations.length === 0 && !c.r.pinnedVisits && t?.gone === true && c.said.includes(TARGET_GONE);
+      note(name, ok, `target ${JSON.stringify(t)} · ${c.navigations.length} pinned visit(s) · ${c.said}`);
+    }
+    {
+      // The capture is dealt a version like any shopper: dealt the new one, the old text is gone from the page, and the
+      // new text there says the edit works.
+      const name = 'dealt the version that changed the text: the part is found, both versions pictured';
+      const c = await capture(browser, name, { exps: [TEXT_TEST({ dealt: { ordinary: 1 } })], pin: ['exp-promo'] });
+      const t = c.r.abTargets?.['exp-promo'];
+      const ok = t?.gone === false && c.versions.length === 2 && c.navigations.length === 2;
+      note(name, ok, `target ${JSON.stringify(t)} · ${c.versions.length} version(s) · ${c.navigations.length} pinned visit(s) · ${c.said}`);
     }
     {
       // The guard's own reading, without a capture: what each stopped report said.
@@ -471,6 +499,14 @@ async function main(): Promise<void> {
       const c = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'none', bubble: true }, pin: ['exp-promo'] });
       const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && !c.run.bar && c.navigations.length === 2;
       note(name, ok, `${c.versions.map((v) => v.file).join(', ')} · stopped: ${c.run.stopped ?? 'no'}`);
+    }
+    {
+      // Act + Acre, 10 Dec 2026: a YouTube video named like a preview, far down the page, named afresh on each load.
+      const name = 'a video named like a preview, far down the page, new on each load: both versions pictured';
+      const every = await capture(browser, name, { exps: [TEXT_TEST()], variant: { widget: 'none', video: 'every' }, pin: ['exp-promo'] });
+      const only = await capture(browser, `${name} (only in the preview)`, { exps: [TEXT_TEST()], variant: { widget: 'none', video: 'preview' }, pin: ['exp-promo'] });
+      const ok = [every, only].every((c) => c.versions.length === 2 && c.versions.every((v) => v.file && !v.error) && !c.run.stopped && !c.run.bar);
+      note(name, ok, `every load: ${every.versions.map((v) => v.file).join(', ')} · stopped: ${every.run.stopped ?? 'no'} · only in the preview: ${only.versions.map((v) => v.file).join(', ')} · stopped: ${only.run.stopped ?? 'no'}`);
     }
     {
       // Aurabora, 9 Dec 2026: the script leaves igTg in the address, and marks its reports as a preview, so it read the

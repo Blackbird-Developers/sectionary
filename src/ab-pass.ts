@@ -10,7 +10,7 @@
 //                                                               the current library as one)
 //
 //   --limit N        only the first N stores of the list
-//   --parallel 4     stores read at the same time (each store's two requests go one after the other)
+//   --parallel 4     stores read at the same time (each store's requests go one after the other)
 //   --out DIR        where the day's file goes (default data/ab-tests)
 //   --quiet          the summary only, not a line per store
 //
@@ -20,8 +20,9 @@
 // "ended" are worked out.
 //
 // The crawler's rules hold here too (brief, "Rules the crawler must keep"):
-//   * at most two requests per store per day: a store with a line in today's file already
-//     is skipped, whatever that line says, until the next day (UTC)
+//   * at most two requests per store per day, and up to two more for the store's product list
+//     when a test runs on chosen products (src/ab-products.ts, Ben, 14 Dec 2026): a store with a
+//     line in today's file already is skipped, whatever that line says, until the next day (UTC)
 //   * a store on the block list is never asked anything and leaves no line
 //   * nothing is pressed, typed or submitted; no store is visited again to "collect" variations
 import { appendFile, mkdir, readFile } from 'node:fs/promises';

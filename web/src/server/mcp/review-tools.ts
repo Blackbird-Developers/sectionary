@@ -13,7 +13,7 @@ import { latestLessons } from "@/server/learner-run";
 import {
   DECISION_SOURCES, decisionExamples, decisionLine, designExamples, LESSON_PARTS, lessonsText, lessonsView,
 } from "@/server/mcp/learning";
-import { AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, isMachineReviewer, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
+import { ABOUT_WORDS, AGENT_MAY_HIDE, agentMayHide, ELEMENT_ISSUES, ELEMENTS, isMachineReviewer, ISSUES, issueLabel, regionBox, RULES_REVIEWER, type CaptureKey, type ReviewRegion } from "@/lib/review-rules";
 import { RETAKE_RULES } from "@/lib/recipes";
 
 // The review tools (block-review brief, section 5): an agent reads the reviews people and other
@@ -70,7 +70,10 @@ const regionItem = z.object({
 
 const reviewItem = z.object({
   id: z.string(), status: z.enum(STATUSES), action: z.enum(ACTIONS), issue: z.string().nullable(), score: z.number().nullable(),
-  scope: z.string(), comment: z.string().nullable(),
+  scope: z.string(),
+  /** What the review is about. 'page' and 'site': the block named here is only a stand-in, not what was judged. */
+  about: z.enum(["block", "page", "site"]).describe("What the reviewer judged: 'block' that one block, 'page' the full page, 'site' the whole store. For 'page' and 'site', block_id, block_type, viewport and position name a stand-in block of the page: do not judge by it"),
+  comment: z.string().nullable(),
   reviewer: z.object({ kind: z.enum(["person", "agent"]), label: z.string() }), created_at: z.string(),
   proposed_type: z.string().nullable(), proposed_tags: z.array(z.string()).nullable(),
   resolved_by: z.string().nullable(), resolved_at: z.string().nullable(), resolution_note: z.string().nullable(),
@@ -89,7 +92,7 @@ function toItem(r: Record<string, unknown>): ReviewItem {
   const issue = (r.issue as string | null) ?? null;
   return {
     id: r.id as string, status: r.status as ReviewItem["status"], action: r.action as ReviewItem["action"], issue, score: (r.score as number | null) ?? null,
-    scope: r.scope as string, comment: (r.comment as string | null) ?? null,
+    scope: r.scope as string, about: r.about as ReviewItem["about"], comment: (r.comment as string | null) ?? null,
     reviewer: { kind: r.reviewer_kind as "person" | "agent", label: r.reviewer_label as string }, created_at: iso(r.created_at)!,
     proposed_type: (r.proposed_type as string | null) ?? null, proposed_tags: Array.isArray(r.proposed_tags) ? (r.proposed_tags as string[]) : null,
     resolved_by: (r.resolved_by as string | null) ?? null, resolved_at: iso(r.resolved_at), resolution_note: (r.resolution_note as string | null) ?? null,
@@ -109,8 +112,13 @@ const REVIEWS = (sql: Sql) => sql`block_reviews r LEFT JOIN blocks b ON b.id=r.b
 /** What toItem reads beside the review's own columns. */
 const WITH_BLOCK = (sql: Sql) => sql`b.wall_hidden, b.width AS block_width, b.height AS block_height`;
 
+/** What a review is about, with where that is: "about one block: hero, desktop, on store/path". */
+const aboutWords = (r: ReviewItem) =>
+  r.about === "site" ? `about the whole site ${r.store}${r.action === "retake" ? ` (its page ${r.page_url})` : ""}`
+    : r.about === "page" ? `about the full page ${r.page_url}`
+    : `about one block: ${r.scope === "section" ? "every " : ""}${r.block_type}, ${r.viewport}, on ${r.page_url}`;
 const line = (r: ReviewItem) =>
-  `- ${r.id} · ${r.status} · ${r.action}${r.issue ? ` (${r.issue})` : ""} · ${r.store} · ${r.viewport} · ${r.block_type} · by ${r.reviewer.label}${r.comment ? ` · "${r.comment.slice(0, 120)}"` : ""}` +
+  `- ${r.id} · ${r.status} · ${r.action}${r.issue ? ` (${r.issue})` : ""} · ${aboutWords(r)} · by ${r.reviewer.label}${r.comment ? ` · "${r.comment.slice(0, 120)}"` : ""}` +
   (r.regions.length ? ` · ${r.regions.length} part${r.regions.length === 1 ? "" : "s"} marked` : "");
 /** The marked parts of a review, one per line, for the text answer. */
 const partLines = (r: ReviewItem) =>
@@ -133,7 +141,8 @@ export function registerReviewTools(
     {
       title: "List block reviews",
       description:
-        "Staff only. Reviews of blocks left by people and agents: a flag waiting for a decision, a page retake waiting for the crawler, a hide in force, or one already closed. " +
+        "Staff only. Reviews of blocks left by people and agents: a flag waiting for a decision, a retake waiting for the crawler, a hide in force, or one already closed. " +
+        "`about` says what each is about: one block, the full page, or the whole site. A retake of one block is still done by capturing its page again, but only that block was judged wrong. " +
         "A flag from the reviewer '" + RULES_REVIEWER + "' is a rule's suspicion from what it measured (blank, whole-page or sliver), not a judgement. You cannot hide one, whatever its issue: " +
         "if the rule is right, mark it needs_person and say what you see; if it is wrong, keep it. " +
         "The same goes for a flag from Blimp's own model, a reviewer named 'Blimp' and its version (such as 'Blimp 1.0'): a person decides those too. " +
@@ -141,7 +150,8 @@ export function registerReviewTools(
         "Open one with blimp_get_review before deciding it.",
       inputSchema: z.object({
         status: z.enum(["waiting", ...STATUSES]).default("waiting").describe("'waiting' is open and needs_person together"),
-        action: z.enum(ACTIONS).optional().describe("What the reviewer asked for. 'retake' is a page retake for the crawler"),
+        about: z.enum(["block", "page", "site"]).optional().describe("Only reviews about one block, about a full page, or about a whole site"),
+        action: z.enum(ACTIONS).optional().describe("What the reviewer asked for. 'retake' has the crawler capture the page again, for one block or the full page (see `about`)"),
         issue: z.string().optional().describe(`What is wrong: ${ISSUE_KEYS.join(", ")}. An agent's own labels are kept as given`),
         store: z.string().optional().describe("A store's host, e.g. 'myzoobox.com'"),
         reviewer_kind: z.enum(["person", "agent"]).optional(),
@@ -161,6 +171,7 @@ export function registerReviewTools(
         a.action ? sql`r.action=${a.action}` : null,
         a.issue ? sql`r.issue=${a.issue.trim().toLowerCase()}` : null,
         host ? sql`r.capture_key->>'host'=${host}` : null,
+        a.about ? sql`r.about=${a.about}` : null,
         a.reviewer_kind ? sql`r.reviewer_kind=${a.reviewer_kind}` : null,
       ].reduce((all, next) => (next ? sql`${all} AND ${next}` : all), sql`true`);
       const rows = await sql`SELECT r.*, ${WITH_BLOCK(sql)}, count(*) OVER()::int AS total FROM ${REVIEWS(sql)} WHERE ${where}
@@ -180,7 +191,8 @@ export function registerReviewTools(
       title: "Get one block review",
       description:
         "Staff only. One review with everything needed to decide it: the block (type, text, screenshot URL), the blocks cut just above and below it on its page " +
-        "(a bad cut shows against its neighbours), and the earlier reviews of the same block. `block` is null when the capture it was on has been deleted. " +
+        "(a bad cut shows against its neighbours), and the earlier reviews of the same block. " +
+        "When `review.about` is 'page' or 'site' the reviewer judged the full page or the whole site: `block` is then only the page's first block, given so you can open the page. Do not decide from it. `block` is null when the capture it was on has been deleted. " +
         "`regions` are the parts of the block the reviewer marked: what each is (`element`), what is wrong with it if anything (`issue`), and why (`note`).",
       inputSchema: z.object({ id: z.string().describe("A review id from blimp_list_reviews") }),
       outputSchema: z.object({
@@ -213,7 +225,12 @@ export function registerReviewTools(
             above: neighbours.find((n) => n.id === near.above) ?? null, below: neighbours.find((n) => n.id === near.below) ?? null };
         }
       }
-      const earlier = review.block_id
+      // About a page or a site: what else was said of that page, not of the stand-in block.
+      const earlier = review.about !== "block"
+        ? (await sql`SELECT r.*, ${WITH_BLOCK(sql)} FROM ${REVIEWS(sql)}
+            WHERE r.id<>${wanted} AND r.about<>'block' AND r.capture_key->>'host'=${review.store} AND r.capture_key->>'url'=${review.page_url}
+            ORDER BY r.created_at DESC LIMIT 10`).map(toItem)
+        : review.block_id
         ? (await sql`SELECT r.*, ${WITH_BLOCK(sql)} FROM ${REVIEWS(sql)}
             WHERE r.id<>${wanted} AND (r.block_id=${review.block_id} OR r.applied_blocks @> ${pgArray([review.block_id])}::uuid[] OR r.id=${review.parent_id})
             ORDER BY r.created_at DESC LIMIT 10`).map(toItem)
@@ -228,9 +245,10 @@ export function registerReviewTools(
         : [review.agent_may_hide ? "hide" : `hide (only after you set issue to one of: ${mayHide}; otherwise a person decides)`, "keep", "retake", "retag", "needs_person"];
       return ok({ review, block, page, earlier, decisions },
         [line(review).slice(2), ...partLines(review),
-          block ? `Block: ${block.block_type ?? `${block.type_hint} (untagged)`} · ${block.size.width}×${block.size.height} · ${review.hidden ? "hidden from the wall" : "on the wall"}\nImage: ${block.image_url ?? "none"}${block.text ? `\nText: ${block.text}` : ""}` : "Block: gone (its capture was deleted).",
+          review.about === "block" ? "" : `The reviewer judged ${ABOUT_WORDS[review.about]}, not one block. The block below only stands in for it.`,
+          block ? `${review.about === "block" ? "Block" : "Stand-in block"}: ${block.block_type ?? `${block.type_hint} (untagged)`} · ${block.size.width}×${block.size.height} · ${review.hidden ? "hidden from the wall" : "on the wall"}\nImage: ${block.image_url ?? "none"}${block.text ? `\nText: ${block.text}` : ""}` : "Block: gone (its capture was deleted).",
           page ? `On its page: ${page.position} of ${page.of}. Above: ${page.above ? `${page.above.block_type ?? page.above.type_hint} ${page.above.size.height}px` : "nothing"}. Below: ${page.below ? `${page.below.block_type ?? page.below.type_hint} ${page.below.size.height}px` : "nothing"}.` : "",
-          earlier.length ? `Earlier reviews:\n${earlier.map(line).join("\n")}` : "No earlier review of this block.",
+          earlier.length ? `Earlier reviews:\n${earlier.map(line).join("\n")}` : `No earlier review of this ${review.about}.`,
           forPerson ? "Waits for a person: this page's retakes did not fix it, and a person decides whether it gets another try. Nothing to do."
             : waiting ? `You may: ${decisions.join("; ")}.` : "Already decided: nothing to do."].filter(Boolean).join("\n"));
     },
@@ -244,7 +262,7 @@ export function registerReviewTools(
         "Staff only. Decide a review that is waiting, and say what you did: the reviewer reads `note` under their reviews. " +
         "hide: take the block off the wall (it stays on its page). An agent may hide only when the issue is one of: " + mayHide + "; pass `issue` if the reviewer gave another and you are sure. " +
         "A flag made by '" + RULES_REVIEWER + "' or by Blimp's model ('Blimp 1.0' and so on) is never yours to hide. Hiding a blank block also opens a page retake by itself. A hidden block stays on its page and in its store's flow: the answer says so when it is on a flow page. " +
-        "keep: nothing is wrong; the flag closes. retake: the page was captured wrongly; queues it for the crawler (a page whose retakes did not fix it twice waits for a person instead, and only a person sends it back). " +
+        "keep: nothing is wrong; the flag closes. retake: this block was captured wrongly; the crawler captures its page again to fix it, and the retake is kept as being about this block (on a review about the full page, about the page) (a page whose retakes did not fix it twice waits for a person instead, and only a person sends it back). " +
         "retag: set the block's type (and style tags) from blimp_list_taxonomy; left out, the type the reviewer proposed. The type is then kept from the tagger. " +
         "needs_person: you are not sure, or the fix is not yours to make; say why. " +
         "Never guess: a wrong hide takes good content off the wall. Every decision here can be reversed by a person in the review queue.",
@@ -273,7 +291,7 @@ export function registerReviewTools(
         const review = toItem(rows.find((r) => r.id === out.review.id)!);
         const retake = out.retake ? toItem(rows.find((r) => r.id === out.retake!.id)!) : null;
         return ok({ review, retake_opened: retake, hidden: out.hidden },
-          [`${review.status}: ${review.resolution_note ?? ""}`.trim(), retake ? `A page retake was opened for ${retake.page_url} (${retake.id}).` : "",
+          [`${review.status}: ${review.resolution_note ?? ""}`.trim(), retake ? `A retake was opened, ${aboutWords(retake)} (${retake.id}).` : "",
             `The block is ${out.hidden ? "hidden from the wall" : "on the wall"}.`,
             // On a home, collection, product or cart page: off the wall, and still a part of that step of the store's flow.
             out.review.checks.find((c) => c.code === "flow-step")?.message ?? ""].filter(Boolean).join("\n"));
@@ -293,12 +311,14 @@ export function registerReviewTools(
       description:
         "Staff only. Reviews a person decided, newest first, each with its block (type, text, screenshot URL) and the parts of the block the person marked: " +
         "worked examples of what the team hides, keeps, sends for a retake or retypes, and where in the block they looked. " +
+        "`review.about` says whether the person judged one block, the full page or the whole site. For a page or a site `block` is null: no one block was judged. " +
         "Read a batch before deciding reviews yourself, and judge new blocks the way these were judged; blimp_review_lessons has the rules these decisions add up to, " +
         "and blimp_decision_examples the pages and stores people decided. `regions` hold the marked parts: `pixels` crops the block's screenshot, " +
         "`element` is what the person said it is (" + ELEMENT_KEYS.join(", ") + "), `issue` what is wrong with it (" + ELEMENT_ISSUE_KEYS.join(", ") + "; null when nothing is: the part is then only named), `note` why. " +
         "`with_regions` keeps only reviews that marked a part; `element` and `element_issue` only those that marked such a part. Reviews a person undid are left out. At most 20; page on with `cursor`.",
       inputSchema: z.object({
         action: z.enum(ACTIONS).optional().describe("Only examples of one decision"),
+        about: z.enum(["block", "page", "site"]).optional().describe("Only decisions about one block, about a full page, or about a whole site"),
         issue: z.string().optional().describe(`Only one issue: ${ISSUE_KEYS.join(", ")}`),
         block_type: z.string().optional().describe("Only blocks of one type from blimp_list_taxonomy, e.g. 'hero'"),
         with_regions: z.boolean().default(false).describe("Only reviews where the person marked a part of the block"),
@@ -324,7 +344,9 @@ export function registerReviewTools(
         sql`coalesce(r.resolution_note, '') NOT LIKE 'Undone%'`,
         a.action ? sql`r.action=${a.action}` : null,
         a.issue ? sql`r.issue=${a.issue.trim().toLowerCase()}` : null,
-        a.block_type ? sql`regexp_replace(r.capture_key->>'type', '-part$', '')=${a.block_type.trim().toLowerCase()}` : null,
+        a.about ? sql`r.about=${a.about}` : null,
+        // A page or a site names only a stand-in block: its type is not what was decided.
+        a.block_type ? sql`r.about='block' AND regexp_replace(r.capture_key->>'type', '-part$', '')=${a.block_type.trim().toLowerCase()}` : null,
         a.with_regions ? sql`jsonb_array_length(r.regions) > 0` : null,
         // One part that is both, when both are asked for: a blank badge, not a badge beside a blank image.
         a.element || a.element_issue ? sql`r.regions @> ${sql.json([{ ...(a.element && { element: a.element }), ...(a.element_issue && { issue: a.element_issue }) }])}` : null,
@@ -333,12 +355,12 @@ export function registerReviewTools(
         ORDER BY coalesce(r.resolved_at, r.created_at) DESC, r.id LIMIT ${a.limit} OFFSET ${offset}`;
       const total = (rows[0]?.total as number | undefined) ?? 0;
       const reviews = rows.map(toItem);
-      const blocks = await byIds(sql, reviews.map((r) => r.block_id).filter(Boolean) as string[], origin, false);
+      const blocks = await byIds(sql, reviews.map((r) => (r.about === "block" ? r.block_id : null)).filter(Boolean) as string[], origin, false);
       // In words, what the person did: a flag closed without a hide was kept.
       const outcome = (r: ReviewItem) =>
-        r.status === "applied" ? (r.action === "hide" ? "hidden from the wall" : r.action === "retag" ? `type set to ${r.proposed_type}` : r.action === "keep" ? "kept on the wall" : "page retake done")
-        : r.action === "retake" ? "no retake needed" : "kept as it is";
-      const items = reviews.map((review) => ({ review, block: blocks.find((b) => b.id === review.block_id) ?? null, outcome: outcome(review) }));
+        r.status === "applied" ? (r.action === "hide" ? "hidden from the wall" : r.action === "retag" ? `type set to ${r.proposed_type}` : r.action === "keep" ? "kept on the wall" : `${r.about === "block" ? "retake of this block" : r.about === "page" ? "retake of the full page" : "retake of the whole site"} answered: the page was captured again`)
+        : r.action === "retake" ? "no retake needed" : (r.resolution_note ?? "").startsWith("Sent for a page retake instead.") ? "not hidden: sent for a retake" : "kept as it is";
+      const items = reviews.map((review) => ({ review, block: review.about === "block" ? blocks.find((b) => b.id === review.block_id) ?? null : null, outcome: outcome(review) }));
       const cursor = offset + items.length < total ? encodeCursor(offset + items.length) : null;
       return ok({ items, total, has_more: cursor !== null, cursor },
         [items.length ? `${total} decided reviews; showing ${offset + 1}-${offset + items.length}.` : "No decided reviews match.",
@@ -495,7 +517,7 @@ export function registerReviewTools(
       title: "How people rated store design, to learn from",
       description:
         "Staff only. Each person's latest design rating of each store, newest first: the tier (" + tierNames + "), the strengths and the weak points they ticked " +
-        "(from " + STRENGTH_VALUES.join(", ") + "), and why, in their words (always there for a 4 or a 1). With `anchors`, the stores the team shows as what each tier looks like, " +
+        "(from " + STRENGTH_VALUES.join(", ") + "), and why, in their words (optional; always there for a 4 or a 1 rated before Dec 2026). With `anchors`, the stores the team shows as what each tier looks like, " +
         "best tier first. Read these before blimp_suggest_design_tier and suggest the way the team rates. Tiers 1 and 2 and weak points are for staff: never repeat them to a customer " +
         "or anywhere public. People's ratings only: an agent's suggestion is never an example. At most 20; page on with `cursor`.",
       inputSchema: z.object({

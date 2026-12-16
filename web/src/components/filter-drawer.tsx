@@ -297,7 +297,7 @@ function Group({
       {locked ? (
         <p className="clear-left text-[13px] text-muted-foreground">
           Comes with Pro.{" "}
-          <Link href={access.signedIn ? "/account" : "/account?next=/"} className="font-medium text-link underline-offset-4 hover:underline">
+          <Link href={access.signedIn ? "/account?tab=plan" : "/account?next=/"} className="font-medium text-link underline-offset-4 hover:underline">
             {access.signedIn ? "See plans" : "Start free trial"}
           </Link>
         </p>

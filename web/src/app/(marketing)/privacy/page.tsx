@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/privacy" },
 };
 
-// Plain-language draft, written from what the code does on 9 December 2026:
+// Plain-language draft, written from what the code does on 16 December 2026:
 // the waitlist (welcome/actions.ts), accounts and sessions (server/auth.ts,
 // accounts.ts), two-step sign-in, API keys, boards, follows, the Free plan's
 // view count (server/views.ts), rate limits, Paddle (server/paddle.ts), briefs
@@ -23,7 +23,7 @@ const sections: LegalSection[] = [
     body: (
       <ul>
         <li>We keep what an account needs: your email, how you sign in, your plan, and what you save.</li>
-        <li>We count which blocks you open, to apply the Free plan&apos;s daily limit and to learn which designs are useful.</li>
+        <li>On the Free plan we count which blocks you open, to apply its daily limit and to learn which designs are useful.</li>
         <li>We don&apos;t sell your data, share it for advertising or add you to other lists.</li>
         <li>There are no analytics, ad pixels or tracking cookies on Blimp.</li>
         <li>
@@ -56,7 +56,7 @@ const sections: LegalSection[] = [
         </p>
         <p>
           <strong>When you use the library:</strong> the boards you make and what you save to them, the stores you
-          follow, and which blocks you open on which day. If you create an API key, we keep its name, a fingerprint of
+          follow and, on the Free plan, which blocks you open on which day. If you create an API key, we keep its name, a fingerprint of
           the key and when it was last used.
         </p>
         <p>
@@ -66,9 +66,10 @@ const sections: LegalSection[] = [
         </p>
         <p>
           <strong>When you browse:</strong> our hosting providers keep short-lived server logs, including IP
-          addresses, to keep the site running and secure. To stop abuse of sign-in and of AI features we also count
-          requests against a scrambled form of your email or IP address, and delete those counts after a day. We
-          don&apos;t build profiles from any of this.
+          addresses, to keep the site running and secure. To stop abuse we also count some requests
+          (signing in, joining the waitlist, searching, making boards, asking for a brief, using an API key) against a
+          scrambled form of your email or IP address, or against your account&apos;s or key&apos;s number. We clear old
+          counts out regularly, once they are more than a day old. We don&apos;t build profiles from any of this.
         </p>
       </>
     ),
@@ -83,8 +84,8 @@ const sections: LegalSection[] = [
           ones while you are signing in. None of them tracks you across sites, and none is used for advertising.
         </p>
         <p>
-          Your light or dark theme and a few display choices are saved in your browser&apos;s local storage and never
-          leave your device. Paddle&apos;s checkout runs on the account page and may set its own cookies when you
+          Your light or dark theme, a few display choices and a note that you have seen our welcome questions are saved
+          in your browser&apos;s own storage and never leave your device. Paddle&apos;s checkout runs on the account page and may set its own cookies when you
           pay.
         </p>
       </>
@@ -97,8 +98,8 @@ const sections: LegalSection[] = [
       <ul>
         <li>To sign you in, keep your account secure and give you what your plan includes.</li>
         <li>To keep your boards, follows and alerts, and to apply the Free plan&apos;s daily limit.</li>
-        <li>To learn which designs people open, so we can improve what the library shows.</li>
-        <li>To email you sign-in codes, and to tell you about changes to your account or these terms.</li>
+        <li>To learn which designs people on the Free plan open, so we can improve what the library shows.</li>
+        <li>To email you the codes that sign you in or confirm a change, and to tell you about changes to your account or these terms.</li>
         <li>To email you once when your invite is ready, if you joined the waitlist, and to decide who is invited first.</li>
         <li>To keep the waitlist and sign-in free of spam and abuse.</li>
       </ul>
@@ -113,11 +114,10 @@ const sections: LegalSection[] = [
         <ul>
           <li>
             <strong>Vercel</strong> and <strong>Amazon Web Services</strong> host the site, its server logs and the
-            library&apos;s images.
+            library&apos;s images. Amazon Web Services also delivers our emails.
           </li>
           <li>
-            <strong>Supabase</strong> hosts the database and runs sign-in. It sends our sign-in emails through Amazon
-            Web Services.
+            <strong>Supabase</strong> hosts the database and runs sign-in.
           </li>
           <li>
             <strong>Google</strong> or <strong>GitHub</strong>, only if you choose to sign in with them.
@@ -126,12 +126,13 @@ const sections: LegalSection[] = [
             <strong>Paddle</strong> takes payments, as the seller, and handles invoices and tax.
           </li>
           <li>
-            <strong>Anthropic</strong> writes the design brief when you ask for one. We send it the block&apos;s
-            screenshot and details, and nothing about you.
+            <strong>Anthropic</strong> writes the design brief when you ask for one. We send it the
+            screenshots and details of the block or page, and nothing about you. It also helps us describe and check the
+            pictures in the library.
           </li>
           <li>
             <strong>Voyage AI</strong> helps search understand what you mean. We send it the words you search for, and
-            nothing else about you.
+            nothing else about you. It also reads our descriptions of the library, so they can be searched.
           </li>
         </ul>
         <p>Some of these providers process data outside the European Union.</p>
@@ -143,10 +144,18 @@ const sections: LegalSection[] = [
     title: "How long we keep it",
     body: (
       <ul>
-        <li>Your account, and what you saved in it, stays until you delete it. Deleting it removes them straight away.</li>
+        <li>
+          Your account, and what you saved in it, stays until you delete it. Deleting it removes them straight away. If a
+          paid plan is still set to renew, cancel it first.
+        </li>
+        <li>
+          A little stays after that, without your name or address: items you added to someone else&apos;s board, any store
+          removal request you sent, the type and date of each notice Paddle sent us, and a scrambled fingerprint of your
+          email that lets us confirm the account was deleted.
+        </li>
         <li>A session ends 30 days after you last used it, or at once when you sign out.</li>
         <li>
-          Your waitlist entry stays until you have an account or ask us to remove it. If Blimp never opens to you, we
+          Your waitlist entry stays until you delete your account or ask us to remove it. If Blimp never opens to you, we
           delete the waitlist when the beta ends.
         </li>
         <li>Paddle keeps payment and invoice records for as long as the law requires of it.</li>
@@ -183,9 +192,14 @@ const sections: LegalSection[] = [
         </p>
         <p>
           A public store page can still show people who aren&apos;t the store: reviewers, customers in photo galleries,
-          embedded social posts. We keep the layout, not the people. In reviews, testimonials and customer galleries we
-          blur names, faces and social handles in the screenshots we take, and we don&apos;t store what reviewers wrote,
-          only a short note on how the section is built. Older pictures are blurred when their page is captured again.
+          embedded social posts. We are after the layout, not the people. In the review, testimonial and
+          customer gallery sections our crawler recognises, it blurs names, faces and social handles before it takes a
+          picture, and we keep a short note on how the section is built instead of its text.
+        </p>
+        <p>
+          This isn&apos;t perfect. The blur can miss a name or a face, and the words of a review can still be read in the
+          picture. Pictures taken before we started blurring stay as they were until their page is captured again, and
+          text stored before then may still include what reviewers wrote until we clear it.
         </p>
         <p>
           If you can see yourself in Blimp and want to be removed, write to <Contact subject="I appear in a block" /> with

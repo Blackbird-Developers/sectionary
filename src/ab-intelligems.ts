@@ -151,6 +151,23 @@ function pagesOf(expId: string, config: Obj): AbPageRule[] {
   return pages;
 }
 
+/**
+ * The products a test runs on, as its product targeting lists them: Shopify's product ids (cocofloss's template test,
+ * 14 Dec 2026: [{ query: { key: "productId", type: "productId", value: "4642248360030,…", filter: "includes" } }]).
+ * Null for a test with no product targeting, one that leaves products out, or one whose list names no id.
+ */
+export function chosenProductIds(config: Obj, expId: string): string[] | null {
+  const ids: string[] = [];
+  for (const t of objs(config.experienceProductTargeting).filter((t) => t.experienceId === expId)) {
+    for (const q of queriesOf(t)) {
+      if (!/^productids?$/i.test(str(q.type) ?? str(q.key) ?? '')) return null;
+      if (!/^(?:includes|equals|is|in)$/i.test(str(q.filter) ?? 'includes')) return null;
+      ids.push(...String(q.value ?? '').split(',').map((v) => v.trim()).filter((v) => /^\d{1,20}$/.test(v)));
+    }
+  }
+  return ids.length ? [...new Set(ids)] : null;
+}
+
 const DEVICE = /^(mobile|desktop|tablet)$/i;
 
 /** One condition of an audience rule in plain words; cookies and custom scripts are named, never quoted. */

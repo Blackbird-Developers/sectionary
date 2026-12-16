@@ -49,9 +49,8 @@ after(async () => { await sql?.end(); await local?.stop(); });
 
 const stateOf = async (host: string) => (await sql`SELECT design_tier, design_raters, design_settle, design_strengths, design_check_again_at, design_anchor FROM sites WHERE host = ${host}`)[0];
 
-test("a rating needs a known tier, and a line saying why for a 4 or a 1", async () => {
+test("a rating needs a known tier and known strengths; a line saying why is optional (migration 0048)", async () => {
   await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 5 })), (e: unknown) => e instanceof DesignError && e.status === 400);
-  await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 4 })), /needs a line saying why/);
   await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 3, strengths: ["sparkle"] })), /strengths must come from/);
   await assert.rejects(() => tx((t) => rateIn(t, ana, { host: "nowhere.example", tier: 3 })), (e: unknown) => e instanceof DesignError && e.status === 404);
   assert.equal((await stateOf(hosts[0])).design_tier, null, "nothing was written");
@@ -116,14 +115,15 @@ test("an agent only suggests: the suggestion waits, and a person's rating confir
   const s2 = await asApp(() => suggestIn(sql, { kind: "agent", label: "claude" }, { host: hosts[3], tier: 2, reasons: "A stock theme with nothing changed." }));
   await asApp(() => dismissIn(sql, s2.id));
   assert.equal((await sql`SELECT status FROM design_ratings WHERE id = ${s2.id}`)[0].status, "dismissed");
-  // The database itself refuses an agent's rating, and a 4 without a line saying why. (Each in its own
+  // The database itself refuses an agent's rating; a 4 without a line saying why is allowed since 0048. (Each in its own
   // transaction: PGlite's socket mixes up the error of one bare statement with the next.)
   const refused = async (statement: string) => {
     try { await sql.begin((t) => t.unsafe(statement)); } catch (e) { return (e as { constraint_name?: string }).constraint_name; }
     return null;
   };
   assert.equal(await refused("INSERT INTO design_ratings (subject, host, kind, reviewer_kind, reviewer_label, tier) VALUES ('site', 'x', 'rating', 'agent', 'claude', 3)"), "design_ratings_person_rates");
-  assert.equal(await refused("INSERT INTO design_ratings (subject, host, kind, reviewer_kind, reviewer_label, tier) VALUES ('site', 'x', 'rating', 'person', 'ana', 4)"), "design_ratings_why");
+  assert.equal(await refused("INSERT INTO design_ratings (subject, host, kind, reviewer_kind, reviewer_label, tier) VALUES ('site', 'x', 'rating', 'person', 'ana', 4)"), null);
+  await sql`DELETE FROM design_ratings WHERE host = 'x' AND reviewer_label = 'ana'`;
 });
 
 test("a staff pick marks one block, attributed, and its undo takes the mark off", async () => {

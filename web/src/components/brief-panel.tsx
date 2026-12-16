@@ -14,8 +14,16 @@ const TARGETS: { id: BriefTarget; label: string; hint: string }[] = [
 
 type State = { status: "idle" | "writing" | "done" | "error"; text: string; source: string | null; error?: string };
 
-/** "Copy as brief": Claude turns the block into a prompt or spec, streamed in, one click to copy. */
-export function BriefPanel({ block }: { block: Block }) {
+/** A whole page to brief: a key that changes with the page and viewport, and its blocks in page order. */
+export type BriefPage = { key: string; blockIds: string[] };
+
+/**
+ * "Copy as brief": Claude turns the block, or a whole page (the page viewer's
+ * info panel), into a prompt or spec, streamed in, one click to copy.
+ */
+export function BriefPanel({ block, page }: { block: Block; page?: never } | { block?: never; page: BriefPage }) {
+  const subject = page ? page.key : block.id;
+  const what = page ? "page" : "block";
   const [target, setTarget] = useState<BriefTarget>("claude-code");
   const [state, setState] = useState<State>({ status: "idle", text: "", source: null });
   const [copied, setCopied] = useState(false);
@@ -25,7 +33,7 @@ export function BriefPanel({ block }: { block: Block }) {
   useEffect(() => {
     abort.current?.abort();
     setState({ status: "idle", text: "", source: null });
-  }, [block.id, target]);
+  }, [subject, target]);
   useEffect(() => () => abort.current?.abort(), []);
 
   async function write() {
@@ -38,7 +46,7 @@ export function BriefPanel({ block }: { block: Block }) {
       const res = await fetch("/api/brief", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ blockId: block.id, target }),
+        body: JSON.stringify(page ? { blockIds: page.blockIds, target } : { blockId: block.id, target }),
         signal: ctrl.signal,
       });
       if (!res.ok || !res.body) {
@@ -109,8 +117,8 @@ export function BriefPanel({ block }: { block: Block }) {
       </div>
 
       {state.status === "writing" && !state.text && (
-        <div className="flex flex-col gap-2" aria-live="polite" aria-label="Claude is reading the block">
-          <p className="text-[12px] text-muted-foreground">Claude is reading the screenshot…</p>
+        <div className="flex flex-col gap-2" aria-live="polite" aria-label={`Claude is reading the ${what}`}>
+          <p className="text-[12px] text-muted-foreground">{page ? "Claude is reading the page's sections…" : "Claude is reading the screenshot…"}</p>
           {[90, 70, 80, 55].map((w, i) => (
             <div key={i} className="shimmer h-3 rounded bg-muted" style={{ width: `${w}%` }} />
           ))}
@@ -126,7 +134,7 @@ export function BriefPanel({ block }: { block: Block }) {
         </pre>
       )}
       {state.source === "template" && state.status === "done" && (
-        <p className="text-[11px] text-muted-foreground">Written from the block&apos;s data only: the server has no ANTHROPIC_API_KEY, so Claude did not see the screenshot.</p>
+        <p className="text-[11px] text-muted-foreground">Written from the {what}&apos;s data only: the server has no ANTHROPIC_API_KEY, so Claude did not see {page ? "the screenshots" : "the screenshot"}.</p>
       )}
       {state.error && <p className="text-[12px] text-destructive">{state.error}</p>}
     </div>

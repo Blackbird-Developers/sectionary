@@ -84,7 +84,7 @@ export function ViewLimitPanel({ check, onClose }: { check: ViewCheck; onClose: 
         The Free plan opens {check.limit} blocks a day in full; the count starts again at midnight UTC. Pro shows the whole library in full and adds boards, Copy as brief and the time machine.
       </p>
       <div className="flex flex-wrap justify-center gap-2">
-        <Link href={signedIn ? "/account" : "/account?next=/"} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
+        <Link href={signedIn ? "/account?tab=plan" : "/account?next=/"} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
           {signedIn ? "See plans" : "Sign in"}
         </Link>
         <Button variant="outline" onClick={onClose}>
@@ -109,7 +109,7 @@ export function PreviewNotice() {
       <span className="text-pretty sm:truncate">
         {access.signedIn ? `Your Pro trial has ended, so these are previews. ${opens}, or upgrade to see everything.` : "These are previews. Start a free 7-day Pro trial to see every block in full."}
       </span>
-      <Link href={access.signedIn ? "/account" : "/account?next=/"} className="shrink-0 font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+      <Link href={access.signedIn ? "/account?tab=plan" : "/account?next=/"} className="shrink-0 font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         {access.signedIn ? "Upgrade" : "Start free trial"}
       </Link>
     </p>
@@ -128,7 +128,7 @@ export function ProOnly({ title, children, signedIn, next = "/", action }: { tit
         <Lock aria-hidden className="size-3.5 text-muted-foreground" /> {title}
       </p>
       <p className="text-[13px] text-muted-foreground text-pretty">{children}</p>
-      <Link href={signedIn ? "/account" : `/account?next=${encodeURIComponent(next)}`} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
+      <Link href={signedIn ? "/account?tab=plan" : `/account?next=${encodeURIComponent(next)}`} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
         {action ?? (signedIn ? "See plans" : "Start free trial")}
       </Link>
     </div>

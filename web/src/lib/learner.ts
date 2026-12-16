@@ -47,10 +47,14 @@ export interface Decision {
   comment: string | null;
   note: string | null;
   scope: string;
+  /** What a block review is about (migration 50). Page and site: the block it names is a stand-in, left out of the fields below. Absent: the block. */
+  about?: "block" | "page" | "site";
   host: string;
   url: string;
   pageType: string | null;
   viewport: string;
+  /** How many blocks a hide of a full page or a whole site took off the wall. */
+  covers?: number;
   blockType: string | null;
   top: number | null;
   height: number | null;
@@ -116,6 +120,19 @@ function retakeResult(d: Decision): string {
   return "";
 }
 
+/** What a block review is about, inside a sentence. */
+const ABOUT = { block: "this block", page: "the full page", site: "the whole site" } as const;
+
+/** How a hide or a flag that no longer stands ended, from the note the app closed it with (server/reviews.ts, recapture.ts). */
+function endOf(note: string | null): "undone" | "back" | "retaken" | "recaptured" | "kept" {
+  const said = note ?? "";
+  if (/^Undone\b/.test(said)) return "undone";
+  if (/Brought back by /.test(said)) return "back";
+  if (/^Sent for a page retake instead\./.test(said)) return "retaken";
+  if (/No longer in force:|^Withdrawn|^Closed when /.test(said)) return "recaptured";
+  return "kept";
+}
+
 /** The decision in a few words, the way a person would say it. */
 export function meaning(d: Decision): string {
   const undone = d.status === "rejected";
@@ -127,20 +144,38 @@ export function meaning(d: Decision): string {
     if (verdict) return undone ? `judged the store ${verdict}, then took that back` : `judged the store ${verdict}`;
     return undone ? `flagged ${what}, then dismissed the flag` : `flagged ${what}`;
   }
+  const about = d.about ?? "block";
+  const what = d.scope === "section" ? "every copy of this section in the store" : ABOUT[about];
   if (d.kind === "on-ai") {
-    if (d.status === "rejected") return `overturned an AI ${d.action} (brought it back)`;
-    if (d.status === "applied") return `confirmed an AI ${d.action}${d.action === "retake" ? retakeResult(d) : ""}`;
-    return `looked at an AI ${d.action} and left it ${d.status}`;
+    if (d.status === "applied") return `confirmed an AI ${d.action} of ${what}${d.action === "retake" ? retakeResult(d) : ""}`;
+    if (d.status !== "rejected") return `looked at an AI ${d.action} of ${what} and left it ${d.status}`;
+    if (d.action !== "hide") return `turned down an AI ${d.action} of ${what}`;
+    const end = endOf(d.note);
+    return end === "retaken" ? `sent ${what} for a retake, on an AI's flag` : end === "kept" ? `turned down an AI's flag of ${what} (kept it on the wall)`
+      : end === "recaptured" ? `looked at an AI hide of ${what}, which ended when the page was captured again` : `overturned an AI hide of ${what} (brought it back)`;
   }
   switch (d.action) {
-    case "keep": return undone ? "kept it, then took that back" : "kept it";
-    case "hide": return undone ? "hid it, then brought it back" : d.scope === "section" ? "hid every copy of this section in the store" : "hid it from the wall";
-    case "retake": return undone ? "asked for a page retake, then cancelled it" : d.status === "open" ? "asked for a page retake (waiting)" : `asked for a page retake${retakeResult(d)}`;
+    case "keep": return undone ? `kept ${what}, then took that back` : `kept ${what}`;
+    case "hide": {
+      // A hide not applied is a flag: it asks someone to look, and nothing left the wall.
+      if (d.status === "open") return `flagged ${what} for someone to decide (not hidden)`;
+      if (d.status === "needs_person") return `flagged ${what}, and it waits for a person (not hidden)`;
+      if (!undone) return `hid ${what} from the wall`;
+      const end = endOf(d.note);
+      return end === "retaken" ? `flagged ${what}, and it was sent for a retake (the retake is a decision of its own)`
+        : end === "kept" ? `flagged ${what}, and whoever looked kept it on the wall`
+        : end === "recaptured" ? `hid or flagged ${what}, until the page was captured again`
+        : end === "undone" ? `hid or flagged ${what}, then took that back` : `hid ${what}, then it was brought back`;
+    }
+    case "retake": {
+      const ask = `asked for a retake of ${what}${about === "block" ? " (the crawler captures its page again)" : ""}`;
+      return undone ? `${ask}, then it was cancelled` : d.status === "open" ? `${ask} (waiting)` : `${ask}${retakeResult(d)}`;
+    }
     case "retag": {
       const fix = `corrected the type ${d.previousType ?? "?"} to ${d.proposedType ?? "?"}`;
       return undone ? `${fix}, then undid it` : fix;
     }
-    default: return `${d.action} (${d.status})`;
+    default: return `${d.action} of ${what} (${d.status})`;
   }
 }
 
@@ -172,6 +207,7 @@ const path = (url: string) => { try { const u = new URL(url); return u.pathname 
 /** The text the model reads for one decision (the screenshot goes beside it). */
 export function describe(d: Decision): string {
   const source = d.source ?? "block";
+  const about = d.about ?? "block";
   const share = d.pageHeight && d.height ? ` (${Math.round((d.height / d.pageHeight) * 100)}% of a ${d.pageHeight}px page)` : "";
   const place = d.top != null && d.height != null ? `${d.top}px from the top, ${d.height}px tall${share}` : "position not recorded";
   const lines: (string | null)[] = [
@@ -185,8 +221,11 @@ export function describe(d: Decision): string {
     lines.push(d.url ? `  store ${d.host}, page ${path(d.url)}` : `  store ${d.host}, the whole site`);
   } else {
     lines.push(`  store ${d.host}, ${d.pageType ?? "?"} page ${path(d.url)}${d.viewport ? `, ${d.viewport}` : ""}`);
-    if (source === "block") lines.push(`  block type ${d.blockType ?? "?"}, ${place}`);
-    lines.push(`  cut by: ${d.strategy ?? "?"}${d.capturedAt ? ` · captured ${d.capturedAt.slice(0, 10)}` : ""}${d.settings ? ` · ${d.settings}` : ""}${d.thumbKey ? "" : " · no screenshot"}`);
+    if (source === "block") {
+      lines.push(about === "block" ? `  about: this one block · type ${d.blockType ?? "?"}, ${place}`
+        : `  about: ${ABOUT[about]}, not any one block of it${d.covers ? ` (${d.covers} blocks)` : ""}`);
+    }
+    lines.push(`  cut by: ${d.strategy ?? "?"}${d.capturedAt ? ` · captured ${d.capturedAt.slice(0, 10)}` : ""}${d.settings ? ` · ${d.settings}` : ""}${source === "block" && about !== "block" ? "" : d.thumbKey ? "" : " · no screenshot"}`);
   }
   return lines.filter(Boolean).join("\n");
 }
@@ -339,9 +378,15 @@ const ISSUE_LIST = "blank, whole-page, cut-mid-section, sliver, overlay, low-val
 
 export const LEARN_SYSTEM = `You are the learning half of Blimp's block review. Blimp is a design reference library: a harvester (a Playwright crawler) captures online store pages at desktop (1440px wide) and mobile (390px) width, takes a full-page screenshot, and cuts each page into blocks (sections such as a header, a hero, a product grid), which designers browse on a "wall".
 
-Staff review blocks by hand in the app. For each block they can keep it, hide it from the wall (it stays on its page), ask for a page retake (the harvester captures the page again), or correct its type. They pick an issue from: ${ISSUE_LIST}, and may add a comment. They can undo a decision, which is a signal too: it means the first call was wrong.
+Staff review blocks by hand in the app. For each block they can keep it, hide it from the wall (it stays on its page), ask for a retake, or correct its type. They pick an issue from: ${ISSUE_LIST}, and may add a comment. They can undo a decision, which is a signal too: it means the first call was wrong.
 
 They can mark parts of a block too: a box around what they mean, saying what it is (a button, a popup, a price), what is wrong with it (blank, cut off, overlay, broken) and where it sits on the page. Marked parts are the most precise evidence you get.
+
+Every block review says what it is about, on a line of its own: this one block, the full page, or the whole site. Read it before anything else:
+- About one block: the complaint is about that block only. Its type, place and screenshot are the evidence, and the rest of the page may be fine. A retake of a block still captures its whole page again, because the harvester captures pages, but the block is what has to come out right.
+- About the full page: the reviewer judged the page as a whole. No block is named and no screenshot is sent, so do not blame a section for it.
+- About the whole site: the same for every page of the store. One decision can stand once per page: count it as one opinion about the store.
+A flag is not a hide: it asks someone to look, and what was decided is said with it.
 
 Whole pages are decided as well. A new capture waits in Incoming until staff approve it, reject it or send it for a retake, and a rejection or a retake always says why. Once the crawler has answered a page retake, it says whether it worked: the new capture was approved (it worked) or turned down again (it did not, and you are told why). A retake that did not work means capturing the page the same way again does not fix that cause, which makes a harvester change for it all the more valuable.
 
@@ -356,7 +401,7 @@ You do not review blocks. The team does. Your job is to learn from what the team
 4. Tagger fixes: when people correct a block's type, what the tagger confused and one sentence the tagger's instructions should gain.
 5. Questions: where the team's decisions disagree with each other, or something cannot be told from the evidence. Ask, do not decide.
 
-You get the lessons learned so far and a batch of new decisions, each with its screenshot. Answer with the complete updated lists:
+You get the lessons learned so far and a batch of new decisions, each about one block with that block's screenshot. Answer with the complete updated lists:
 - Keep every existing cause, rule and tagger fix unless the new decisions show it was wrong; reuse its id. Rewrite one when the new evidence sharpens it.
 - new_cases is how many decisions of THIS batch the entry explains (0 if none).
 - examples are the ids of decisions that show it (r:, c: or s: and 8 characters, as given), at most 5, newest first.

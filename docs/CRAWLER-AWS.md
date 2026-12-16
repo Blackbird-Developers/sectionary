@@ -12,7 +12,7 @@ after `npm run` on a computer. The workflow (`.github/workflows/crawler.yml`)
 does three things:
 
 1. It builds the image of the commit (`ops/crawler/Dockerfile`), unless ECR
-   already has it.
+   already has it, as it does soon after a merge ([After a merge](#after-a-merge)).
 2. It starts the `sectionary-crawler` task in the `sectionary` cluster with your
    command.
 3. It prints the command's output as it comes, and fails when the command fails.
@@ -30,7 +30,9 @@ does three things:
 | The import, into the database | `import ../data` |
 | Retakes, from plan to import | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
-| The day's A/B tests pass, then a capture of each new test, pinned versions included (`docs/AB-PINNING.md`) | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture --pin` |
+| The day's A/B tests pass, then a capture of each new test, pinned versions included (`docs/AB-PINNING.md`) | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture --pin && ab-broken` |
+| Picture the tests people answered "Can picture" on /review/ab, on the pages they gave (after the day's pass) | `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes` |
+| Blimp's own "Can't picture" answer on /review/ab for the tests a capture found cannot show (`docs/AB-PINNING.md`) | `ab-broken` |
 | What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
 
@@ -50,7 +52,7 @@ does three things:
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
   - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
-    `ab-describe`, `retake-run` and `retake-dispatch` run in `platform/`.
+    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `name-pages`, `retake-run` and `retake-dispatch` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -70,10 +72,43 @@ stops a crawl. The pages in flight finish first. ECS waits two minutes at most,
 then ends the task, and the stores still running go back in line at the next
 start.
 
+## After a merge
+
+A merge into `main` that changes what goes into the crawler's image (the
+workflow's `paths`) builds the image and registers it as the newest revision of
+`sectionary-crawler`. It starts no crawl and runs no command. Nobody has to run
+the workflow for it.
+
+- **Page retakes use it from then on.** Wait for the merge's Crawler run to end
+  green before you retake a page to try a fix. A retake run that is already
+  going keeps its image, and takes the pages sent while it goes.
+- **The dispatcher does not.** It keeps the image it was set up with until
+  `bash crawler-setup.sh` runs again (Setting it up, step 6). Do that after a
+  change to `retake-dispatch`.
+- **A migration goes in before the merge** (`cd platform && npm run
+  db:migrate`). Nothing here waits for it. The web app refuses to start on a
+  database that lacks a migration, and ECS rolls it back; the crawler has no such
+  check. Three cases to know:
+  - merged code that reads or writes a new table or column: every retake fails
+    from the minute the image is registered until the migration runs;
+  - a column added in `platform/src/schema.ts` to a table the importer writes
+    (`sites`, `pages`, `captures`, `blocks`, `capture_diffs`) is enough, even if
+    no crawler code uses it: every insert names all the columns in that file;
+  - the web deploy failing for a missing migration does not stop the crawler's
+    image. The two workflows do not wait for each other.
+
+  To put it right, run the migration and press Try again on the failed retakes.
+- **Merges build one at a time.** When several wait, only the newest is built,
+  and GitHub shows the ones it skipped as cancelled.
+- **The last image registered is the one retakes use.** Running an old Crawler
+  run again (Re-run jobs) therefore puts its older code back. Run the workflow on
+  `main` (`crawl --report` will do) to return to the newest.
+
 ## Instant retakes
 
-Pressing **Retake page** in the review queue (or **Retake** in Incoming) starts
-the retake in AWS at once. Nobody runs a command for it.
+Pressing **Retake this block** or **Retake the full page** in a review (or
+**Retake** in Incoming) starts the retake in AWS at once. Either way the crawler
+captures the whole page; `block_reviews.about` says which it was asked for. Nobody runs a command for it.
 
 1. The retake review opens, and the database queues a job for its page
    (migration 0035, the trigger on `block_reviews`).
@@ -99,6 +134,9 @@ under 1 to upload and import) and then follows the typical retake of late.
 
 - **It follows the same rules** as `retakes`: a page whose retakes did not fix
   it twice waits for a person, and the job says so instead of capturing it.
+- **A failed retake is never tried again by itself.** It stays in the Failed
+  list in Retakes until someone presses Try again, asks for a retake of that
+  page again, or closes it. A store that refuses the crawler refuses it again.
 - **A run that stops answering** (no heartbeat for 3 minutes, or its task
   stopped) is closed by the dispatcher, and its pages fail with a note. Try
   again queues them anew.
@@ -207,12 +245,12 @@ are done, which failed and which wait. The captures stay on the computer.
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
-  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` (Setting it up, step
-    7). The task gets it only while the repository variable
+  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` and `name-pages`
+    (Setting it up, step 7). The task gets it only while the repository variable
     `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
     not start at all, so the key goes in first and the variable after, and to
     take it out the variable goes off first (Setting it up, step 7). Without
-    it, `ab-describe` sends nothing, says so, and does not fail.
+    it, both send nothing, say so, and do not fail.
 - **The image** is `ops/crawler/Dockerfile`, and
   `ops/crawler/Dockerfile.dockerignore` says what goes into it.
   `src/crawler-image.test.ts` checks that it holds every file the commands
@@ -249,7 +287,7 @@ roles, security groups and file systems.
    store and no database.
 5. **Carry the computer's queue over** before the first crawl (above).
 6. **Instant retakes.** Once the Crawler workflow has run on a commit with the
-   retake code (any command, `crawl --report` will do), run
+   retake code (a merge, or any command: `crawl --report` will do), run
    `bash crawler-setup.sh` again. It makes the role and the service
    `sectionary-retake-dispatch` on that image. Migration 0035 must be applied
    first (`cd platform && npm run db:migrate`).
@@ -280,13 +318,17 @@ roles, security groups and file systems.
 - **Instant retakes:** the dispatcher is always on, at 0.25 vCPU and 1 GB:
   about 14 dollars a month with its public address. Each retake run is a crawler task for a few
   minutes, about 1 cent a page.
+- **Claude, for `name-pages`:** what a page is when its address and title do
+  not say (about us, landing page, legal). Sonnet 5.5, about a third of a cent
+  a page, once per page. It runs by itself after a site retake that looked for
+  new pages; `name-pages --dry-run` prints the price and sends nothing.
 - **Claude, for `ab-describe`:** Opus 5.5, at 4 dollars a million tokens in and
   20 out, comes to a few cents a version. The first run, over the versions of
   the tests live now, is a few dollars; after that only new and changed
   versions are sent, cents a day. Each run prints its tokens and about what
   they cost, and sends 100 versions at most (`--limit`).
 - **The rest is small:** ECR keeps the last 10 images, about 1.5 GB each, and
-  the logs are kept 30 days.
+  the one the dispatcher runs (tagged `dispatch`). The logs are kept 30 days.
 
 ## Who runs it
 

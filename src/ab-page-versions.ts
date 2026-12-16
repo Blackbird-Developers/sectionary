@@ -13,8 +13,9 @@
 // only where a store allows them. The people on the page are blurred before its picture, as in the capture's own
 // (src/people-blur.ts). Each visit counts against the store's visits for the day, as a pinned visit does (PinRun).
 //
-// A template test is pictured only where the page it runs on can be told: the home page for the home page's template.
-// A page or product template runs on the pages that use it, which nothing read so far names (left for later).
+// A template test is pictured only where the page it runs on can be told: the home page for the home page's template;
+// a page or product template on the page its rules name, such as one of the chosen products whose pages the tests pass
+// finds (src/ab-products.ts, cocofloss's product template, 14 Dec 2026).
 import type { BrowserContext, Page } from 'playwright';
 import { mkdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -87,6 +88,29 @@ export const samePageAddress = (a: string, b: string): boolean => {
   }
 };
 
+/** Where each kind of template lives in a Shopify store's addresses: a product template on /products/<handle>. */
+const TEMPLATE_HOME: Record<string, string> = { product: 'products', collection: 'collections', page: 'pages', blog: 'blogs', article: 'blogs' };
+
+/** The first page a test's rules name exactly that a template of this kind can show on, or null. */
+export function templatePage(rules: AbExperiment['pages'], type: string, host: string, origin = `https://${host}`): string | null {
+  const under = TEMPLATE_HOME[type];
+  for (const r of rules) {
+    if ((r.on !== 'path' && r.on !== 'url') || r.match !== 'equals') continue;
+    const url = addressOf(r.value, host, origin);
+    if (!url) continue;
+    const path = new URL(url).pathname.toLowerCase();
+    if (under ? path.startsWith(`/${under}/`) : path !== '/') return url;
+  }
+  return null;
+}
+
+/** The page with Shopify's ?view=<template>. */
+const withView = (page: string, view: string) => {
+  const u = new URL(page);
+  u.searchParams.set('view', view);
+  return u.href;
+};
+
 /**
  * Whether a test's versions are other pages, and which: the page it runs on and each version's address; or a few
  * words on why not. Two to four versions, one kind of page change, none of prices, shipping or an offer (never shown).
@@ -135,14 +159,17 @@ function planOf(e: AbExperiment, host: string, origin: string): PagePlan | { not
     const shows = (v: AbExperiment['variations'][number]) => v.changes.find((c): c is Extract<AbChange, { kind: 'template' }> => c.kind === 'template');
     const types = new Set(e.variations.map((v) => shows(v)?.template ?? null).filter(Boolean));
     if (e.variations.some((v) => shows(v) && shows(v)!.view === undefined)) return { note: 'a template test read before the template\'s name was kept: left for the next pass' };
-    // Only the home page's template has one page to show it on.
-    if (types.size !== 1 || !types.has('index')) return { note: `a ${[...types].join(', ') || 'page'} template runs on the pages that use it, which cannot be told yet` };
+    if (types.size !== 1) return { note: `a test of ${[...types].join(' and ') || 'no'} templates at once is left alone` };
+    const type = [...types][0] as string;
+    // The home page's template shows on the home page; any other on the pages that use it, where the test's rules name one.
+    const page = type === 'index' ? home : templatePage(e.pages, type, host, origin);
+    if (!page) return { note: `a ${type} template runs on the pages that use it, and the test names none of them` };
     return {
       kind,
-      page: home,
+      page,
       versions: e.variations.map((v) => {
         const view = shows(v)?.view ?? null;
-        return { id: v.id, url: view ? `${home}?view=${encodeURIComponent(view)}` : home, original: !view };
+        return { id: v.id, url: view ? withView(page, view) : page, original: !view };
       }),
     };
   }

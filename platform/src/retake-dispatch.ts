@@ -3,7 +3,9 @@
 //   - closes a retake run that stopped answering (no heartbeat for three minutes): its unfinished jobs fail;
 //   - when a job is queued and no run is going, opens one and starts the sectionary-crawler task (its newest
 //     revision, which the Crawler workflow registers) with `retake-run --run <id>`, in the crawler's network;
-//   - when a run's task stops before it has started working, closes the run, saying why.
+//   - when a run's task stops before it has started working, closes the run, saying why;
+//   - once it is past 02:00 UTC (LATER_HOUR_UTC), starts the retakes left for later before then (migration 0047): they
+//     join the queue like any other, so the night's retakes go in one run.
 // The app never starts anything in AWS itself: it has no AWS role. The database is the only thing the two share.
 //
 //   npm run retake-dispatch              every 5 seconds, until it is stopped
@@ -15,8 +17,8 @@
 import { DescribeTasksCommand, ECSClient, RunTaskCommand } from "@aws-sdk/client-ecs";
 import { resolve } from "node:path";
 import postgres from "postgres";
-import { captureSeconds, ESTIMATE } from "../../web/src/lib/retake-progress.ts";
-import { closeStaleRuns, finishRun, liveRun, noteQueued, openRun, queuedCount, setJobs, setRunTask } from "../../web/src/server/retake-jobs.ts";
+import { captureSeconds, ESTIMATE, LATER_HOUR_UTC } from "../../web/src/lib/retake-progress.ts";
+import { closeStaleRuns, finishRun, lastNightly, liveRun, noteQueued, openRun, queuedCount, setJobs, setRunTask, startLater } from "../../web/src/server/retake-jobs.ts";
 
 type Sql = postgres.Sql;
 
@@ -63,6 +65,8 @@ export type Look = "idle" | "running" | "started" | "busy" | "start-failed" | "c
 /** One look: close what stopped, and start a run when retakes are queued and none is going. */
 export async function look(sql: Sql, start: Starter, state: TaskState, now = Date.now()): Promise<Look> {
   if (await closeStaleRuns(sql)) return "closed-stale";
+  // The nightly start: queues their jobs (the trigger on block_reviews), so this look or the next starts a run for them.
+  await startLater(sql, lastNightly(new Date(now), LATER_HOUR_UTC));
   const live = await liveRun(sql);
   if (live) {
     // A task that stops before its first heartbeat (no image, no room, a crash at start) never closes its run itself.

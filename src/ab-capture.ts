@@ -27,6 +27,21 @@
 //                         pictured yet, a test tried today or given up too, within the same limits a day; every check of
 //                         every visit is run and written down, none stops the run, and the run ends with a table of
 //                         them all. Nothing is kept, no try is spent; the visits count against each store's day.
+//   --asked <file>        only the tests a person answered "Can picture" on /review/ab (Ben, 10 Dec 2026), each on the page
+//                         the answer gives, with the answer's words as hints to the block: the file platform's
+//                         `npm run ab-asked -- --out <file>` writes (src/ab-capture-plan.ts planAsked). Pinned as --pin pins, within
+//                         the same limits a day; an answer gets its own tries on its page, even where guessing gave up.
+//                         A redirect (its versions are other pages) is pictured page by page from the page it runs on.
+//                         An answer that names the part the reviewer clicked pictures that part (src/ab-pin-visit.ts
+//                         placeOfPart). With the reviewer's own pictures and ANTHROPIC_API_KEY set, they are fetched
+//                         from the private bucket the file names, and Claude finds the part from them when none was
+//                         clicked, and checks Blimp's pictures against them before anything is kept (src/ab-claude.ts).
+//                         Each ledger line names the answer (`answer`) and Claude's check (`check`), and platform's
+//                         `npm run ab-outcomes` keeps them for the card.
+//   --no-claude           with --asked: Claude never looks, even with a key.
+//                         With --pin, a test whose every change aims at a part of the page that is not on it (src/ab-targets.ts:
+//                         the store changed the page after the test was made) gets no pinned visit; its ledger line says so
+//                         (`target`), and platform's `npm run ab-broken` writes Blimp's answer on /review/ab from it.
 //   --preview-bar "<css>" with --pin: one more name for the testing tool's preview bar, hidden before each pinned
 //                         picture (repeat it for more). When a pinned page's bar could not be removed, the run ends
 //                         with a FLAG listing what on the page may be the bar: its selector goes here, then into
@@ -48,14 +63,17 @@
 // above press, and no visit for a test once its versions are pictured.
 import { chromium, type Browser } from 'playwright';
 import { captureBrowser } from './capture-browser.js';
-import { appendFile, mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { claudeLooks, type ClaudeLooks } from './ab-claude.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AbExperiment, AbObservation } from '../web/src/contracts/ab-tests.js';
 import type { Manifest } from '../web/src/contracts/manifest.js';
-import { AB_CAPTURE_LIMITS, judgeCapture, pageTests, picturableTests, pinnableTests, plainHost, planCaptures, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
+import { AB_CAPTURE_LIMITS, judgeCapture, pageTests, picturableTests, pinnableTests, plainHost, planAsked, planCaptures, readAsked, visitsToday, worthKeeping, type CaptureAsk, type CaptureTry, type KnownPage, type Shot } from './ab-capture-plan.js';
 import { PIN_STOPPED, PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
+import { AB_TARGET_RECHECK_DAYS } from './ab-targets.js';
 import { buildIndex } from './build-index.js';
 import { LOCK_TOUCH_MS, dropLock, takeLock, touchLock } from './crawl-lock.js';
 import { capturePage, DEFAULT_CAPTURE, pageSlug, pageType, type CaptureOptions, type PageResult } from './capture-page.js';
@@ -80,11 +98,15 @@ type Options = {
   interact: boolean;
   pin: boolean;
   survey: boolean;
+  /** ab-capture --asked: the file of "Can picture" answers (platform/src/ab-asked.ts). */
+  asked: string | null;
   bar: string[];
+  /** --no-claude: Claude never looks at the reviewers' pictures. */
+  noClaude: boolean;
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false, survey: false, bar: [] };
+  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false, survey: false, asked: null, bar: [], noClaude: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--pass') o.pass = argv[++i];
@@ -102,6 +124,15 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--interact') o.interact = true;
     else if (a === '--pin') o.pin = true;
     else if (a === '--survey') o.survey = o.pin = true;
+    else if (a === '--no-claude') o.noClaude = true;
+    else if (a === '--asked') {
+      o.asked = argv[++i] ?? '';
+      o.pin = true;
+      if (!o.asked) {
+        console.error('--asked needs the file of answers that npm run ab-asked -- --out <file> wrote.');
+        process.exit(1);
+      }
+    }
     else if (a === '--preview-bar') {
       const name = (argv[++i] ?? '').trim();
       if (!name) {
@@ -114,6 +145,10 @@ function parseArgs(argv: string[]): Options {
       console.error(`Unknown option ${a}. See the top of src/ab-capture.ts.`);
       process.exit(1);
     }
+  }
+  if (o.asked && o.survey) {
+    console.error('--asked and --survey do not go together: a survey is about the tests nobody answered.');
+    process.exit(1);
   }
   if (o.bar.length && !o.pin) {
     console.error('--preview-bar goes with --pin.');
@@ -222,7 +257,7 @@ export async function settleCapture(input: { out: string; staging: string; day: 
   const lines = judgeCapture(
     ask,
     r
-      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned |page )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits }
+      ? { status: r.status, reason: r.reason, blocks: r.blocks, notes: r.lines.filter((l) => /A\/B (?:pinned |page )?versions:/.test(l)).map((l) => l.trim()), shots: m ? shotsOf(m) : [], visits: r.pinnedVisits, targets: r.abTargets, checks: r.abChecks }
       : { status: 'failed', reason: input.error, blocks: 0, notes: [], shots: [] },
     input.when,
   );
@@ -247,6 +282,38 @@ export async function settleCapture(input: { out: string; staging: string; day: 
   return { lines, kept, dir: kept ? dest : null };
 }
 
+// ---- The reviewers' pictures (ab-capture --asked) -----------------------------------
+
+/** The private bucket the answers file names (platform/src/ab-asked.ts picturesBucket), else AB_PICTURES_BUCKET. */
+export const picturesBucketOf = (file: unknown): string =>
+  (file && typeof file === 'object' && typeof (file as { picturesBucket?: unknown }).picturesBucket === 'string' ? (file as { picturesBucket: string }).picturesBucket : '') ||
+  process.env.AB_PICTURES_BUCKET?.trim() || 'sectionary-ab-pictures-944851228389';
+
+/**
+ * The pictures of the tests asked for, fetched into `dir`, by their key. One that cannot be fetched is left out (the
+ * test is pictured as without it) and said so; nothing stops the run.
+ */
+async function fetchPictures(asks: CaptureAsk[], bucket: string, dir: string): Promise<Map<string, string>> {
+  const keys = [...new Set(asks.flatMap((a) => a.tests.flatMap((t) => (t.pictures ?? []).map((p) => p.key))))];
+  const files = new Map<string, string>();
+  if (!keys.length) return files;
+  await mkdir(dir, { recursive: true });
+  const s3 = new S3Client({ region: process.env.AB_PICTURES_REGION || process.env.AWS_REGION || 'eu-west-1' });
+  for (const key of keys) {
+    try {
+      const got = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+      const bytes = got.Body ? await got.Body.transformToByteArray() : null;
+      if (!bytes?.length) throw new Error('empty');
+      const file = path.join(dir, key.replace(/[^a-z0-9.-]+/gi, '_'));
+      await writeFile(file, bytes);
+      files.set(key, file);
+    } catch (e) {
+      console.log(`  a reviewer's picture could not be fetched (${key}): ${(e as Error).name}`);
+    }
+  }
+  return files;
+}
+
 // ---- The run ---------------------------------------------------------------------
 
 const BROWSER_GONE = /browser:|has been closed|Target closed|Browser closed|disconnected|crashed/i;
@@ -265,17 +332,25 @@ async function main(): Promise<void> {
   const polite = await Politeness.fromConfig();
   const ledger = path.join(o.out, 'ab-captures.jsonl');
   const tries = await readLines<CaptureTry>(ledger);
+  // ab-capture --asked: the answers, and only the stores they are about.
+  const askedFile = o.asked ? JSON.parse(await readFile(o.asked, 'utf8')) : null;
+  const asked = askedFile ? readAsked(askedFile) : null;
+  if (asked) observations = observations.filter((x) => asked.some((a) => a.host === plainHost(x.host)));
   const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && (pinnableTests(x).length || pageTests(x).length))).map((x) => plainHost(x.host)))];
   const known = await knownPages(o.out, hosts);
   // Each store's tests as the pass read them, for the pages of a test whose versions are other pages.
   const testsOf = new Map(observations.flatMap((x) => (x.reading?.experiments ?? []).map((e) => [`${plainHost(x.host)} ${e.id}`, e] as const)));
   // Product and collection pages for stores Blimp has none of (catalogPages); a dry run visits nothing, so it has none.
-  if ((o.pin || o.survey) && !o.dryRun) {
+  // An asked run goes to the pages its answers give: no catalogue pages are looked up for it.
+  if ((o.pin || o.survey) && !o.dryRun && !asked) {
     const more = await catalogPages(polite, observations, known);
     known.push(...more);
     if (more.length) console.log(`Catalogue pages found for ${new Set(more.map((k) => k.host)).size} store(s): ${more.length}.`);
-  } else if (o.pin || o.survey) console.log('Dry run: no catalogue pages looked up, so tests that run only on product or collection pages Blimp never captured show as on no page.');
-  const plan = planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
+  } else if ((o.pin || o.survey) && !asked) console.log('Dry run: no catalogue pages looked up, so tests that run only on product or collection pages Blimp never captured show as on no page.');
+  const plan = asked
+    ? planAsked({ observations, known, tries, asked, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, at: new Date().toISOString() })
+    : planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
+  if (asked) console.log(`Answered "Can picture": ${asked.length} test(s), from ${o.asked}.`);
 
   const c = plan.counts;
   console.log(`A/B captures ${day}, from ${passFile}: ${plan.asks.length} page(s) to capture, for ${plan.asks.reduce((n, a) => n + a.tests.length, 0)} test(s).`);
@@ -283,6 +358,7 @@ async function main(): Promise<void> {
     c.pictured && `${c.pictured} pictured already`,
     c.today && `${c.today} tried today`,
     c.givenUp && `${c.givenUp} tried ${AB_CAPTURE_LIMITS.tries} times (given up)`,
+    c.broken && `${c.broken} broken on the store (the part of the page they change is not on it; looked for again after ${AB_TARGET_RECHECK_DAYS} days)`,
     c.nowhere && `${c.nowhere} on no page where the capture would picture it`,
     c.later && `${c.later} left for the next run`,
   ].filter(Boolean);
@@ -321,6 +397,10 @@ async function main(): Promise<void> {
   const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out: staging, styles: o.styles, clips: o.clips, sliders: o.sliders, product: o.product, play: o.play, interact: o.interact, abVersions: true, abPin: o.pin, abPinBar: o.bar.length ? o.bar : undefined };
   // The run's pinned visits: what each store has left today, and whether a failed safety check stopped them all.
   const pinRun = new PinRun(AB_CAPTURE_LIMITS.pinnedVisitsPerStore, visitsToday(tries, day), o.survey);
+  // The reviewers' pictures, fetched once, only when Claude will look at them.
+  const claude: ClaudeLooks | null = asked && !o.noClaude ? claudeLooks() : null;
+  const pictureFiles = claude ? await fetchPictures(plan.asks, picturesBucketOf(askedFile), path.join(tmp, 'ab-pictures')) : new Map<string, string>();
+  if (asked) console.log(claude ? `Claude looks at the reviewers' pictures: ${pictureFiles.size} fetched.` : `Claude does not look at the reviewers' pictures (${o.noClaude ? '--no-claude' : 'no ANTHROPIC_API_KEY'}).`);
 
   // One browser for the run, replaced when it dies. Playwright's own Ctrl+C handling is off: it would kill the browser under the page in flight.
   let browser: Browser | null = null;
@@ -369,7 +449,15 @@ async function main(): Promise<void> {
     const pinned = ask.tests.filter((t) => t.pinned).map((t) => t.experimentId);
     // A test whose versions are other pages, as the day's pass read it (src/ab-page-versions.ts).
     const paged = ask.tests.filter((t) => t.pages).map((t) => testsOf.get(`${ask.host} ${t.experimentId}`)).filter((e): e is AbExperiment => !!e);
-    const pin = o.pin && (pinned.length || paged.length) ? { run: pinRun, tests: pinned, pages: paged } : undefined;
+    // A person's words for a test (ab-capture --asked), as hints to its block.
+    const hints = Object.fromEntries(ask.tests.filter((t) => t.hints?.length).map((t) => [t.experimentId, t.hints!]));
+    // The part a person clicked, and their pictures as fetched (ab-capture --asked).
+    const parts = Object.fromEntries(ask.tests.filter((t) => t.part).map((t) => [t.experimentId, t.part!]));
+    const pictures = Object.fromEntries(ask.tests
+      .map((t) => [t.experimentId, (t.pictures ?? []).flatMap((p) => (pictureFiles.has(p.key) ? [{ versionId: p.versionId, file: pictureFiles.get(p.key)! }] : []))] as const)
+      .filter(([, list]) => list.length));
+    const given = { ...(Object.keys(hints).length ? { hints } : {}), ...(Object.keys(parts).length ? { parts } : {}), ...(Object.keys(pictures).length ? { pictures, claude } : {}) };
+    const pin = o.pin && (pinned.length || paged.length) ? { run: pinRun, tests: pinned, pages: paged, ...given } : undefined;
     // Pinning stopped earlier in the run, and the page was asked for nothing else: not visited at all.
     if (pin && pinRun.stopped && pinned.length + paged.length === ask.tests.length) {
       const when = new Date();

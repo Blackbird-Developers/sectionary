@@ -61,7 +61,7 @@ const sections: LegalSection[] = [
         <p>
           The screenshots are ours: captures of public web pages, shown for reference and comparison. We don&apos;t host
           any store&apos;s code, images or files. Alongside each screenshot we keep the text that section showed, so it
-          can be searched. Every block names the store and links to the page it came from.
+          can be searched; for reviews and customer galleries we keep a short note on the layout instead. Every block names the store and links to the page it came from.
         </p>
         <p>
           The designs, logos, photos and trademarks you see belong to their owners. Brand names identify a store; they

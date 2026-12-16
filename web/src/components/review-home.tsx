@@ -5,12 +5,12 @@ import { ChevronRight } from "lucide-react";
 import { RetakeWatcher } from "@/components/retake-watcher";
 import { stepCards, useReviewNumbers } from "@/components/review-frame";
 import { cn } from "@/lib/utils";
-import { AREA_ORDER, AREAS, blocksTile, designTile, mineTile, sitesTile, STEP_ORDER, type ReviewArea, type StepCard } from "@/lib/review-steps";
+import { abTile, AREA_ORDER, AREAS, blocksTile, designTile, incomingTile, mineTile, sitesTile, STEP_ORDER, type ReviewArea, type StepCard } from "@/lib/review-steps";
 
 /**
- * /review: pick what to review (lib/review-steps.ts). Four tiles, each with how much waits in it and what to do
- * next. Blocks opens on its first step, Incoming; the others open their own screen. Every screen behind a tile has
- * a way back here.
+ * /review: pick what to review (lib/review-steps.ts). Six tiles (AREA_ORDER), each with how much waits in it and
+ * what to do next; each opens its own screen, with a way back here. Blocks has no tile: a block is reviewed from
+ * inside its site's review, or in Fix blocks, a tab of Sites. Incoming (new captures to approve) and Retakes have their own.
  */
 export function ReviewHome() {
   const numbers = useReviewNumbers(true);
@@ -18,7 +18,10 @@ export function ReviewHome() {
   const failedTile = (key: string, card: StepCard): StepCard => (card.loading && numbers.failed.has(key) ? { count: null, sub: "", next: "The number could not be loaded.", act: false } : card);
   const tiles: Record<ReviewArea, StepCard> = {
     blocks: blocksTile(STEP_ORDER.map((k) => steps[k])),
-    sites: failedTile("sites", sitesTile(numbers.sites ? { open: numbers.sites.open, retakes: numbers.sites.retakes } : null)),
+    incoming: incomingTile(steps.incoming),
+    sites: failedTile("sites", sitesTile(numbers.sites && numbers.counts ? { open: numbers.sites.open, blocks: numbers.counts.open + numbers.counts["ai-unsure"] } : null)),
+    retakes: failedTile("counts", steps.retakes),
+    ab: failedTile("ab", abTile(numbers.ab ? { open: numbers.ab.open, all: numbers.ab.all } : null)),
     design: failedTile("design", designTile(numbers.design ? { rate: numbers.design.rate, second: numbers.design.second, settle: numbers.design.settle } : null)),
     mine: failedTile("mine", mineTile(numbers.mine)),
   };

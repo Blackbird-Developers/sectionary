@@ -1,5 +1,5 @@
 import { database, limited, pgArray } from "@/server/db";
-import { blockJoins, blockWhere, LIVE, UUID, withColours, type BlockFilters } from "@/server/blocks";
+import { blockJoins, blockWhere, LIVE, replacementFor, UUID, withColours, type BlockFilters } from "@/server/blocks";
 import { searchBlocks, type ExtraWhere } from "@/server/search";
 import { latestPages, STORE_SHOWN, TIER_ORDER, toStore } from "@/server/sites";
 import { designFields } from "@/lib/design-rating";
@@ -108,6 +108,12 @@ function toMcpBlock(r: Record<string, unknown>, origin: string, full: boolean): 
   };
 }
 
+/** The id itself, or for a block a newer capture of its page replaced, the block now in its place (server/blocks.ts replacementFor). */
+async function liveId(id: string): Promise<string> {
+  const now = await replacementFor(id);
+  return now && now !== "gone" ? now.id : id;
+}
+
 export async function byIds(sql: Sql, ids: string[], origin: string, full: boolean): Promise<McpBlock[]> {
   if (!ids.length) return [];
   const rows = await sql`SELECT ${MCP_COLUMNS(sql)} FROM ${blockJoins(sql)} WHERE b.id=ANY(${pgArray(ids)}::uuid[])`;
@@ -174,9 +180,13 @@ export async function findBlocks(s: BlockSearch): Promise<{ items: McpBlock[]; t
   return { items: rows.map((r) => toMcpBlock(r, s.origin, s.full)), total, hasMore: s.offset + rows.length < total };
 }
 
+/**
+ * One block by id, at its page's live capture. The id of a block a newer capture of its page replaced
+ * (migration 0045) gives the block now in its place, under its own id; one with nothing in its place is not found.
+ */
 export async function getBlock(id: string, origin: string): Promise<McpBlock | null> {
   if (!UUID.test(id)) return null;
-  const [block] = await byIds(database(), [id], origin, true);
+  const [block] = await byIds(database(), [await liveId(id)], origin, true);
   return block ?? null;
 }
 
@@ -262,7 +272,7 @@ export async function libraryFacts(): Promise<{
   const [pageTypes, platforms, [counts]] = await Promise.all([
     sql`SELECT type AS value, count(*)::int AS n FROM pages WHERE live_capture_id IS NOT NULL GROUP BY type ORDER BY n DESC`,
     sql`SELECT platform AS value, count(*)::int AS n FROM sites WHERE platform IS NOT NULL AND ${STORE_SHOWN(sql)} GROUP BY platform ORDER BY n DESC`,
-    limited(sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved'`),
+    limited(sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM pages p JOIN blocks b ON b.capture_id=p.live_capture_id`),
   ]);
   return {
     pageTypes: pageTypes.map((r) => ({ value: String(r.value), pages: Number(r.n) })),
@@ -328,9 +338,11 @@ export type Similar = { source: McpBlock; basis: "embedding" | "section"; items:
  * recommended, the same as the wall and search leave it out. The source block
  * itself may be hidden: it was asked for by id.
  */
-export async function similarBlocks(id: string, limit: number, origin: string): Promise<Similar | null> {
-  if (!UUID.test(id)) return null;
+export async function similarBlocks(asked: string, limit: number, origin: string): Promise<Similar | null> {
+  if (!UUID.test(asked)) return null;
   const sql = database();
+  // A replaced block's id stands for the block now in its place (migration 0045).
+  const id = await liveId(asked);
   const [me] = await sql`SELECT b.id, b.viewport, b.block_type, b.type_hint, b.background, b.width, b.height, p.type AS page_type,
       s.host, s.platform, b.embedding IS NOT NULL AS has_vector
     FROM ${blockJoins(sql)} WHERE b.id=${id}`;

@@ -549,9 +549,12 @@
     }
   }
 
-  /* Popups on <dialog> (components/ui/dialog.tsx): a short rise, the backdrop fades. */
+  /* Popups on <dialog> (components/ui/dialog.tsx): a short rise, the backdrop fades.
+     `backwards`, never `both`: an animation that holds its end keeps `translate` and `scale` on the popup for good,
+     and everything position: fixed inside it (a Select's list) is then placed from the popup's corner instead of the
+     window's. On a wide screen the list of page names opened outside the popup, where nobody could see it. */
   .dialog-in[open] {
-    animation: dialog-in 220ms var(--ease-out-expo) both;
+    animation: dialog-in 220ms var(--ease-out-expo) backwards;
   }
   .dialog-in[open]::backdrop {
     animation: palette-fade 220ms ease-out both;

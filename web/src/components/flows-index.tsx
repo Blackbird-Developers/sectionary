@@ -7,6 +7,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { StoreIcon } from "@/components/store-icon";
 import { Stack } from "@/components/site-profile";
+import { CartThumbVeil } from "@/components/cart-cover";
 import { cn } from "@/lib/utils";
 import { loadFlowPage, loadFlowSummaries } from "@/lib/load-blocks";
 import { PAGE_TYPE_LABEL } from "@/lib/blocks";
@@ -290,6 +291,7 @@ function FlowRow({ summary }: { summary: FlowSummary }) {
                 style={{ aspectRatio: `1 / ${THUMB_RATIO}` }}
               >
                 {page && <Stack src={page.desktop ?? page.mobile} blocks={blocks} ratio={THUMB_RATIO} />}
+                {page && step.type === "cart" && <CartThumbVeil />}
               </span>
               <span className={cn("truncate text-center text-[10px]", page ? "text-foreground" : "text-muted-foreground")}>
                 {PAGE_TYPE_LABEL[step.type]}
