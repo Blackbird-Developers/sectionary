@@ -7,6 +7,30 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-16 (afternoon) · Ben (with Claude): what the first A/B run showed
+
+**The first run started from the site worked end to end** (9 tests, 20 minutes):
+1 pictured, 1 in part, 5 missed, 2 no longer live. Three faults were ours:
+
+- **A store that moved** (Lane A). cocofloss.com's pages now open on cocolab.com,
+  and a version's page was refused there as another address. Where the same path
+  opens on another site, the versions are now asked for on that site
+  (`movedTo`, `planAt` in `src/ab-page-versions.ts`). One page sent on to another
+  page is still refused.
+- **A page rule we could not read** (Lanes A and C). Gruns' "does not start with
+  /a/" made the test look absent everywhere. Now `not-starts-with` and
+  `not-ends-with` are read by the crawler and the site.
+- **The blur of people** (Lane A). A heading such as "Real Customers, Real
+  Results" over an empty section made the blur take the whole page around it, and
+  with it the product's photo and plan names (Hydrant). It now stays inside the
+  heading's own section, or the one right under it (`src/people-blur.ts`).
+- **The card's words** (Lane C). "The test does not run on that page" and "the
+  store sent Blimp to another page" replace "could not picture it".
+- To go live: the merge alone, which builds the crawler and the site. No
+  migration, nothing in CloudShell. Then Hydrant and Cocofloss want a new try.
+- Not done: Craft Mix's original page sent us to the new one, cause unknown.
+  Gruns' change is inside the menu, which the crawler does not open.
+
 ## 2026-12-16 (morning) · Ben (with Claude): A/B pictures, now or later
 
 **"Can picture" starts the crawler by itself.** Until now an answer waited

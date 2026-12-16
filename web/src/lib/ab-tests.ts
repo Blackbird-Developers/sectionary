@@ -193,7 +193,7 @@ export function pathOf(value: string): string {
   const at = v.indexOf("/");
   return trimSlash(at < 0 ? "/" : v.slice(at));
 }
-const NEGATIVE = new Set(["not-equals", "not-contains"]);
+const NEGATIVE = new Set(["not-equals", "not-contains", "not-starts-with", "not-ends-with"]);
 
 /** Whether one rule holds for the page: true, false, or null when its address cannot tell. */
 function ruleHolds(rule: AbPageRule, url: URL, pageType: string): boolean | null {
@@ -216,6 +216,8 @@ function ruleHolds(rule: AbPageRule, url: URL, pageType: string): boolean | null
     case "contains": case "not-contains": holds = value !== "" && subject.includes(value); break;
     case "starts-with": holds = subject.startsWith(value); break;
     case "ends-with": holds = subject.endsWith(value); break;
+    case "not-starts-with": holds = value !== "" && subject.startsWith(value); break;
+    case "not-ends-with": holds = value !== "" && subject.endsWith(value); break;
     default: return null; // a pattern ("matches") from a store's configuration is never run here
   }
   return NEGATIVE.has(rule.match) ? !holds : holds;
@@ -355,6 +357,8 @@ function ruleWords(rule: AbPageRule): string {
     case "ends-with": return `Pages ending in “${value}”`;
     case "contains": return `Pages with “${value}” in the address`;
     case "not-contains": return `Pages without “${value}” in the address`;
+    case "not-starts-with": return `Every page but those under ${rule.on === "path" ? value : path}`;
+    case "not-ends-with": return `Pages not ending in “${value}”`;
     default: return "Pages matching a pattern";
   }
 }

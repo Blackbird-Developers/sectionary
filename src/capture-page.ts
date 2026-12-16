@@ -29,7 +29,7 @@ import { AB_VERSION_LIMITS, readTests, renderVersions, watchTestScripts, type Cr
 import { bothWidths, findTargets, lookForTargets, type TargetCheck } from './ab-targets.js';
 import { blockTestReports, type TestReports } from './ab-guard.js';
 import { BAR_SCAN, barCandidates, pinViewports, readLooks, type BlockLook } from './ab-pin.js';
-import { pagePlan, pageVersions, type CrawlerAbPage } from './ab-page-versions.js';
+import { movedTo, pagePlan, pageVersions, planAt, type CrawlerAbPage } from './ab-page-versions.js';
 import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
 import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
@@ -1077,8 +1077,11 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     // A test whose versions are other pages (src/ab-page-versions.ts): each version's page, its first screen, opened by its
     // own address with the testing tool kept off, at the widths the test runs at.
     for (const test of opts.abPin ? pin?.pages ?? [] : []) {
-      // On the page as asked for: its own site (www or not, the host the store's home page lands on).
-      const plan = pagePlan(test, host, [u.hostname], u.origin);
+      // On the page as asked for: its own site (www or not, the host the store's home page lands on), or the site the
+      // store has moved to, where this width's capture of the same page has just landed.
+      const read = pagePlan(test, host, [u.hostname], u.origin);
+      const site = movedTo(url, r.finalUrl);
+      const plan = site && !('note' in read) ? planAt(read, u.hostname, site) : read;
       if (!pinViewports(test).includes(vp)) continue;
       if ('note' in plan) {
         result.lines.push(`  ${vp} A/B page versions: ${plan.note}`);

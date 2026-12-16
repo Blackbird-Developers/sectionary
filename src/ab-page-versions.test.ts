@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbChange, AbExperiment } from '../web/src/contracts/ab-tests.js';
 import { templateView } from './ab-intelligems.js';
-import { addressOf, pagePlan, samePageAddress } from './ab-page-versions.js';
+import { addressOf, movedTo, pagePlan, planAt, samePageAddress } from './ab-page-versions.js';
 
 const experiment = (versions: AbChange[][], over: Partial<AbExperiment> = {}): AbExperiment => ({
   id: 'e1', name: 'Test', type: 'redirect', toolType: 'redirect', preview: false, pages: [],
@@ -23,6 +23,27 @@ test('an address a test names: a whole address or a path of the store, never a w
   for (const word of ['rmktest', '', null, 'javascript:alert(1)', '/cart', 'https://x.test/account/orders']) assert.equal(addressOf(word, 'x.test'), null, String(word));
   assert.equal(samePageAddress('https://www.x.test/pages/a/', 'https://x.test/pages/a'), true);
   assert.equal(samePageAddress('https://x.test/?view=b', 'https://x.test/'), false);
+});
+
+test('a store that moved to another address: its pages are asked for there, a redirect of one page is not a move', () => {
+  // Cocofloss, 16 Dec 2026: the same page, on cocolab.com.
+  const asked = 'https://cocofloss.com/products/delightful-mint-cocofloss';
+  assert.equal(movedTo(asked, 'https://cocolab.com/products/delightful-mint-cocofloss'), 'https://cocolab.com');
+  assert.equal(movedTo('http://x.test/pages/a/?ref=1', 'https://www.y.test/pages/a?ref=1'), 'https://www.y.test');
+  assert.equal(movedTo(asked, 'https://www.cocofloss.com/products/delightful-mint-cocofloss'), null, 'www is no move');
+  assert.equal(movedTo(asked, 'https://cocolab.com/'), null, 'another page of the new site');
+  assert.equal(movedTo('https://www.craftmix.com/pages/variety-bundle', 'https://www.craftmix.com/products/variety-pack'), null);
+  assert.equal(movedTo(asked, 'about:blank'), null);
+  const plan = pagePlan(experiment([[{ kind: 'template', template: 'product', view: null }], [{ kind: 'template', template: 'product', view: 'floss-refresh' }]], {
+    type: 'theme', pages: [{ on: 'path', match: 'equals', value: '/products/delightful-mint-cocofloss' }],
+  }), 'cocofloss.com');
+  assert.ok('versions' in plan);
+  assert.deepEqual(planAt(plan, 'cocofloss.com', 'https://cocolab.com').versions.map((v) => v.url),
+    ['https://cocolab.com/products/delightful-mint-cocofloss', 'https://cocolab.com/products/delightful-mint-cocofloss?view=floss-refresh']);
+  // An address the test gives in full on the old host moves too; one on a site of the store's beside it stays.
+  const lp = pagePlan(experiment([[], [redirect('https://www.x.test/pages/a', 'https://get.x.test/b')], [redirect('/pages/a', '/pages/c')]]), 'x.test');
+  assert.ok('versions' in lp);
+  assert.deepEqual(planAt(lp, 'x.test', 'https://y.test').versions.map((v) => v.url), ['https://y.test/pages/a', 'https://get.x.test/b', 'https://y.test/pages/c']);
 });
 
 test('a redirect: its "from" page, the page itself for the version that sends nowhere, the destination for the others', () => {

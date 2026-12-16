@@ -187,6 +187,12 @@ test("a run's outcome in plain words, with what to do next", () => {
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes"), true).line, /the part you clicked/);
   assert.match(runWords(run("skipped", "audience: visitors from IE only")).line, /only for some shoppers/);
   assert.match(runWords(run("not-pictured", "anything", "no-match")).line, /did not match yours/);
+  // The first run on real stores, 16 Dec 2026, as its reasons were written down: these three fell to "could not picture it".
+  const gruns = "desktop A/B versions: a test that needs the tool to show its versions left alone; desktop A/B pinned versions: a test that does not run on this page";
+  assert.deepEqual(runWords(run("not-pictured", gruns)), { line: "The test does not run on that page.", fix: "Pick a page it runs on." });
+  const sentOn = (n: number) => `desktop A/B page versions: ${n} page(s) of 2 versions (redirect), 2 visits; version 1: the page opened another address (/products/variety-pack)`;
+  assert.match(runWords(run("not-pictured", sentOn(0))).line, /sent Blimp to another page each time/);
+  assert.match(runWords({ ...run("not-pictured", sentOn(1)), outcome: "partly" }).line, /^Only some versions were pictured: .* another page\.$/);
 });
 
 test("a finished test keeps its answer and pictures, and has no links", () => {

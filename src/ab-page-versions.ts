@@ -88,6 +88,41 @@ export const samePageAddress = (a: string, b: string): boolean => {
   }
 };
 
+/**
+ * The site a store has moved to, when the page asked for opened there: the same path and query on another host
+ * (cocofloss.com's pages open on cocolab.com, 16 Dec 2026). Null where the page opened as asked, and where it opened
+ * another page: that is not the store's move but a redirect of that page.
+ */
+export function movedTo(asked: string, landed: string): string | null {
+  try {
+    const from = new URL(asked);
+    const to = new URL(landed);
+    if (!/^https?:$/.test(to.protocol) || plain(from.hostname) === plain(to.hostname)) return null;
+    const there = new URL(from.href);
+    there.protocol = to.protocol;
+    there.host = to.host;
+    return samePageAddress(there.href, to.href) ? to.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A plan at the site its store has moved to (movedTo): every address on the old host is asked for on the new one, so
+ * the new site's robots.txt is the one read. An address on another host of the store's (get.<store>) stays.
+ */
+export function planAt(plan: PagePlan, from: string, site: string): PagePlan {
+  const to = new URL(site);
+  const here = (address: string) => {
+    const u = new URL(address);
+    if (plain(u.hostname) !== plain(from)) return address;
+    u.protocol = to.protocol;
+    u.host = to.host;
+    return u.href;
+  };
+  return { ...plan, page: here(plan.page), versions: plan.versions.map((v) => ({ ...v, url: here(v.url) })) };
+}
+
 /** Where each kind of template lives in a Shopify store's addresses: a product template on /products/<handle>. */
 const TEMPLATE_HOME: Record<string, string> = { product: 'products', collection: 'collections', page: 'pages', blog: 'blogs', article: 'blogs' };
 
@@ -231,7 +266,8 @@ async function visitPage(input: PageInput, k: number, file: string): Promise<{ v
     // The page itself, never where it sent the browser on (another redirect, a country's store).
     if (!samePageAddress(page.url(), url)) {
       let where = page.url();
-      try { where = new URL(page.url()).pathname; } catch { /* as it is */ }
+      // With its site when that is what differs: the path alone reads as the page asked for.
+      try { const u = new URL(page.url()); where = `${plain(u.hostname) === plain(new URL(url).hostname) ? '' : u.hostname}${u.pathname}`; } catch { /* as it is */ }
       return { visited: true, width: 0, height: 0, title: '', error: `the page opened another address (${where.slice(0, 120)})` };
     }
     await input.hooks.people(page);
