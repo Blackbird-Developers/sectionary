@@ -144,7 +144,8 @@ export async function recordPlan(sql: postgres.Sql, plan: RetakePlanResult): Pro
  * each gets what to look for, the store's pages it has already, so the crawler captures only new ones, and the
  * templates of its collection and product pages, so it takes no new one built the same way. A template is the number
  * Shopify's newer themes put in every section's id (shopify-section-template--27844559667294__main), which the blocks
- * keep (blocks.element_id); other stores' pages name none, and the crawler compares only among the pages it finds.
+ * keep (blocks.element_id); other stores' pages name none, and the crawler compares how the pages are built instead,
+ * reading a few of the store's own again for it (src/discover.ts, buildOf).
  * `pages` is what pagesToPlan read; the planned pages are changed in place.
  */
 export async function addExplore(q: Q, pages: readonly PageToPlan[], planned: RetakePlanPage[]): Promise<number> {

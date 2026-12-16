@@ -3,6 +3,7 @@
 // Every request goes through the politeness rules, and the final list is
 // filtered by robots.txt (Shopify's default disallows /cart, /checkout and
 // /account, so those drop out on third-party stores).
+import { load } from 'cheerio';
 import { Politeness, PoliteError, type Lane } from './polite.js';
 import { LOCALE_PREFIX, pageSlug, pageType } from './capture-page.js';
 
@@ -120,8 +121,10 @@ export const EXPLORE_LIMITS: Record<Explore, { collections: number; products: nu
  * How many candidate pages one retake reads as plain HTML before it chooses (checkPage, one request each, paced like
  * every other): enough to look past a few pages on a template the store has, few enough to stay light on the store.
  * After three in a row the store would not answer, it stops asking and goes by the addresses alone.
+ * Of those, `ownMax` at most are pages the store has here already, `ownBeside` for one folder of its addresses: read to
+ * tell whether a new page is built like them, on a store whose pages name no template.
  */
-export const EXPLORE_CHECKS = { max: 20, refusedInARow: 3 };
+export const EXPLORE_CHECKS = { max: 20, refusedInARow: 3, ownMax: 6, ownBeside: 2 };
 /**
  * The store's sitemap: at most this many files (the bot page says three), and from each this many entries, and this
  * many of them products. Entries cost no request, and the ones the store has already are only left out later
@@ -311,8 +314,9 @@ export type PageKind = 'product' | 'collection' | 'page' | 'home' | 'other';
  * home page, a login or the cart); unchecked: the store did not answer a plain request (often a bot wall that lets
  * a browser in), so its address decides. `strong`: the HTML says what the page is (Shopify's own page type, og:type,
  * structured data); otherwise the kind is a guess from its links.
+ * `build`: how a page that names no template is built (buildOf).
  */
-export type PageCheck = { state: 'ok' | 'gone' | 'unchecked'; kind: PageKind | null; strong: boolean; template: string | null; reason?: string };
+export type PageCheck = { state: 'ok' | 'gone' | 'unchecked'; kind: PageKind | null; strong: boolean; template: string | null; build?: readonly string[] | null; reason?: string };
 
 /** Shopify names every page's kind in its analytics meta: {"page":{"pageType":"collection",…}}. */
 const SHOPIFY_KIND: Record<string, PageKind> = { home: 'home', index: 'home', product: 'product', collection: 'collection', 'list-collections': 'collection', page: 'page' };
@@ -332,6 +336,42 @@ export function templateOf(html: string): string | null {
     if (named.length) return `body:${named.join(' ')}`;
   }
   return null;
+}
+
+/**
+ * When two pages that name no template count as built the same way: the share of the style names on either that are on
+ * both. Measured on saved pages of seven stores (16 Dec 2026). One template: two products of berkshirenerds.store share
+ * 1.00, ouraring.com's two charging cases 0.94, two of aplos.world 0.82. Different ones: a coat and a gift card of
+ * whistles.com 0.48, two rings of ouraring.com 0.20, a ring and a charging case 0.11. A page taken as a landing page
+ * needs more: two campaigns put together from one set of sections may still be two designs.
+ */
+export const SAME_BUILD = { share: 0.8, landing: 0.9, leastNames: 40, leastText: 200 };
+
+/**
+ * How a page is built, for stores whose pages name no template (Next.js, Nuxt, Squarespace, a store's own code): the
+ * names of the styles used between its header and its footer, each once. Two products shown by the same code use the
+ * same ones whatever their words and pictures. Null when the HTML holds too little of the page to say (an empty shell
+ * that a script fills in later looks the same for every page).
+ */
+export function buildOf(html: string): string[] | null {
+  const $ = load(html);
+  $('script, style, noscript, template, svg, iframe, header, footer, nav').remove();
+  const main = $('main').first();
+  const page = main.find('*').length > 15 ? main : $('body');
+  const names = new Set<string>();
+  page.find('[class]').each((_, el) => {
+    // A number in a name is often the product's own (post-4711), not the template's.
+    for (const name of ($(el).attr('class') ?? '').split(/\s+/)) if (name) names.add(name.replace(/\d{3,}/g, '#'));
+  });
+  if (names.size < SAME_BUILD.leastNames || page.text().replace(/\s+/g, ' ').trim().length < SAME_BUILD.leastText) return null;
+  return [...names].sort();
+}
+
+/** Whether two pages are built the same way (SAME_BUILD). */
+export function sameBuild(a: readonly string[], b: readonly string[], share: number = SAME_BUILD.share): boolean {
+  const other = new Set(b);
+  const both = a.filter((name) => other.has(name)).length;
+  return both > 0 && both / (a.length + b.length - both) >= share;
 }
 
 const metaContent = (html: string, property: string): string | null => {
@@ -392,7 +432,8 @@ export async function checkPage(polite: Politeness, url: string, lane: Lane): Pr
   if (NEVER.has(t) || /^\/password(\/|$)/.test(final.pathname)) { await drop(); return { state: 'gone', ...none, reason: `sends visitors to ${final.pathname}` }; }
   let html: string;
   try { html = (await r.text()).slice(0, PAGE_BYTES); } catch (e) { return { state: 'unchecked', ...none, reason: (e as Error).message.split('\n')[0].slice(0, 80) }; }
-  return { state: 'ok', ...readPage(html, final) };
+  const read = readPage(html, final);
+  return { state: 'ok', ...read, build: read.template ? null : buildOf(html) };
 }
 
 export type Picked = { urls: string[]; checks: number; gone: number; sameTemplate: number; moved: number; blind: boolean };
@@ -403,21 +444,41 @@ export type Picked = { urls: string[]; checks: number; gone: number; sameTemplat
  * asked for (a "Landing pages" retake never takes a product grid); and a collection or product on a template the store
  * has already (`knownTemplates`, from its earlier captures) or one just taken is left out, so no two are built the same
  * way. Landing pages are never compared by template: page builders put very different pages on one template.
+ * A page that names no template is compared by how it is built (buildOf) with those taken and with the store's own
+ * pages in the same folder (`known`), landing pages too: an address like /store/accessories/... does not say "product",
+ * so ouraring.com's two charging cases were both taken as landing pages (15 Dec 2026).
  * Order of the checks: sure collections, products, landing pages, then the links that may be collections.
  */
 export async function pickChecked(
   r: Ranked,
-  o: { explore: Explore; knownTemplates?: readonly string[]; check: (url: string) => Promise<PageCheck>; stopping?: () => boolean; max?: number },
+  o: { explore: Explore; knownTemplates?: readonly string[]; known?: readonly string[]; check: (url: string) => Promise<PageCheck>; stopping?: () => boolean; max?: number },
 ): Promise<Picked> {
   const limits = EXPLORE_LIMITS[o.explore];
   const room: Record<Slot, number> = { collection: limits.collections, product: limits.products, landing: limits.landing };
   const picked: Record<Slot, string[]> = { collection: [], product: [], landing: [] };
   const templates = new Set(o.knownTemplates ?? []);
+  const builds: (readonly string[])[] = [];
   const tried = new Set<string>();
   const max = o.max ?? EXPLORE_CHECKS.max;
   const out: Picked = { urls: [], checks: 0, gone: 0, sameTemplate: 0, moved: 0, blind: false };
   let refused = 0;
   const full = (s: Slot) => picked[s].length >= room[s];
+  // The store's own pages beside a new one (/store/accessories/a for /store/accessories/b), read the first time they matter.
+  const folder = (url: string) => { try { const u = new URL(url); return bare(u.hostname) + u.pathname.replace(/\/+$/, '').replace(/[^/]*$/, '').toLowerCase(); } catch { return ''; } };
+  const own = new Map<string, string[]>();
+  for (const url of o.known ?? []) if (/\/[^/]+\/$/.test(folder(url))) own.set(folder(url), [...(own.get(folder(url)) ?? []), url]);
+  let ownRead = 0;
+  const readBeside = async (url: string) => {
+    const beside = own.get(folder(url)) ?? [];
+    own.delete(folder(url));
+    for (const mine of beside.slice(0, EXPLORE_CHECKS.ownBeside)) {
+      if (ownRead >= EXPLORE_CHECKS.ownMax || out.checks >= max || o.stopping?.()) return;
+      ownRead += 1;
+      out.checks += 1;
+      const { build } = await o.check(mine);
+      if (build) builds.push(build);
+    }
+  };
   const queue: [Slot, Candidate][] = [
     ...r.collection.filter((c) => c.sure).map((c): [Slot, Candidate] => ['collection', c]),
     ...r.product.map((c): [Slot, Candidate] => ['product', c]),
@@ -447,6 +508,12 @@ export async function pickChecked(
     if (slot !== 'landing' && res.template) {
       if (templates.has(res.template)) { out.sameTemplate += 1; continue; }
       templates.add(res.template);
+    }
+    const build = res.template ? null : res.build;
+    if (build) {
+      await readBeside(c.url);
+      if (builds.some((b) => sameBuild(b, build, slot === 'landing' ? SAME_BUILD.landing : SAME_BUILD.share))) { out.sameTemplate += 1; continue; }
+      builds.push(build);
     }
     if (slot !== want) out.moved += 1;
     picked[slot].push(c.url);

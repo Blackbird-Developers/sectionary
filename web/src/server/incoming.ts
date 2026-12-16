@@ -65,10 +65,9 @@ export async function incomingSummary(): Promise<IncomingSummary> {
   ]);
   // They rebuild by themselves after an approval; a server restarted since then picks the list up again here.
   if (behind > 0) rebuildDesignSoon();
-  const runs: IncomingRun[] = rows.map((r) => ({ run: r.run as string, pages: r.pages, stores: r.stores, problems: r.problems, unsure: r.unsure, clean: r.clean, since: iso(r.since)!, overdue: r.overdue }));
-  const sum = (key: "pages" | "problems" | "unsure" | "clean" | "overdue") => runs.reduce((n, r) => n + r[key], 0);
-  const retaken = rows.reduce((n, r) => n + (r.retaken as number), 0);
-  return { waiting: sum("pages"), problems: sum("problems"), unsure: sum("unsure"), clean: sum("clean"), retaken, oldest: runs[0]?.since ?? null, overdue: sum("overdue"),
+  const runs: IncomingRun[] = rows.map((r) => ({ run: r.run as string, pages: r.pages, stores: r.stores, problems: r.problems, unsure: r.unsure, clean: r.clean, retaken: r.retaken, since: iso(r.since)!, overdue: r.overdue }));
+  const sum = (key: "pages" | "problems" | "unsure" | "clean" | "retaken" | "overdue") => runs.reduce((n, r) => n + r[key], 0);
+  return { waiting: sum("pages"), problems: sum("problems"), unsure: sum("unsure"), clean: sum("clean"), retaken: sum("retaken"), oldest: runs[0]?.since ?? null, overdue: sum("overdue"),
     overdueDays: OVERDUE_DAYS, runs, designBehind: behind as number };
 }
 

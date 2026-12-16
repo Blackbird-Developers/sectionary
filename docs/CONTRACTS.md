@@ -216,7 +216,9 @@ The crawler has no database, so recipes reach it in two files, both
   `known` (the store's page addresses, never captured again) and
   `knownTemplates` (its collection and product pages' templates, as
   `shopify:<id>` from the section ids its blocks keep), so the crawler takes
-  no new collection or product built on one of them (src/discover.ts).
+  no new collection or product built on one of them (src/discover.ts). On a
+  store whose pages name no template the crawler compares how the new pages are
+  built, with each other and with a few of the `known` ones, read again as HTML.
 - A recipe book (`RecipeBook`), written by `npm run recipes -- --out FILE` and
   read by `npm run crawl -- --recipes FILE`: each store's recipe for every page
   (`pageType` null) and per page type, the page type's on top. It never holds

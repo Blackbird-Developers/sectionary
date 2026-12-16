@@ -1,7 +1,8 @@
 // npm test (web): what a page is called (lib/page-names.ts). No database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isPageName, nameFromAddress, nameOf, PAGE_NAMES, pageLabel, asPage, asPageInWords, whyLeftOut } from "../lib/page-names.ts";
+import { isPageName, nameFromAddress, nameOf, PAGE_NAMES, PAGE_TYPE_LABEL, pageLabel, asPage, asPageInWords, whyLeftOut } from "../lib/page-names.ts";
+import { PAGE_TYPES } from "./mcp/shape.ts";
 
 const at = (url: string, title: string | null = null, type = "other") => nameFromAddress({ url: `https://${url}`, type, title });
 
@@ -78,7 +79,10 @@ test("labels, and the pages that start unticked", () => {
   assert.equal(pageLabel({ type: "other", name: "about" }), "About us");
   assert.equal(pageLabel({ type: "other" }), "Other");
   assert.equal(pageLabel({ type: "collection", name: null }), "Collection");
-  assert.equal(pageLabel({ type: "search" }), "search");
+  assert.equal(pageLabel({ type: "collection-list" }), "Shop", "/store of ouraring.com read \"collection-list\" on its card");
+  assert.equal(asPage({ type: "collection-list" }), "Shop page");
+  for (const type of PAGE_TYPES) assert.ok(PAGE_TYPE_LABEL[type], `the type ${type} has a name`);
+  assert.equal(pageLabel({ type: "wishlist" }), "wishlist", "a type nobody named yet");
   assert.equal(asPage({ type: "page", name: "landing" }), "Landing page");
   assert.equal(asPage({ type: "other", name: "about" }), "About us page");
   assert.equal(asPageInWords({ type: "other", name: "faq" }), "help and FAQ page");

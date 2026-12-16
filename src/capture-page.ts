@@ -16,6 +16,7 @@ import { MENU_LIMITS, openedMenuLinks } from './menu-links.js';
 import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
+import { takePagePicture } from './page-picture.js';
 import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, clipAction, recordClips, recordSliderClips, type RawClip } from './clips.js';
 import { encodeClip } from './clip-encode.js';
 import { TIME_WARP_SCRIPT, setPageRate } from './time-warp.js';
@@ -631,42 +632,11 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       await page.waitForTimeout(800);
     }
 
-    const fullFile = `${vp}.jpg`;
-    const fullPath = path.join(pageDir, fullFile);
-    // A JPEG cannot be taller than 65,535 pixels. An endless listing at phone
-    // sharpness (2x) gets there at about 32,000 CSS pixels and used to come out
-    // as an empty file. Cut such pages off at the limit instead.
-    const maxCssHeight = Math.floor(65_000 / VIEWPORTS[vp].deviceScaleFactor);
-    let fullHeight = Math.min(collected.docHeight, maxCssHeight);
-    const written = async () => (await stat(fullPath).catch(() => null))?.size || 0;
-    // The full-page picture without what floats over it (chat bubbles, discount
-    // tabs, dialogs and their backdrops). A header pinned to the top stays.
     if (recipe?.recheckOverlays) await dismissOverlays(page, false);
+    // What is pinned at the top of the page is found now.
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
     // Again, for what loaded since (the clips' scrolling, a widget that arrived late).
     if (people) counted(await blurPeople(page).catch(() => null));
-    try {
-      // Always clipped to the viewport's width: a full-page shot is as wide as the
-      // document scrolls, so one marquee or slider sticking out to the right
-      // (vegamour.com, 3 Dec 2026: 6754px wide instead of 2880) shrank the page into
-      // the left of a mostly empty picture. The height is measured now, after the
-      // lazy content above has loaded, and still stops at the JPEG limit.
-      const docHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => collected.docHeight);
-      fullHeight = Math.min(Math.max(docHeight, VIEWPORTS[vp].height), maxCssHeight);
-      await page.screenshot({
-        path: fullPath,
-        fullPage: true,
-        type: 'jpeg',
-        quality: opts.quality,
-        clip: { x: 0, y: 0, width: VIEWPORTS[vp].width, height: fullHeight },
-      });
-      if (!(await written())) throw new Error('empty screenshot');
-    } catch {
-      await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
-      fullHeight = VIEWPORTS[vp].height;
-    }
-    await page.evaluate(restorePinned).catch(() => {});
-    if (!(await written())) return { ok: false, status, error: 'screenshot-failed', ms: Date.now() - t0 };
 
     await mkdir(path.join(pageDir, 'blocks'), { recursive: true });
     const blocks: CapturedBlock[] = [];
@@ -709,6 +679,36 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       }
     }
     net.stop();
+
+    // The picture of the whole page, after the blocks' own: a section that only loads once it is on screen has loaded
+    // by now (it used to be an empty stretch on this picture while its block was fine: onceuponafarm.com, skims.com).
+    // Taken in parts (src/page-picture.ts), from the top of the page, without what floats over it (chat bubbles,
+    // discount tabs, dialogs and their backdrops). A header pinned to the top stays.
+    const fullFile = `${vp}.jpg`;
+    const fullPath = path.join(pageDir, fullFile);
+    const written = async () => (await stat(fullPath).catch(() => null))?.size || 0;
+    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+    await page.waitForTimeout(400);
+    if (recipe?.recheckOverlays) await dismissOverlays(page, false);
+    await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
+    // Once more, for what only loaded while the blocks were taken.
+    if (people) counted(await blurPeople(page).catch(() => null));
+    let fullHeight = VIEWPORTS[vp].height;
+    try {
+      const { width, height, deviceScaleFactor: scale } = VIEWPORTS[vp];
+      // A JPEG cannot be taller than 65,535 pixels. An endless listing at phone sharpness (2x) gets there at about
+      // 32,000 CSS pixels and used to come out as an empty file. Such a page is cut off at the limit instead.
+      const picture = await takePagePicture(page, { path: fullPath, width, scale, least: height, most: Math.floor(65_000 / scale), quality: opts.quality, refs: collected.blocks.map((b) => b.ref) });
+      if (!(await written())) throw new Error('empty screenshot');
+      fullHeight = picture.height;
+      // Where the blocks sit on this picture: what loaded late moved those under it down since they were cut.
+      for (const b of blocks) Object.assign(b, picture.places[b.ref]);
+    } catch {
+      await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
+    }
+    await page.evaluate(restorePinned).catch(() => {});
+    if (!(await written())) return { ok: false, status, error: 'screenshot-failed', ms: Date.now() - t0 };
+
     // A/B tests (src/ab-versions.ts): where the page holds every version of a live content test, a picture of each
     // changed block in each version, made here by switching the test's classes, then the page as the tool left it.
     // After the block pictures and before anything that changes the page. A failure never fails the page.
