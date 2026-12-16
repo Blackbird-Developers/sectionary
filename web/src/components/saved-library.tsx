@@ -117,7 +117,7 @@ export function SavedLibrary() {
               {access.signedIn
                 ? "Saving comes with Pro. What you have already saved stays here, readable and shareable."
                 : "Sign in to save blocks and sites. New accounts get Pro free for 7 days."}{" "}
-              <Link href={access.signedIn ? "/account" : "/account?next=/boards"} className="font-medium text-link underline-offset-4 hover:underline">
+              <Link href={access.signedIn ? "/account?tab=plan" : "/account?next=/boards"} className="font-medium text-link underline-offset-4 hover:underline">
                 {access.signedIn ? "See plans" : "Start free trial"}
               </Link>
             </span>
@@ -127,7 +127,7 @@ export function SavedLibrary() {
           <p className="text-[12px] text-destructive">
             {error}
             {gate && (
-              <Link href={gate === "SIGN_IN_REQUIRED" ? "/account?next=/boards" : "/account"} className="ml-1 text-link underline-offset-4 hover:underline">
+              <Link href={gate === "SIGN_IN_REQUIRED" ? "/account?next=/boards" : "/account?tab=plan"} className="ml-1 text-link underline-offset-4 hover:underline">
                 {gate === "SIGN_IN_REQUIRED" ? "Sign in" : "See plans"}
               </Link>
             )}

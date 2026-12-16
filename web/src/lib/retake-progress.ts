@@ -23,9 +23,11 @@ export type RetakeJob = {
   etaAt: string | null;
   finishedAt: string | null;
   updatedAt: string;
+  /** A failed one whose retake is still open: nothing tries it again by itself, a person can (Try again). False on any other ended one. */
+  again?: boolean;
 };
 
-/** What GET /api/reviews/retakes answers: the jobs on their way and those that ended lately, and how long one takes. */
+/** What GET /api/reviews/retakes answers: the jobs on their way, those that ended lately and the failed ones that can be tried again, and how long one takes. */
 export type RetakeStatus = { jobs: RetakeJob[]; typicalSeconds: number | null; now: string };
 
 /**
@@ -89,9 +91,38 @@ export function timeLeft(seconds: number): string {
   return `about ${Math.round(seconds / 60)} min left`;
 }
 
+/**
+ * The new pages a done retake captured besides its own page, when it looked for them (a site retake's reach, on its home
+ * page): read from the note the run leaves ("Also captured 7 of 7 new pages; …", exploreNote in
+ * platform/src/retake-run.ts, whose tests hold the two together). 0 when it looked for none or captured none.
+ */
+export function newPagesOf(job: Pick<RetakeJob, "state" | "note">): number {
+  return job.state === "done" ? Number(job.note?.match(/^Also captured (\d+) of \d+ new pages?\b/)?.[1] ?? 0) : 0;
+}
+
+/**
+ * What a done retake that looked for new pages says of the search, after the number itself: why it found few or none,
+ * what it looked at, and which it could not capture ("Found no new page. Looked at 81 pages: …"). Null when there is
+ * nothing to add: it captured every page it found, or it looked for none.
+ */
+export function aboutNewPages(job: Pick<RetakeJob, "state" | "note">): string | null {
+  if (job.state !== "done" || !job.note) return null;
+  const rest = job.note.replace(/^Also captured \d+ of \d+ new pages?; (it waits|they wait) in Incoming\.\s*/, "");
+  if (rest !== job.note) return rest || null;
+  return /^Found (no|\d+) new page/.test(job.note) ? job.note : null;
+}
+
+const newPagesWord = (n: number) => `${n} new ${n === 1 ? "page" : "pages"}`;
+
+/** What waits in Incoming after a retake of `captures` pages that found `newPages` more: "the new capture and 7 new pages wait in Incoming." */
+export function waitingLine(captures: number, newPages: number): string {
+  const what = captures === 1 ? "the new capture" : `${captures} new captures`;
+  return `${what}${newPages ? ` and ${newPagesWord(newPages)}` : ""} ${captures + newPages === 1 ? "waits" : "wait"} in Incoming.`;
+}
+
 /** The line a page shows while its retake is on its way, or once it has ended. */
 export function progressLine(job: RetakeJob, typicalSeconds: number | null, now: number): string {
-  if (job.state === "done") return "Retake done: the new capture waits in Incoming.";
+  if (job.state === "done") return [`Retake done: ${waitingLine(1, newPagesOf(job))}`, aboutNewPages(job)].filter(Boolean).join(" ");
   if (job.state === "failed") return `Retake failed${job.note ? `: ${job.note}` : "."}`;
   return `${stepOf(job.state)}… ${timeLeft(secondsLeft(job, typicalSeconds, now))}`;
 }
@@ -135,6 +166,7 @@ export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeco
   const going = mine.filter((j) => isActive(j.state));
   const done = mine.filter((j) => j.state === "done").length;
   const failed = mine.filter((j) => j.state === "failed");
+  const newPages = mine.reduce((sum, j) => sum + newPagesOf(j), 0);
   const left = going.length ? Math.max(...going.map((j) => secondsLeft(j, typicalSeconds, now))) : 0;
   const fraction = going.length ? Math.min(0.95, (done + failed.length + going.reduce((sum, j) => sum + fractionDone(j, typicalSeconds, now), 0)) / mine.length) : 1;
   let line: string;
@@ -142,11 +174,14 @@ export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeco
     const ended = [done > 0 && `${done} done`, failed.length > 0 && `${failed.length} failed`].filter(Boolean);
     line = `Retaking ${pagesWord(mine.length)}… ${[...ended, timeLeft(left)].join(" · ")}`;
   } else if (!failed.length) {
-    line = done === 1 ? "Retake done: the new capture waits in Incoming." : `Retake done: ${done} new captures wait in Incoming.`;
+    line = [`Retake done: ${waitingLine(done, newPages)}`, ...mine.map(aboutNewPages)].filter(Boolean).join(" ");
   } else if (!done) {
     line = `Retake failed for ${failed.length === 1 ? "the page" : `all ${failed.length} pages`}.`;
   } else {
-    line = `${done} of ${pagesWord(mine.length)} retaken, ${failed.length} failed.`;
+    line = `${done} of ${pagesWord(mine.length)} retaken, ${failed.length} failed.${newPages ? ` ${newPagesWord(newPages)} ${newPages === 1 ? "waits" : "wait"} in Incoming.` : ""}`;
   }
   return { total: mine.length, active: going.length, done, failed, secondsLeft: left, fraction, line };
 }
+
+/** The hour (UTC) at which the retakes left for later start by themselves (migration 0047, platform/src/retake-dispatch.ts). */
+export const LATER_HOUR_UTC = 2;

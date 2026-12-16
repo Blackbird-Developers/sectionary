@@ -1,7 +1,7 @@
 "use client";
 
 import { BlimpLoader } from "@/components/blimp-loader";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ExternalLink, Route } from "lucide-react";
@@ -21,8 +21,11 @@ import { BackLink } from "@/components/back-link";
 import { SaveToBoard } from "@/components/save-to-board";
 import { FollowButton } from "@/components/follow-button";
 import { SiteFlagControl } from "@/components/site-flag";
-import { PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { samePage, useWaitingRetakes, WaitingRetakeBadge } from "@/components/later-retakes";
+import type { Block } from "@/lib/blocks";
+import { asPage, pageLabel } from "@/lib/page-names";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
+import { CartRevealScope, CartVeil, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage, SiteView } from "@/lib/site-profile";
 import type { DetailIndex } from "@/lib/block-detail";
 import type { FilterKey } from "@/lib/filters";
@@ -119,6 +122,20 @@ export function SiteProfileView({ host }: { host: string }) {
     };
   }, [host]);
 
+  // Pages whose retake waits in Retakes to start (staff only): marked on their card and in the page window.
+  const waiting = useWaitingRetakes(host);
+  // ?page=<address>: open that page once the store is in (the Retakes to start list links here). Once per address.
+  const askedPage = params.get("page");
+  const openedAsked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!askedPage || !state?.view || state.host !== host || openedAsked.current === askedPage) return;
+    const page = state.view.pages.find((p) => samePage(p.url) === samePage(askedPage));
+    if (!page) return;
+    openedAsked.current = askedPage;
+    const timer = window.setTimeout(() => openPage(page, state.view!.store.host), 0);
+    return () => window.clearTimeout(timer);
+  }, [askedPage, state, host, openPage]);
+
   if (!state || state.host !== host) return <SiteProfileSkeleton />;
 
   if (state.error) {
@@ -177,6 +194,7 @@ export function SiteProfileView({ host }: { host: string }) {
   };
 
   return (
+    <CartRevealScope key={host}>
     <div className="flex flex-col gap-5">
       <header className="flex flex-col gap-3">
         {/* Back to wherever the person came from (a flow, a search, the wall); Sites when opened directly. */}
@@ -290,7 +308,7 @@ export function SiteProfileView({ host }: { host: string }) {
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
                 {pages.map((page) => (
                   <li key={page.key}>
-                    <PageCard page={page} busy={open?.page.key === page.key && !open.blocks} onOpen={() => openPage(page, store.host)} />
+                    <PageCard page={page} host={store.host} busy={open?.page.key === page.key && !open.blocks} waiting={waiting.has(samePage(page.url))} onOpen={() => openPage(page, store.host)} />
                   </li>
                 ))}
               </ul>
@@ -316,8 +334,14 @@ export function SiteProfileView({ host }: { host: string }) {
         onClose={() => closeMode("page")}
         siteHost={store.host}
         pageHost={open?.host}
+        coverCarts
         // Staff only (it draws nothing for anyone else): flag this one page of the store it belongs to, for the review queue.
-        actions={open && <SiteFlagControl key={`${open.host} ${open.page.url}`} host={open.host} brand={open.host === store.host ? store.brand : open.host} variant="button" page={{ url: open.page.url, type: open.page.type }} className="mr-1" />}
+        actions={open && (
+          <>
+            {open.host === store.host && waiting.has(samePage(open.page.url)) && <WaitingRetakeBadge className="mr-1" />}
+            <SiteFlagControl key={`${open.host} ${open.page.url}`} host={open.host} brand={open.host === store.host ? store.brand : open.host} variant="button" page={{ url: open.page.url, type: open.page.type }} className="mr-1" />
+          </>
+        )}
         similar={similarPages.length > 0 ? <SimilarPages pages={similarPages} onOpen={openPage} /> : undefined}
       />
       <SectionViewer
@@ -336,6 +360,7 @@ export function SiteProfileView({ host }: { host: string }) {
         onClose={() => closeMode("blocks")}
       />
     </div>
+    </CartRevealScope>
   );
 }
 
@@ -401,10 +426,10 @@ function SimilarPages({ pages, onOpen }: { pages: SimilarPage[]; onOpen: (page: 
             onClick={() => onOpen(page, store.host)}
             onPointerEnter={() => preloadCapture(page.desktop ?? page.mobile)}
             onFocus={() => preloadCapture(page.desktop ?? page.mobile)}
-            aria-label={`${PAGE_TYPE_LABEL[page.type] ?? page.type} page from ${store.host}`}
+            aria-label={`${asPage(page)} from ${store.host}`}
             className="group block w-full overflow-hidden rounded-xl border border-white/10 bg-card text-left outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <PageThumb page={page} />
+            <PageThumb page={page} host={store.host} />
             <span className="flex items-center gap-2 border-t px-3 py-2 text-[12px]">
               <StoreIcon host={store.host} brand={store.brand} size={18} />
               <span className="truncate text-muted-foreground">{store.host}</span>
@@ -416,7 +441,7 @@ function SimilarPages({ pages, onOpen }: { pages: SimilarPage[]; onOpen: (page: 
   );
 }
 
-function PageCard({ page, busy, onOpen }: { page: ProfilePage; busy: boolean; onOpen: () => void }) {
+function PageCard({ page, host, busy, waiting = false, onOpen }: { page: ProfilePage; host: string; busy: boolean; waiting?: boolean; onOpen: () => void }) {
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
   return (
     <button
@@ -432,16 +457,17 @@ function PageCard({ page, busy, onOpen }: { page: ProfilePage; busy: boolean; on
         busy && "cursor-wait opacity-70",
       )}
     >
-      <PageThumb page={page} />
+      <PageThumb page={page} host={host} />
       <span className="flex flex-col gap-0.5 border-t px-2.5 py-2">
         <span className="flex items-baseline gap-2">
           <span className="text-[13px] font-medium">
-            {PAGE_TYPE_LABEL[page.type] ?? page.type}
+            {pageLabel(page)}
             <span className="sr-only"> page,</span>
           </span>
           <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{page.blockCount} blocks</span>
         </span>
         <span className="truncate font-mono text-[11px] text-muted-foreground">{path}</span>
+        {waiting && <WaitingRetakeBadge className="mt-1" />}
       </span>
     </button>
   );
@@ -452,9 +478,15 @@ function PageCard({ page, busy, onOpen }: { page: ProfilePage; busy: boolean; on
  * otherwise the page's own blocks stacked in order, which is the page. The
  * mobile capture sits over the corner, so both viewports read at a glance.
  */
-function PageThumb({ page }: { page: ProfilePage }) {
+function PageThumb({ page, host }: { page: ProfilePage; host: string }) {
+  // A cart page is blurred under its note until it is shown in the page window (components/cart-cover.tsx).
+  const isCart = page.type === "cart";
+  const cart = useCartState(host, isCart ? page : null);
+  const [cartShown] = useCartShown(isCart ? page.url : null);
+  const covered = isCart && cart !== "not-a-cart" && !cartShown;
   return (
     <span className="relative block overflow-hidden bg-muted" style={{ aspectRatio: `1 / ${THUMB_RATIO}` }}>
+      {covered && <CartVeil revealable={false} />}
       <Stack src={page.desktop} blocks={page.desktopBlocks} ratio={THUMB_RATIO} />
       {(page.mobile || page.mobileBlocks.length > 0) && (
         <span

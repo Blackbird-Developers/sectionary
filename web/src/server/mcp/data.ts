@@ -1,11 +1,13 @@
 import { database, limited, pgArray } from "@/server/db";
-import { blockJoins, blockWhere, LIVE, UUID, withColours, type BlockFilters } from "@/server/blocks";
+import { blockJoins, blockWhere, LIVE, replacementFor, UUID, withColours, type BlockFilters } from "@/server/blocks";
 import { searchBlocks, type ExtraWhere } from "@/server/search";
 import { latestPages, STORE_SHOWN, TIER_ORDER, toStore } from "@/server/sites";
 import { designFields } from "@/lib/design-rating";
 import { assetUrl } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { clip, MAX_TEXT } from "@/server/mcp/shape";
+import { peopleKind, shownDescription, shownHeadline, shownText } from "@/lib/people-data";
+import { wordlessOutline } from "@/server/blocks";
 import { DESIGN_NOTE } from "@/server/design";
 import { ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, INDUSTRIES, PAGE_ROLES, PROMPT_VERSION, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import type { Taxonomy } from "@/contracts/api";
@@ -85,7 +87,9 @@ function toMcpBlock(r: Record<string, unknown>, origin: string, full: boolean): 
     viewport: String(r.viewport), position: Number(r.block_index),
     block_type: (r.block_type as string | null) ?? null, type_hint: String(r.type_hint),
     page_role: (r.page_role as string | null) ?? null, style_tags: (r.style_tags as string[] | null) ?? [],
-    description: (r.ai_description as string | null) ?? null, headline: clip(r.headline as string | null, 120),
+    // Reviews, testimonials and customer galleries: no person's words or name reaches an agent (lib/people-data.ts).
+    description: shownDescription(r.block_type as string | null, String(r.type_hint), r.ai_description as string | null),
+    headline: clip(shownHeadline(r.block_type as string | null, String(r.type_hint), r.headline as string | null, String(r.host)), 120),
     size: { width: w, height: h }, counts: { buttons: Number(r.buttons), images: Number(r.images), videos: Number(r.videos) },
     has_price: (r.has_price as boolean | null) ?? null, has_reviews: (r.has_reviews as boolean | null) ?? null,
     background: (r.background as string | null) ?? null, thumbnail_url: thumb,
@@ -96,11 +100,18 @@ function toMcpBlock(r: Record<string, unknown>, origin: string, full: boolean): 
   };
   if (!full) return block;
   return {
-    ...block, image_url: image, text: clip(r.text as string | null, MAX_TEXT), patterns: (r.patterns as string[] | null) ?? [],
+    ...block, image_url: image, text: clip(shownText(r.block_type as string | null, String(r.type_hint), r.text as string | null) || null, MAX_TEXT),
+    patterns: (r.patterns as string[] | null) ?? [],
     theme: (r.theme_name as string | null) ?? null, apps: (r.apps as string[] | null) ?? [],
-    outline: (r.outline as unknown[] | null) ?? null, style: (r.style as Record<string, unknown> | null) ?? null,
+    outline: peopleKind(r.block_type as string | null, String(r.type_hint)) ? wordlessOutline(r.outline as never) : ((r.outline as unknown[] | null) ?? null), style: (r.style as Record<string, unknown> | null) ?? null,
     ...(r.style ? {} : { style_note: STYLE_NOTE }),
   };
+}
+
+/** The id itself, or for a block a newer capture of its page replaced, the block now in its place (server/blocks.ts replacementFor). */
+async function liveId(id: string): Promise<string> {
+  const now = await replacementFor(id);
+  return now && now !== "gone" ? now.id : id;
 }
 
 export async function byIds(sql: Sql, ids: string[], origin: string, full: boolean): Promise<McpBlock[]> {
@@ -169,9 +180,13 @@ export async function findBlocks(s: BlockSearch): Promise<{ items: McpBlock[]; t
   return { items: rows.map((r) => toMcpBlock(r, s.origin, s.full)), total, hasMore: s.offset + rows.length < total };
 }
 
+/**
+ * One block by id, at its page's live capture. The id of a block a newer capture of its page replaced
+ * (migration 0045) gives the block now in its place, under its own id; one with nothing in its place is not found.
+ */
 export async function getBlock(id: string, origin: string): Promise<McpBlock | null> {
   if (!UUID.test(id)) return null;
-  const [block] = await byIds(database(), [id], origin, true);
+  const [block] = await byIds(database(), [await liveId(id)], origin, true);
   return block ?? null;
 }
 
@@ -257,7 +272,7 @@ export async function libraryFacts(): Promise<{
   const [pageTypes, platforms, [counts]] = await Promise.all([
     sql`SELECT type AS value, count(*)::int AS n FROM pages WHERE live_capture_id IS NOT NULL GROUP BY type ORDER BY n DESC`,
     sql`SELECT platform AS value, count(*)::int AS n FROM sites WHERE platform IS NOT NULL AND ${STORE_SHOWN(sql)} GROUP BY platform ORDER BY n DESC`,
-    limited(sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved'`),
+    limited(sql`SELECT count(*)::int AS blocks, count(b.block_type)::int AS tagged FROM pages p JOIN blocks b ON b.capture_id=p.live_capture_id`),
   ]);
   return {
     pageTypes: pageTypes.map((r) => ({ value: String(r.value), pages: Number(r.n) })),
@@ -323,9 +338,11 @@ export type Similar = { source: McpBlock; basis: "embedding" | "section"; items:
  * recommended, the same as the wall and search leave it out. The source block
  * itself may be hidden: it was asked for by id.
  */
-export async function similarBlocks(id: string, limit: number, origin: string): Promise<Similar | null> {
-  if (!UUID.test(id)) return null;
+export async function similarBlocks(asked: string, limit: number, origin: string): Promise<Similar | null> {
+  if (!UUID.test(asked)) return null;
   const sql = database();
+  // A replaced block's id stands for the block now in its place (migration 0045).
+  const id = await liveId(asked);
   const [me] = await sql`SELECT b.id, b.viewport, b.block_type, b.type_hint, b.background, b.width, b.height, p.type AS page_type,
       s.host, s.platform, b.embedding IS NOT NULL AS has_vector
     FROM ${blockJoins(sql)} WHERE b.id=${id}`;

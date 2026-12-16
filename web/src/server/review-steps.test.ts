@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  AREA_ORDER, AREAS, blocksTile, daysSince, designTile, fixCard, incomingCard, learnedCard, mineTile, oldTabHref, retakesCard, sitesTile, STEP_ORDER, STEPS,
+  AREA_ORDER, AREAS, blocksTile, daysSince, designTile, fixCard, incomingCard, incomingTile, learnedCard, mineTile, oldTabHref, retakesCard, sitesTile, STEP_ORDER, STEPS,
 } from "../lib/review-steps.ts";
 
 const NOW = Date.parse("2026-12-07T12:00:00Z");
@@ -11,12 +11,14 @@ const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString();
 test("the steps are numbered 1 to 4 in the order they are worked, and each says where its decisions go", () => {
   assert.deepEqual(STEP_ORDER.map((s) => STEPS[s].num), [1, 2, 3, 4]);
   for (const s of STEP_ORDER) assert.ok(STEPS[s].flows.length > 0 && STEPS[s].about.length > 0, s);
-  // A retake from step 1 or 2 goes to step 3, and a done retake back to step 1.
-  assert.ok(STEPS.incoming.flows.some((f) => f.what === "Retake" && f.goes === "Step 3"));
-  assert.ok(STEPS.blocks.flows.some((f) => f.what === "Retake page" && f.goes === "Step 3"));
-  assert.ok(STEPS.retakes.flows.some((f) => f.goes === "Back to step 1"));
-  assert.deepEqual(AREA_ORDER, ["blocks", "sites", "design", "mine"]);
+  // A retake from Incoming or Fix blocks goes to Retakes, and a done retake back to Incoming.
+  assert.ok(STEPS.incoming.flows.some((f) => f.what === "Retake" && f.goes === "Retakes"));
+  assert.ok(STEPS.blocks.flows.some((f) => f.what === "Retake block" && f.goes === "Retakes"));
+  assert.ok(STEPS.retakes.flows.some((f) => f.goes.startsWith("Incoming")));
+  assert.deepEqual(AREA_ORDER, ["incoming", "sites", "retakes", "ab", "design", "mine"]);
+  assert.equal(AREAS.incoming.href, STEPS.incoming.href);
   assert.equal(AREAS.blocks.href, STEPS.incoming.href);
+  assert.equal(AREAS.retakes.href, STEPS.retakes.href);
 });
 
 test("no em dash in anything the Review screens say", () => {
@@ -44,9 +46,14 @@ test("Fix blocks counts flags and AI unsure, flags first", () => {
 test("Retakes asks for a person only when tries ran out; otherwise it runs by itself", () => {
   assert.deepEqual(retakesCard({ running: 2, waiting: 3, needs: 1 }), { count: 3, sub: "2 running in AWS · 1 needs you", next: "Next: 1 needs you", act: true });
   assert.equal(retakesCard({ running: 0, waiting: 2, needs: 2 }).next, "Next: 2 need you");
+  // Three that failed (Gap, Farfetch, YesStyle, Dec 2026) are not "running by itself": the frame counts them as needing you.
+  assert.deepEqual(retakesCard({ running: 0, waiting: 3, needs: 3 }), { count: 3, sub: "0 running in AWS · 3 need you", next: "Next: 3 need you", act: true });
   // A retake waiting for the crawler and its running job are the same page: counted once.
   assert.deepEqual(retakesCard({ running: 1, waiting: 1, needs: 0 }), { count: 1, sub: "1 running in AWS · 0 need you", next: "Nothing to do: it runs by itself", act: false });
   assert.deepEqual(retakesCard({ running: 0, waiting: 0, needs: 0 }), { count: 0, sub: "0 running in AWS · 0 need you", next: "Nothing running", act: false });
+  // Left for later: they wait for Start all, so the card asks for it. One that needs a person still comes first.
+  assert.deepEqual(retakesCard({ running: 0, waiting: 4, needs: 0, later: 3 }), { count: 4, sub: "0 running in AWS · 0 need you", next: "Next: start 3 pages", act: true });
+  assert.equal(retakesCard({ running: 0, waiting: 4, needs: 1, later: 3 }).next, "Next: 1 needs you");
   assert.equal(retakesCard(null).loading, true);
   assert.equal(learnedCard().count, null);
 });
@@ -61,12 +68,18 @@ test("the Review home tiles: Blocks says the first step that needs you", () => {
   assert.deepEqual(blocksTile(cards), { count: 3, sub: "", next: "Next: decide 2 flagged", act: true });
   assert.equal(blocksTile([incomingCard(null), ...cards.slice(1)]).loading, true);
   assert.equal(blocksTile([cards[0], fixCard({ open: 0, unsure: 0 }), retakesCard({ running: 1, waiting: 1, needs: 0 }), cards[3]]).next, "All clear");
-  assert.equal(sitesTile({ open: 1, retakes: 4 }).next, "Next: 1 flagged store");
-  assert.equal(sitesTile({ open: 0, retakes: 4 }).next, "Nothing to do: the crawler is on it");
+  assert.equal(sitesTile({ open: 1, blocks: 4 }).next, "Next: 1 flagged store");
+  assert.equal(sitesTile({ open: 0, blocks: 4 }).next, "Next: 4 blocks to fix");
   assert.equal(designTile({ rate: 0, second: 2, settle: 1 }).next, "Next: 3 to settle or second");
   assert.equal(designTile({ rate: 7, second: 2, settle: 1 }).count, 10);
   assert.equal(mineTile(null).loading, true);
   assert.equal(mineTile(42).count, 42);
+});
+
+test("the Incoming tile on the Review home says what the Incoming step says, with no second line", () => {
+  assert.equal(incomingTile(incomingCard(null)).loading, true);
+  assert.deepEqual(incomingTile(incomingCard({ waiting: 5, problems: 2, retaken: 0, oldest: null }, NOW)), { count: 5, sub: "", next: "Next: 2 in Problems found", act: true });
+  assert.deepEqual(incomingTile(incomingCard({ waiting: 0, problems: 0, retaken: 0, oldest: null }, NOW)), { count: 0, sub: "", next: "All clear", act: false });
 });
 
 test("the old /review?tab= links land where each lives now", () => {

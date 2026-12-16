@@ -5,17 +5,24 @@ import { ArrowLeft, ArrowRight, Check, RotateCcw, Undo2, X } from "lucide-react"
 import type { Block } from "@/contracts/block";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { Select } from "@/components/ui/select";
+import { ApprovedBar, ApproveWindow, type ApproveResult, type ApproveScope } from "@/components/incoming-approve";
 import { BlockCompare, matchCut } from "@/components/block-compare";
 import { FlagControl } from "@/components/flag-control";
 import { pokeRetakes, RetakeProgress } from "@/components/retake-watcher";
 import { PileCards, type Pile } from "@/components/pile-cards";
 import { pokeReviewSteps } from "@/components/review-frame";
+import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
+import { retakeWhenStep } from "@/components/retake-when";
+import { pokeLaterRetakes } from "@/components/later-retakes";
+import { AboutBadge, ReviewingAbout } from "@/components/review-about";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { issueLabel } from "@/lib/review-rules";
+import { asPage, isPageName, PAGE_NAMES, pageLabel, UNNAMED_TYPES, type PageName } from "@/lib/page-names";
 import {
-  incomingApi, IncomingApiError, INCOMING_PILES, PILE_LABEL, STATUS_WORD,
-  type CaptureStatus, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView,
+  against, count, dateOf as date, pathOf, incomingApi, IncomingApiError, INCOMING_PILES, PILE_LABEL, STATUS_WORD,
+  type CaptureStatus, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView, type NamedPage,
 } from "@/lib/incoming";
 
 /**
@@ -45,12 +52,9 @@ const PILE_CARDS: Record<PileKey, Pile<PileKey>> = {
   unsure: { key: "unsure", label: PILE_LABEL.unsure, sub: "The AI was not sure of a block." },
   clean: { key: "clean", label: PILE_LABEL.clean, sub: "Nothing found. Spot-check, approve." },
 };
-const BACK_ABOUT = "Pages the crawler captured again after a retake. Approve one if the retake fixed the page. Retake it again if not: after 2 tries it waits for a person in step 3, Retakes.";
+const BACK_ABOUT = "Pages the crawler captured again after a retake. Approve one if the retake fixed the page. Retake it again if not: after 2 tries it waits for a person in Retakes.";
 const STORES = 12;
-const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const daysSince = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
-const pathOf = (url: string) => { try { const u = new URL(url); return u.pathname + u.search || "/"; } catch { return url; } };
-const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-GB")} ${n === 1 ? one : many}`;
 
 export function IncomingQueue() {
   const [summary, setSummary] = useState<IncomingSummary | null>(null);
@@ -70,7 +74,9 @@ export function IncomingQueue() {
   const [openId, setOpenId] = useState<string | null>(null);
   /** What was decided in this sitting, by capture: the card says so until the list is asked again. */
   const [results, setResults] = useState<Record<string, IncomingOutcome>>({});
-  const [bulk, setBulk] = useState<{ busy: boolean; said: string | null }>({ busy: false, said: null });
+  /** The approve window: the store or run it is open on, and what its last approval did. */
+  const [approving, setApproving] = useState<ApproveScope | null>(null);
+  const [approved, setApproved] = useState<ApproveResult | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   const refreshSummary = useCallback(() => incomingApi.summary().then((s) => {
@@ -110,23 +116,11 @@ export function IncomingQueue() {
     pokeReviewSteps();
   };
 
-  /** Approve every clean page of a store or of the run shown, a batch per request until none is left. */
-  const approveClean = async (scope: { host?: string; run?: string }, n: number) => {
-    const what = scope.host ?? (scope.run ? `run “${scope.run}”` : "this run");
-    if (!window.confirm(`Approve ${count(n, "clean page")} of ${what}? Users will see them.`)) return;
-    setBulk({ busy: true, said: null });
-    let approved = 0, live = 0;
-    try {
-      for (;;) {
-        const r = await incomingApi.approveClean(scope);
-        approved += r.approved; live += r.live;
-        setBulk({ busy: true, said: `Approved ${approved.toLocaleString("en-GB")} so far…` });
-        if (r.left === 0 || r.approved === 0) break;
-      }
-      setBulk({ busy: false, said: `Approved ${count(approved, "clean page")} of ${what}: ${live.toLocaleString("en-GB")} now shown. The wall follows within about ten minutes.` });
-    } catch (e) {
-      setBulk({ busy: false, said: `Stopped after ${approved}: ${(e as Error).message}` });
-    }
+  /** A page named by a person: on its card, its panel and any other capture of it in the list. */
+  const onNamed = (named: NamedPage) => setStores((have) => have.map((s) => (s.host !== named.host ? s : {
+    ...s, pages: s.pages.map((p) => (p.url === named.url ? { ...p, name: named.name, nameSource: named.source } : p)),
+  })));
+  const reload = () => {
     void refreshSummary();
     pokeReviewSteps();
     setAttempt((x) => x + 1);
@@ -166,7 +160,7 @@ export function IncomingQueue() {
             label="Incoming piles"
             todo={[...((summary?.retaken ?? 0) > 0 || pile === "back" ? [PILE_CARDS.back] : []), ...INCOMING_PILES.map((p) => PILE_CARDS[p])]}
             value={pile}
-            counts={shown ? { back: summary?.retaken ?? 0, problems: shown.problems, unsure: shown.unsure, clean: shown.clean } : null}
+            counts={shown ? { back: shown.retaken, problems: shown.problems, unsure: shown.unsure, clean: shown.clean } : null}
             onPick={setPile}
           />
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -174,9 +168,9 @@ export function IncomingQueue() {
               {pile === "back" ? BACK_ABOUT : PILE_ABOUT[pile]}{runs.length === 1 && <> Harvest run: <span className="text-foreground">{runs[0].run || "no run"}</span>.</>}
             </p>
             {pile === "clean" && cleanHere > 0 && (
-              <Button size="sm" disabled={bulk.busy} onClick={() => void approveClean(run != null ? { run } : runs.length === 1 ? { run: runs[0].run } : {}, cleanHere)}
-                title={run == null && runs.length > 1 ? "Pick a harvest run first" : undefined} className={cn(run == null && runs.length > 1 && "pointer-events-none opacity-50")}>
-                <Check /> Approve {cleanHere === 1 ? "the 1 clean page" : `all ${cleanHere.toLocaleString("en-GB")} clean pages`} of {run != null || runs.length === 1 ? "this run" : "a run"}
+              <Button size="sm" disabled={run == null && runs.length > 1} title={run == null && runs.length > 1 ? "Pick a harvest run first" : undefined}
+                onClick={() => { const of = run ?? runs[0].run; setApproving({ run: of, label: of ? `run “${of}”` : "this run" }); }}>
+                <Check /> Approve clean pages of {run != null || runs.length === 1 ? "this run" : "a run"}
               </Button>
             )}
           </div>
@@ -187,7 +181,7 @@ export function IncomingQueue() {
             : `Pages ${view === "rejected" ? "rejected" : "sent for a retake"} in the last fortnight, newest first. None of them is shown to users. One decided by mistake can be put back in the pile.`}
         </p>
       )}
-      {bulk.said && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-[13px]">{bulk.said}</p>}
+      {approved && <ApprovedBar key={approved.done[0] ?? "none"} result={approved} onUndone={reload} onClose={() => setApproved(null)} />}
 
       {error ? (
         <div className="flex flex-col items-start gap-3 rounded-xl border bg-card p-6 text-[13px]">
@@ -212,13 +206,13 @@ export function IncomingQueue() {
                   {s.newStore && <Chip tone="new">New store</Chip>}
                   <span className="text-[12px] text-muted-foreground">{count(s.pages.length, "page")}</span>
                   {view === "pending" && clean > 0 && (
-                    <Button size="sm" variant="outline" className="ml-auto" disabled={bulk.busy} onClick={() => void approveClean({ host: s.host }, clean)}>
-                      <Check /> Approve its {count(clean, "clean page")}
+                    <Button size="sm" variant="outline" className="ml-auto" onClick={() => setApproving({ host: s.host, label: s.host })}>
+                      <Check /> Approve its clean pages
                     </Button>
                   )}
                 </div>
                 <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
-                  {s.pages.map((p) => <PageCard key={p.id} page={p} result={results[p.id]} onOpen={() => setOpenId(p.id)} />)}
+                  {s.pages.map((p) => <PageCard key={p.id} page={p} result={results[p.id]} onOpen={() => setOpenId(p.id)} onNamed={onNamed} />)}
                 </div>
               </section>
             );
@@ -230,9 +224,10 @@ export function IncomingQueue() {
       <Dialog open={at >= 0} onClose={() => setOpenId(null)} label="Incoming page" className="h-[94dvh] w-[min(96vw,1500px)] max-w-none overflow-hidden p-0">
         {at >= 0 && (
           <Decide key={pages[at].id} page={pages[at]} result={results[pages[at].id]} position={`${at + 1} of ${pages.length}`} ends={{ first: at === 0, last: at === pages.length - 1 }}
-            onMove={move} onDecided={(o) => { onDecided(o); }} />
+            onMove={move} onDecided={(o) => { onDecided(o); }} onNamed={onNamed} />
         )}
       </Dialog>
+      <ApproveWindow scope={approving} onClose={() => setApproving(null)} onDone={(r) => { setApproving(null); setApproved(r); reload(); }} />
     </div>
   );
 }
@@ -278,21 +273,18 @@ function Chip({ tone, children }: { tone: "new" | "bad" | "quiet"; children: Rea
   );
 }
 
-/** What a page is against what users see now, in a line. */
-function against(p: IncomingPage): string {
-  if (p.isLive) return "Live now";
-  if (!p.live) return "New page";
-  const d = p.diff;
-  return `Replaces the capture of ${date(p.live.capturedAt)}${d ? ` · ${d.added} added, ${d.removed} removed, ${d.changed} changed` : ""}`;
-}
-
-/** One waiting page as a card: the top of its screenshot, where it is from and what was found. */
-function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: IncomingOutcome; onOpen: () => void }) {
+/**
+ * One waiting page as a card: the top of its screenshot, what the page is, where it is from and what was found. What
+ * it is can be changed right here; a press anywhere else opens the page (the button covers the card, the list of names
+ * sits above it).
+ */
+function PageCard({ page, result, onOpen, onNamed }: { page: IncomingPage; result?: IncomingOutcome; onOpen: () => void; onNamed: (named: NamedPage) => void }) {
   const shot = page.desktop ?? page.mobile;
   const issues = [...new Set(page.findings.map((f) => issueLabel(f.issue) || "Flagged"))];
+  const naming = usePageName(page, onNamed);
   return (
-    <button type="button" onClick={onOpen}
-      className={cn("group flex flex-col overflow-hidden rounded-xl border bg-card text-left outline-none transition-colors duration-150 hover:border-foreground/30 focus-visible:ring-2 focus-visible:ring-ring", result && "opacity-70")}>
+    <article className={cn("group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left transition-colors duration-150 hover:border-foreground/30 has-[>button:focus-visible]:ring-2 has-[>button:focus-visible]:ring-ring", result && "opacity-70")}>
+      <button type="button" onClick={onOpen} aria-label={`Open ${pageLabel(page)} ${pathOf(page.url)}`} className="absolute inset-0 z-10 cursor-pointer outline-none" />
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-muted">
         {shot
           // eslint-disable-next-line @next/next/no-img-element -- our own thumbnail of the page, from the image store
@@ -301,10 +293,12 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
         {result && <span className="absolute inset-x-0 bottom-0 bg-foreground/85 px-2 py-1 text-[12px] font-medium text-background">{STATUS_WORD[result.status]}</span>}
       </div>
       <div className="flex flex-col gap-1 p-2.5 text-[12px]">
-        <p className="flex items-center gap-1.5">
-          <span className="font-medium capitalize text-foreground">{page.type}</span>
-          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{pathOf(page.url)}</span>
-        </p>
+        <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-1.5">
+          <Select label={`What ${pathOf(page.url)} is`} value={naming.value} options={naming.options} onChange={naming.pick} className="relative z-20 max-w-full shrink-0 self-start sm:max-w-[60%] sm:self-auto" triggerClassName="px-2" />
+          <span className="min-w-0 truncate font-mono text-muted-foreground sm:flex-1" title={pathOf(page.url)}>{pathOf(page.url)}</span>
+        </div>
+        {naming.busy && <p role="status" className="text-muted-foreground">Saving the name…</p>}
+        {naming.error && <p role="alert" className="text-pretty text-destructive">Not saved: {naming.error}</p>}
         <p className="text-muted-foreground">{against(page)} · {count(page.blocks, "block")}</p>
         {(page.retaken || issues.length > 0) && (
           <p className="flex flex-wrap gap-1">
@@ -315,7 +309,7 @@ function PageCard({ page, result, onOpen }: { page: IncomingPage; result?: Incom
         {page.status !== "pending" && !result && <p className="text-muted-foreground">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewNote ? `: ${page.reviewNote}` : ""}</p>}
         <RetakeProgress host={page.host} url={page.url} compact />
       </div>
-    </button>
+    </article>
   );
 }
 
@@ -347,42 +341,93 @@ function Cuts({ view, width, picked, onPick }: { view: IncomingView; width: numb
   );
 }
 
-type Ask = { decision: "reject" | "retake"; note: string; confirm: string[]; warned: string[] };
+/** Why Blimp calls the page that, and what changing it does. */
+const NAME_FROM = {
+  person: "Named by the team. It keeps this name when it is captured again, and Blimp learns from it.",
+  address: "From its address or title. Change it if it is wrong: Blimp learns from it.",
+  ai: "Claude read the page. Change it if it is wrong: Blimp learns from it.",
+} as const;
 
-/** One page large, with its decision. Everything is on the keyboard: A, R, X, the arrows, Esc. */
-function Decide({ page, result, position, ends, onMove, onDecided }: {
-  page: IncomingPage; result?: IncomingOutcome; position: string; ends: { first: boolean; last: boolean }; onMove: (step: number) => void; onDecided: (o: IncomingOutcome) => void;
+/** What the page is called, the names it can have, and giving it another: saved at once, for every capture of the page. */
+function usePageName(page: IncomingPage, onNamed: (named: NamedPage) => void) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async (name: PageName | null) => {
+    setBusy(true);
+    setError(null);
+    try { onNamed(await incomingApi.namePage(page, name)); } catch (e) { setError((e as Error).message); }
+    setBusy(false);
+  };
+  // Without a name the page shows as its type; a type that is not one of the names (a blog) stands first in the list as itself.
+  const typed = isPageName(page.type) ? page.type : UNNAMED_TYPES.includes(page.type) ? "other" : "";
+  const options = [...(typed ? [] : [{ value: "", label: pageLabel({ type: page.type }) }]), ...Object.entries(PAGE_NAMES).map(([value, label]) => ({ value, label }))];
+  return { value: page.name ?? typed, options, busy, error, save, pick: (v: string) => { if (!busy && isPageName(v)) void save(v); } };
+}
+
+/** The same in the opened page's panel, with why Blimp calls it that and a way back to Blimp's own name. */
+function PageNamePicker({ page, onNamed }: { page: IncomingPage; onNamed: (named: NamedPage) => void }) {
+  const { value, options, busy, error, save, pick } = usePageName(page, onNamed);
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border p-2.5">
+      <div className="flex items-center gap-2">
+        <span className="shrink-0 font-medium">This page is</span>
+        <Select label="What this page is" value={value} options={options} onChange={pick} className="min-w-0 flex-1" />
+      </div>
+      <p className="text-[12px] text-pretty text-muted-foreground">
+        {busy ? "Saving…" : page.nameSource ? NAME_FROM[page.nameSource] : UNNAMED_TYPES.includes(page.type) ? "Blimp could not tell. Pick one: it learns from it." : "From its address. Change it if it is wrong: Blimp learns from it."}
+        {page.nameSource === "person" && !busy && <> <button type="button" onClick={() => void save(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">Use Blimp&apos;s own name</button></>}
+      </p>
+      {error && <p role="alert" className="text-[12px] text-destructive">Not saved: {error}</p>}
+    </div>
+  );
+}
+
+/** What to do with the page (step 1), and what taking it down needs confirmed (the server's checks, said once). */
+type Choice = "approve" | "retake" | "reject";
+type Warned = { codes: string[]; messages: string[] };
+
+/**
+ * One page large, with its decision as the same step-by-step guide as the other reviews: what to do (A, R or X), why,
+ * when to retake (for a retake), and a Submit (or Enter) that stays grey until the needed steps are done.
+ */
+function Decide({ page, result, position, ends, onMove, onDecided, onNamed }: {
+  page: IncomingPage; result?: IncomingOutcome; position: string; ends: { first: boolean; last: boolean }; onMove: (step: number) => void; onDecided: (o: IncomingOutcome) => void; onNamed: (named: NamedPage) => void;
 }) {
   const [detail, setDetail] = useState<IncomingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [vp, setVp] = useState<"desktop" | "mobile">("desktop");
   const [busy, setBusy] = useState(false);
-  const [ask, setAsk] = useState<Ask | null>(null);
+  const [choice, setChoice] = useState<Choice | null>(null);
+  const [note, setNote] = useState("");
+  const [when, setWhen] = useState<"now" | "later" | null>(null);
+  const [warned, setWarned] = useState<Warned | null>(null);
   const [picked, setPicked] = useState<{ cut: IncomingCut; block: Block | null } | null>(null);
   // Block by block against the live capture: at which width, which incoming block and which live block beside it.
   // Null, or another width than the one shown: the whole page.
   const [comparing, setCompare] = useState<{ vp: "desktop" | "mobile"; at: number; liveAt: number | null } | null>(null);
   const compare = comparing?.vp === vp ? comparing : null;
-  const noteRef = useRef<HTMLInputElement>(null);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
   const status = result?.status ?? page.status;
 
   const load = useCallback(() => incomingApi.detail(page.id).then(setDetail, (e: Error) => setError(e.message)), [page.id]);
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => { if (ask) noteRef.current?.focus(); }, [ask?.decision]); // eslint-disable-line react-hooks/exhaustive-deps -- focus when the question opens, not on every letter
 
   const send = useCallback(async (body: Parameters<typeof incomingApi.decide>[1]) => {
     setBusy(true);
     setError(null);
     try {
       const out = await incomingApi.decide(page.id, body);
-      setAsk(null);
+      setChoice(null);
+      setNote("");
+      setWhen(null);
+      setWarned(null);
       onDecided(out);
-      if (out.status === "retake") pokeRetakes();
+      if (out.status === "retake") ("retake" in body && body.retake === "later" ? pokeLaterRetakes : pokeRetakes)();
       void load();
     } catch (e) {
       // The capture is the one users see and has nothing to fall back to: say what taking it down does, and ask again.
       if (e instanceof IncomingApiError && e.code === "CONFIRM_REQUIRED" && (body.decision === "reject" || body.decision === "retake")) {
-        setAsk({ decision: body.decision, note: body.note, confirm: e.checks.filter((c) => c.confirm).map((c) => c.code), warned: e.checks.map((c) => c.message) });
+        setWarned({ codes: e.checks.filter((c) => c.confirm).map((c) => c.code), messages: e.checks.map((c) => c.message) });
       } else setError((e as Error).message);
     } finally { setBusy(false); }
   }, [page.id, onDecided, load]);
@@ -409,17 +454,38 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
     if (at != null) compareAt(at, liveAt);
   };
 
-  const approve = useCallback(() => { if (status !== "approved" && !busy) void send({ decision: "approve" }); }, [status, busy, send]);
-  const start = useCallback((decision: "reject" | "retake") => { if (status !== (decision === "reject" ? "rejected" : "retake") && !busy) setAsk({ decision, note: "", confirm: [], warned: [] }); }, [status, busy]);
+  const already = (c: Choice) => status === (c === "approve" ? "approved" : c === "reject" ? "rejected" : "retake");
+  const decideTo = useCallback((c: Choice) => {
+    if (busy || status === (c === "approve" ? "approved" : c === "reject" ? "rejected" : "retake")) return;
+    setChoice(c);
+    setWhen(null);
+    setWarned(null);
+    if (c !== "approve") window.setTimeout(() => noteRef.current?.focus(), 0);
+  }, [busy, status]);
+  const noteNeeded = choice === "retake" || choice === "reject";
+  const missing: string | null =
+    !choice ? "choose what happens to this page (step 1)."
+    : noteNeeded && !note.trim() ? `${choice === "retake" ? "say what the crawler should do differently" : "say why it is rejected"} (step 2).`
+    : choice === "retake" && !when ? "choose when to retake (step 3)."
+    : null;
+  const submit = useCallback(() => {
+    if (busy || missing || !choice) return;
+    if (choice === "approve") return void send({ decision: "approve", note: note.trim() || undefined });
+    void send({ decision: choice, note: note.trim(), confirm: warned?.codes, retake: choice === "retake" && when ? when : undefined });
+  }, [busy, missing, choice, note, warned, when, send]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const el = event.target as HTMLElement | null;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)) {
-        if (event.key === "Escape" && ask) { event.preventDefault(); event.stopPropagation(); setAsk(null); }
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); el.blur(); }
+        // Enter in the note submits (Shift+Enter is a new line).
+        else if (event.key === "Enter" && !event.shiftKey && el === noteRef.current) { event.preventDefault(); submit(); }
         return;
       }
+      // The page's name is being picked: the list has the keys; closed, its button keeps the ones that open it.
+      if (el?.closest('[role="listbox"]') || (el?.closest('[role="combobox"]') && ["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key))) return;
       const key = event.key.toLowerCase();
       const run = (fn: () => void) => { event.preventDefault(); fn(); };
       // Block by block, the arrows walk the blocks and Esc goes back to the whole page (not out of Incoming).
@@ -428,9 +494,10 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
         if (key === "escape") return run(() => setCompare(null));
         return run(() => stepCompare(key === "arrowright" || key === "arrowdown" ? 1 : -1));
       }
-      if (key === "a") run(approve);
-      else if (key === "r") run(() => start("retake"));
-      else if (key === "x") run(() => start("reject"));
+      if (key === "a") run(() => decideTo("approve"));
+      else if (key === "r") run(() => decideTo("retake"));
+      else if (key === "x") run(() => decideTo("reject"));
+      else if (key === "enter") run(submit);
       else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
       else if (key === "arrowleft" || key === "arrowup") run(() => onMove(-1));
       else if (key === "w") run(() => setVp("desktop"));
@@ -438,7 +505,40 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [approve, start, onMove, ask, compare, stepCompare]);
+  }, [decideTo, submit, onMove, compare, stepCompare]);
+
+  const steps: GuideStep[] = [
+    {
+      key: "do",
+      title: "What should happen to the full page?",
+      state: choice ? "done" : "needed",
+      hint: choice ? null : status === "approved" ? "It is shown to users now. Retake or Reject takes this capture down." : "Pick one. Nothing is saved until you press Submit.",
+      body: (
+        <div role="radiogroup" aria-label="What to do" className="grid gap-1.5">
+          <ChoiceCard on={choice === "approve"} onClick={() => decideTo("approve")} icon={<Check />} kbd="A" title="Approve the full page" about="Show the page to users, whole." disabled={already("approve")} />
+          <ChoiceCard on={choice === "retake"} onClick={() => decideTo("retake")} icon={<RotateCcw />} kbd="R" title="Retake the full page" about="The page was captured wrongly: capture all of it again." disabled={already("retake")} />
+          <ChoiceCard on={choice === "reject"} onClick={() => decideTo("reject")} icon={<X />} kbd="X" title="Reject the full page" about="Not the store's page, or not worth having." disabled={already("reject")} />
+        </div>
+      ),
+    },
+    {
+      key: "why",
+      title: choice === "retake" ? "What should the crawler do differently?" : choice === "reject" ? "Why is it rejected?" : "Add a note",
+      state: !choice ? "waiting" : noteNeeded ? (note.trim() ? "done" : "needed") : note.trim() ? "done" : "optional",
+      hint: !choice ? "Do step 1 first." : noteNeeded ? "Needed: one line is enough." : "Optional.",
+      body: (
+        <textarea ref={noteRef} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} rows={2} aria-label="Note"
+          className={cn("w-full resize-none rounded-lg border bg-background px-2.5 py-1.5 outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring", noteNeeded && !note.trim() && "border-primary")}
+          placeholder={choice === "retake" ? "The hero had not loaded" : choice === "reject" ? "A bot wall, not the store" : "Optional"} />
+      ),
+    },
+    ...(choice === "retake" ? [retakeWhenStep({ about: "page", value: when, onChange: (w) => w !== "none" && setWhen(w), keys: false })] : []),
+  ];
+  const submitLabel = warned ? "Take it down anyway"
+    : choice === "approve" ? "Approve the full page"
+    : choice === "retake" ? (when === "later" ? "Retake the full page later" : "Retake the full page now")
+    : choice === "reject" ? "Reject the full page"
+    : "Submit";
 
   const live = detail?.liveViews?.[vp] ?? null;
   return (
@@ -484,10 +584,12 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
           <div className="flex flex-col gap-1">
             <p className="flex flex-wrap items-center gap-1.5 text-[14px] font-semibold">{detail?.brand ?? page.host}{detail?.newStore && <Chip tone="new">New store</Chip>}</p>
-            <p className="text-muted-foreground"><span className="capitalize text-foreground">{page.type}</span> page · <a href={page.url} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">{pathOf(page.url)}</a></p>
+            <p className="text-muted-foreground"><span className="text-foreground">{asPage(page)}</span> · <a href={page.url} target="_blank" rel="noreferrer" className="text-link underline-offset-4 hover:underline">{pathOf(page.url)}</a></p>
             <p className="text-muted-foreground">{against(page)}.</p>
             <p className="text-muted-foreground">Imported {date(page.importedAt)}{page.run ? ` in run “${page.run}”` : ""}; waiting {count(daysSince(page.importedAt), "day")}.</p>
           </div>
+
+          <PageNamePicker key={page.url} page={page} onNamed={onNamed} />
 
           <div className="flex flex-col gap-1.5">
             <p className="font-medium">{page.findings.length ? `${PILE_LABEL[page.pile]}: ${page.findings.length}` : "Nothing was found on this page."}</p>
@@ -501,64 +603,40 @@ function Decide({ page, result, position, ends, onMove, onDecided }: {
 
           {picked && (
             <div className="flex flex-col gap-2 rounded-lg border p-2.5">
-              <p className="flex items-center gap-2"><span className="font-medium">Block {picked.cut.index + 1} · {picked.cut.type}</span>
+              <p className="flex items-center gap-2"><AboutBadge about="block" /><span className="font-medium">Block {picked.cut.index + 1} · {picked.cut.type}</span>
                 <button type="button" aria-label="Close" className="ml-auto text-muted-foreground hover:text-foreground" onClick={() => setPicked(null)}><X className="size-4" /></button></p>
-              <p className="text-pretty text-muted-foreground">Flag it to hide it from the wall or fix its type before you approve. It stays on its page either way: if the page itself is wrong, send it for a retake.</p>
-              {picked.block ? <FlagControl block={picked.block} variant="bar" /> : <p className="text-muted-foreground">Loading the block…</p>}
+              <p className="text-pretty text-muted-foreground">The flag here is about this block only: hide it, retake it or fix its type before you approve. It stays on its page either way. If the full page is wrong, use Retake the full page below.</p>
+              {picked.block ? <FlagControl block={picked.block} variant="bar" inPageReview /> : <p className="text-muted-foreground">Loading the block…</p>}
             </div>
           )}
 
           {result && (
             <p role="status" className="flex items-start gap-2 rounded-lg bg-muted px-2.5 py-2">
               <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"><Check className="size-3" strokeWidth={3} aria-hidden /></span>
-              <span className="min-w-0 flex-1 text-pretty">{result.note}{result.status === "approved" && result.live ? " The wall follows within about ten minutes." : ""}</span>
+              <span className="min-w-0 flex-1 text-pretty">{result.note}{result.status === "approved" && result.live ? " Users see it within about a minute." : ""}</span>
             </p>
           )}
           {!result && page.status !== "pending" && (
             <p className="rounded-lg bg-muted px-2.5 py-2 text-pretty">{STATUS_WORD[page.status]}{page.reviewedBy ? ` by ${page.reviewedBy}` : ""}{page.reviewedAt ? ` on ${date(page.reviewedAt)}` : ""}{page.reviewNote ? `: “${page.reviewNote}”` : "."}</p>
           )}
+          {!result && <ReviewingAbout about="page">To review one block, click it in the page.</ReviewingAbout>}
+          {!result && <StepGuide steps={steps} label="Decide on this page, step by step" />}
           {error && detail && <p role="alert" className="text-destructive">{error}</p>}
         </div>
 
         <div className="flex shrink-0 flex-col gap-2 border-t p-4">
-          {ask ? (
-            <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); if (ask.note.trim() && !busy) void send({ decision: ask.decision, note: ask.note.trim(), confirm: ask.confirm }); }}>
-              {ask.warned.map((w) => <p key={w} role="alert" className="rounded-lg bg-destructive/10 px-2.5 py-1.5 text-pretty text-destructive">{w}</p>)}
-              <label className="flex flex-col gap-1">
-                <span className="font-medium">{ask.decision === "retake" ? "What should the crawler do differently?" : "Why is this page rejected?"} <span className="font-normal text-muted-foreground">(required)</span></span>
-                <input ref={noteRef} value={ask.note} onChange={(e) => setAsk({ ...ask, note: e.target.value })} maxLength={2000}
-                  className="h-9 rounded-md border bg-background px-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring" placeholder={ask.decision === "retake" ? "The hero had not loaded" : "A bot wall, not the store"} />
-              </label>
-              <div className="flex gap-2">
-                <Button type="submit" size="sm" disabled={busy || !ask.note.trim()}>
-                  {ask.warned.length ? "Take it down anyway" : ask.decision === "retake" ? "Send for a retake" : "Reject"}
-                </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={() => setAsk(null)}>Cancel</Button>
-              </div>
-            </form>
-          ) : (
-            <>
-              <RetakeProgress host={page.host} url={page.url} />
-              <div className="flex flex-wrap gap-2">
-                <Button disabled={busy || status === "approved"} onClick={approve}><Check /> Approve <Key>A</Key></Button>
-                <Button variant="outline" disabled={busy || status === "retake"} onClick={() => start("retake")}><RotateCcw /> Retake <Key>R</Key></Button>
-                <Button variant="outline" disabled={busy || status === "rejected"} onClick={() => start("reject")}><X /> Reject <Key>X</Key></Button>
-                {(status === "rejected" || status === "retake") && (
-                  <Button variant="ghost" disabled={busy} onClick={() => void send({ decision: "reopen" })}><Undo2 /> Put back</Button>
-                )}
-              </div>
-              <p className="text-[12px] text-pretty text-muted-foreground">
-                {status === "approved" ? (detail?.takedown.length ? "This is the only approved capture of the page: Reject or Retake takes the page off the site, and asks you to confirm." : "Reject or Retake takes this capture down; the page shows its older approved capture again, if it has one.")
-                  : "Approve shows the page to users, whole. Click a block, on either side, to compare it with the live page's block by block, and to hide it from the wall or fix its type first. Arrows move; Esc closes."}
-              </p>
-            </>
+          <RetakeProgress host={page.host} url={page.url} />
+          {warned?.messages.map((w) => <p key={w} role="alert" className="rounded-lg bg-destructive/10 px-2.5 py-1.5 text-pretty text-destructive">{w}</p>)}
+          {!result && <SubmitStep step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
+          {(status === "rejected" || status === "retake") && (
+            <Button variant="ghost" size="sm" className="self-start" disabled={busy} onClick={() => void send({ decision: "reopen" })}><Undo2 /> Put back in the pile</Button>
           )}
+          <p className="text-[12px] text-pretty text-muted-foreground">
+            {status === "approved" ? (detail?.takedown.length ? "This is the only approved capture of the page: Reject or Retake takes the page off the site, and asks you to confirm." : "Reject or Retake takes this capture down; the page shows its older approved capture again, if it has one.")
+              : "Click a block, on either side, to compare it with the live page's block by block, and to hide it from the wall or fix its type first. Arrows move; Esc closes."}
+          </p>
         </div>
       </aside>
     </div>
   );
-}
-
-function Key({ children }: { children: React.ReactNode }) {
-  return <kbd className="ml-1 rounded border border-current/30 px-1 font-mono text-[10px] leading-4 opacity-70">{children}</kbd>;
 }

@@ -51,6 +51,7 @@ export function crawlerFetch(url: string, init: RequestInit = {}): Promise<Respo
 export type Robots = {
   isAllowed(url: string, ua?: string): boolean | undefined;
   getCrawlDelay(ua?: string): number | undefined;
+  getSitemaps(): string[];
 };
 export const robotsParser = robotsParserModule as unknown as (url: string, contents: string) => Robots;
 
@@ -60,7 +61,13 @@ export const BOT_NAME = 'SectionaryBot';
 // 0.7 (20 Nov 2026): presses play on videos that wait for it, records them and pauses them again.
 // 0.9 (4 Dec 2026): a daily A/B tests check (src/ab-pass.ts): the home page and the testing tool's configuration, two plain requests;
 // and, during a capture, a screenshot of each version of a test the page already holds (src/ab-versions.ts), with no request.
-export const BOT_VERSION = '0.9';
+// 1.0 (9 Dec 2026): ab-capture --pin may open a page once per version of a test with the testing tool's preview link,
+// marked as a preview so the store's results leave it out, and never reports the visit (AB-09, src/ab-pin-visit.ts).
+// 1.1 (14 Dec 2026): when a test runs on chosen products, the daily A/B tests check also reads the store's public
+// product list (/products.json, up to two requests) to find those products' pages (src/ab-products.ts).
+// 1.2 (15 Dec 2026): a site retake that looks for new pages also reads the store's sitemap (up to three files) and
+// each candidate page once as plain HTML (up to twenty), to see what kind of page it is and its template (src/discover.ts).
+export const BOT_VERSION = '1.2';
 /** Set SECTIONARY_BOT_URL once the /bot page exists on the real domain. */
 export const BOT_INFO_URL = process.env.SECTIONARY_BOT_URL || '';
 export const BOT_TOKEN = `${BOT_NAME}/${BOT_VERSION}${BOT_INFO_URL ? ` (+${BOT_INFO_URL})` : ''}`;
@@ -88,6 +95,8 @@ type Rule = {
   source: 'robots' | 'none' | 'error' | 'dead';
   isAllowed: (url: string) => boolean;
   delayMs: number | null;
+  /** The sitemaps robots.txt names (Sitemap: lines), for a site retake that looks for new pages. */
+  sitemaps?: string[];
 };
 
 /** A DNS failure is a dead host, not a transient problem on our side. */
@@ -263,6 +272,7 @@ export class Politeness {
           // the caller resolves the right origin first.
           isAllowed: (url) => robots.isAllowed(url, BOT_NAME) !== false,
           delayMs: typeof delay === 'number' ? Math.min(delay * 1000, MAX_CRAWL_DELAY_MS) : null,
+          sitemaps: robots.getSitemaps(),
         };
       }
       // No robots file, or one we may not read (any 4xx but 429): the
@@ -293,6 +303,11 @@ export class Politeness {
     if (rule.source === 'dead') return { ok: false, reason: 'dead' };
     if (rule.source === 'error') return { ok: false, reason: 'robots-unreachable' };
     return rule.isAllowed(url) ? { ok: true } : { ok: false, reason: 'robots' };
+  }
+
+  /** The sitemaps the origin's robots.txt names, read with its rules (no request of its own). */
+  async sitemaps(origin: string, lane: Lane = 'other'): Promise<string[]> {
+    return (await this.rule(new URL(origin).origin, lane)).sitemaps ?? [];
   }
 
   /** Block until this host may be hit again, then reserve the next slot. */

@@ -14,22 +14,32 @@ import type { Viewport } from "@/contracts/block";
 import { BlockTiles, ChooseAll, useSiteBlocks } from "@/components/site-block-picker";
 import { StoreIcon } from "@/components/store-icon";
 import { pokeRetakes, SiteRetakeProgress } from "@/components/retake-watcher";
+import { nextReach, RETAKE_BUTTON, RetakeReachPills } from "@/components/retake-reach";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { PileCards, type Pile } from "@/components/pile-cards";
-import { PAGE_TYPE_LABEL } from "@/lib/blocks";
+import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
+import { SingleBlockReview } from "@/components/review-queue";
+import { pokeLaterRetakes } from "@/components/later-retakes";
+import { ReviewingAbout } from "@/components/review-about";
+import { retakeWhenStep } from "@/components/retake-when";
+import { asPage, asPageInWords, pageLabel } from "@/lib/page-names";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
-import { isSiteIssue, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
+import { isSiteIssue, SITE_ISSUES, siteIssueLabel, siteVerdictLabel, type RetakeReach, type SiteAction, type SiteIssue, type SiteReviewRecord, type SiteVerdict } from "@/lib/review-rules";
 import { setSiteFlagged, siteReviewApi, type SiteQueueCounts, type SiteQueueItem, type SiteQueueSource, type SiteReviewOutcome } from "@/lib/reviews";
 
 /**
  * /review, Sites tab · the staff queue for whole stores. Like the blocks: a pile is a grid of
  * cards, and opening one shows that site with every page it was captured on side by side and how
  * its blocks stand, so a store that was captured wrongly or is not worth having shows at a glance.
- * The arrows go on to the next site of the pile. In the open view, on the keyboard:
+ * The arrows go on to the next site of the pile. The verdict is a guide read from top to bottom
+ * (components/review-step-guide.tsx): 1 what to do, 2 what is wrong, 3 a comment, then Submit, grey
+ * until the needed steps are done. Tapping one of its blocks opens that block alone, reviewed the way a
+ * block is in its queue (SingleBlockReview), then back to the site. In the open view, on the keyboard:
  *
- *   V of value · P has problems · N not of value · D dismiss the flag
- *   H hide from the wall (B brings a hidden site back) · R retake every page
+ *   Step 1: V of value · P has problems · N not of value · D dismiss the flag
+ *   H hide from the wall (B brings a hidden site back) · R retake every page · Enter submits
+ *   E what the retake reaches: the pages it has, more pages, landing pages, or the whole site (RETAKE_REACH)
  *   1 to 8 what is wrong · C comment · arrows move · Z undo the last one
  *
  * Pressing a page's picture opens that page whole, in the window a site's own page opens it in.
@@ -60,8 +70,8 @@ const PILES: (Pile<SiteQueueSource> & { about: string; empty: string })[] = [
     empty: "No site is hidden from the wall.",
   },
   {
-    key: "retakes", label: "Retakes waiting", sub: "Waiting for the crawler",
-    about: "Sites whose pages were sent to be captured again and are waiting for the crawler.",
+    key: "retakes", label: "Retakes waiting", sub: "With the crawler, or failed",
+    about: "Sites whose pages were sent to be captured again and are not done yet. A site whose retake failed says so: open it and press Try again.",
     empty: "No site is waiting for a retake.",
   },
   {
@@ -127,6 +137,8 @@ export function SiteQueue() {
   // The page opened whole from the open site (its URL). While it is open the keyboard is the page's, not the verdict's.
   // Kept with the site it was opened on, so it is never still "open" when another site, or the same one later, is opened.
   const [pageOpen, setPageOpen] = useState<{ key: string; url: string } | null>(null);
+  // A block of the open site opened on its own to review it (pressed in the Blocks view). Kept with its site, like the page.
+  const [blockOpen, setBlockOpen] = useState<{ key: string; id: string } | null>(null);
   const [loaded, setLoaded] = useState<{ key: string; error?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -206,6 +218,7 @@ export function SiteQueue() {
   const entry = loading ? undefined : entries[at];
   const entryKey = entry ? keyOfEntry(entry) : null;
   const openPage = viewing && pageOpen && pageOpen.key === entryKey ? pageOpen.url : null;
+  const openBlock = viewing && blockOpen && blockOpen.key === entryKey ? blockOpen.id : null;
   const move = useCallback((by: number) => setAt((i) => Math.min(Math.max(i + by, 0), Math.max(entries.length - 1, 0))), [entries.length]);
 
   /** A site's reviews with the one a verdict just wrote, in place of its earlier self or first. */
@@ -307,6 +320,7 @@ export function SiteQueue() {
             onClose={() => {
               setViewing(false);
               setPageOpen(null);
+              setBlockOpen(null);
             }}
             label="Review this site" className="h-[calc(100dvh-2rem)] max-w-[1500px] lg:overflow-hidden">
             {viewing && (
@@ -318,6 +332,8 @@ export function SiteQueue() {
                   onLook={setLook}
                   openPage={openPage}
                   onOpenPage={(url) => setPageOpen(url ? { key: entryKey, url } : null)}
+                  openBlock={openBlock}
+                  onOpenBlock={(id) => setBlockOpen(id ? { key: entryKey, id } : null)}
                   // What was done to one of its pages joins the site's history at once.
                   onReview={(review) => setEntries((all) => all.map((e) => (keyOfEntry(e) === entryKey ? { ...e, reviews: e.reviews.some((r) => r.id === review.id) ? e.reviews.map((r) => (r.id === review.id ? review : r)) : [review, ...e.reviews] } : e)))}
                   chosen={picked.key === entryKey ? picked.ids : []} onChosen={(ids) => setPicked({ key: entryKey, ids })} />
@@ -326,7 +342,7 @@ export function SiteQueue() {
                   entry={entry}
                   entryKey={entryKey}
                   chosen={picked.key === entryKey ? picked.ids : []}
-                  paused={openPage !== null}
+                  paused={openPage !== null || openBlock !== null}
                   position={`${at + 1} / ${Math.max(total, entries.length).toLocaleString("en-GB")}`}
                   ends={{ first: at === 0, last: at >= entries.length - 1 }}
                   busy={busy}
@@ -355,8 +371,8 @@ const inOrder = (pages: SiteQueueItem["pages"]) => {
 /** Why a site is in the pile, in a line: its flag, how it stands on the wall, or its verdict. */
 function whyOfSite(e: Entry): string {
   const waiting = e.reviews.find((r) => r.id === e.reviewId);
-  if (waiting?.pageUrl) return [`Flagged page ${pathOf(waiting.pageUrl)}`, waiting.issue ? siteIssueLabel(waiting.issue) : "no reason given", waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
-  if (waiting) return ["Flagged", waiting.issue ? siteIssueLabel(waiting.issue) : "no reason given", waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
+  if (waiting?.pageUrl) return [`Full page flagged: ${pathOf(waiting.pageUrl)}`, waiting.issue ? siteIssueLabel(waiting.issue) : "no reason given", waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
+  if (waiting) return ["Whole site flagged", waiting.issue ? siteIssueLabel(waiting.issue) : "no reason given", waiting.comment && `“${waiting.comment}”`].filter(Boolean).join(" · ");
   const stands = [e.hidden && "Hidden from the wall", e.retakes > 0 && `${e.retakes} ${e.retakes === 1 ? "page waits" : "pages wait"} for a retake`, e.verdict && siteVerdictLabel(e.verdict)].filter(Boolean);
   return stands.length ? stands.join(" · ") : `${e.pages.length} ${e.pages.length === 1 ? "page" : "pages"} · ${e.blocks.onWall.toLocaleString("en-GB")} blocks on the wall`;
 }
@@ -406,15 +422,18 @@ function SiteTile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
   );
 }
 
-/** The side of the queue where one site is judged, and the keyboard for all of it. */
+/** What can be chosen in step 1 of a site's review. */
+type SiteKind = SiteVerdict | SiteAction | "dismiss" | "show";
+
+/** The side of the queue where one site is judged, step by step, and the keyboard for all of it. */
 function Verdict({
   entry, entryKey, chosen, paused, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo,
 }: {
   entry: Entry;
   entryKey: string;
-  /** The blocks pressed in the list under the site's pages: a hide takes only these, when there are any. */
+  /** The blocks ticked in the list under the site's pages: a hide takes only these, when there are any. */
   chosen: string[];
-  /** Something is open over the verdict (a page, whole): its keys are not the verdict's. */
+  /** Something is open over the verdict (a page, whole, or one block): its keys are not the verdict's. */
   paused: boolean;
   position: string;
   ends: { first: boolean; last: boolean };
@@ -430,23 +449,52 @@ function Verdict({
   const waiting = useMemo(() => entry.reviews.find((r) => r.id === entry.reviewId && (r.status === "open" || r.status === "needs_person")) ?? null, [entry]);
   const [issue, setIssue] = useState<SiteIssue | null>(waiting && isSiteIssue(waiting.issue) ? waiting.issue : null);
   const [comment, setComment] = useState("");
+  /** Step 1: what is to be done. Nothing goes until Submit. */
+  const [kind, setKind] = useState<SiteKind | null>(null);
+  // With a retake: start it now, or leave it in Retakes to start (migration 0047).
+  const [when, setWhen] = useState<"now" | "later" | null>(null);
+  /** With Hide and some blocks ticked: every block of the site instead of only the ticked ones. */
+  const [hideAll, setHideAll] = useState(false);
+  /** How far Retake site reaches: the pages it has, or new ones from its home page's links. Not for a flag about one page. */
+  const [reach, setReach] = useState<RetakeReach>("pages");
   const [hint, setHint] = useState<string | null>(null);
   const commentRef = useRef<HTMLTextAreaElement>(null);
+  /** The page this flag is about, when it is about one page and not the whole site. */
+  const flaggedPage = waiting?.pageUrl ? (entry.pages.find((p) => p.url === waiting.pageUrl) ?? { url: waiting.pageUrl, type: "page" }) : null;
+  /** The pills that look for new pages: for the whole site, or a flag about its home page (where the crawler starts). */
+  const explorable = !flaggedPage || flaggedPage.type === "home";
+
+  const pageFlag = Boolean(waiting?.pageUrl);
+  const choose = useCallback((next: SiteKind) => {
+    setHint(null);
+    if (next === "dismiss" && !waiting) return setHint("This site has no flag to dismiss.");
+    if (next === "show" && !entry.hidden) return setHint("This site is not hidden from the wall.");
+    if (next === "hide" && entry.hidden) return setHint("It is already hidden from the wall. B brings it back.");
+    if (pageFlag && (next === "valuable" || next === "problem" || next === "not-valuable")) return setHint("This flag is about one page: hide its blocks, retake it, or dismiss the flag.");
+    setKind(next);
+    setWhen(null);
+  }, [waiting, entry.hidden, pageFlag]);
+
+  // What the chosen action asks for.
+  const issueStep = !kind ? "waiting" : kind === "valuable" || kind === "dismiss" || kind === "show" ? "skipped" : issue ? "done" : kind === "problem" ? "needed" : "optional";
+  const commentNeeded = issue === "other" && !comment.trim() && !waiting?.comment && kind !== null && kind !== "dismiss" && kind !== "show";
+  const missing: string | null =
+    !kind ? "choose what to do with this site (step 1)."
+    : kind === "problem" && !issue ? "say what the problem is (step 2)."
+    : commentNeeded ? "\"Other\" needs a comment saying what is wrong (step 3)."
+    : kind === "retake" && !when ? "choose when to retake (step 4)."
+    : null;
 
   const act = useCallback(
-    async (kind: SiteVerdict | SiteAction | "dismiss" | "show", everything = false) => {
+    async (kind: SiteKind, everything = false) => {
       if (busy) return;
       // A hide takes the chosen blocks when some are chosen, unless it was asked for the whole site.
       const blocks = kind === "hide" && chosen.length > 0 && !everything ? chosen : undefined;
       if (entry.result) return setHint("Already done. Z takes it back.");
       const note = comment.trim() || undefined;
       const doing = kind === "hide" || kind === "retake";
-      if (kind === "dismiss" && !waiting) return setHint("This site has no flag to dismiss.");
-      if (kind === "show" && !entry.hidden) return setHint("This site is not hidden from the wall.");
-      if (kind === "hide" && entry.hidden) return setHint("It is already hidden from the wall. B brings it back.");
-      if (waiting?.pageUrl && (kind === "valuable" || kind === "problem" || kind === "not-valuable")) return setHint("This flag is about one page: hide its blocks, retake it, or dismiss the flag.");
-      if (kind === "problem" && !issue) return setHint("Say what the problem is first: 1 to 8.");
-      if (issue === "other" && !note && !waiting?.comment && kind !== "dismiss" && kind !== "show") return setHint('"Other" needs a comment: press C.');
+      const explore = kind === "retake" && explorable && reach !== "pages" ? reach : undefined;
+      const retakeWhen = kind === "retake" && when ? when : undefined;
       setBusy(true);
       setHint(null);
       try {
@@ -455,23 +503,30 @@ function Verdict({
           const out = await siteReviewApi.create({ host: entry.store.host, action: "show" });
           onDecided(entryKey, { text: "Brought back to the wall.", reviewId: null, to: "rejected" }, out);
         } else if (waiting) {
-          const out = await siteReviewApi.decide(waiting.id, kind === "dismiss" ? { decision: "dismiss", note } : { decision: kind, issue: issue ?? undefined, note, blocks });
+          const out = await siteReviewApi.decide(waiting.id, kind === "dismiss" ? { decision: "dismiss", note } : { decision: kind, issue: issue ?? undefined, note, blocks, explore, retake: retakeWhen });
           onDecided(entryKey, { text: out.review.resolutionNote ?? "Done.", reviewId: waiting.id, to: "open" }, out);
         } else if (kind !== "dismiss") {
-          const out = await siteReviewApi.create(doing ? { host: entry.store.host, action: kind, blocks, issue, comment: note } : { host: entry.store.host, verdict: kind, issue, comment: note });
+          const out = await siteReviewApi.create(doing ? { host: entry.store.host, action: kind, blocks, issue, comment: note, explore, retake: retakeWhen } : { host: entry.store.host, verdict: kind, issue, comment: note });
           onDecided(entryKey, { text: out.review.resolutionNote ?? "Done.", reviewId: out.review.id, to: "rejected" }, out);
         }
-        if (kind === "retake") pokeRetakes();
+        if (kind === "retake") (when === "later" ? pokeLaterRetakes : pokeRetakes)();
       } catch (e) {
         setHint((e as Error).message);
       } finally {
         setBusy(false);
       }
     },
-    [entry, entryKey, busy, setBusy, issue, waiting, comment, onDecided, chosen],
+    [entry, entryKey, busy, setBusy, issue, waiting, comment, onDecided, chosen, reach, explorable, when],
   );
 
-  // The keyboard, but not while typing a comment or a filter.
+  /** The last step: only when every needed step is done. */
+  const submit = useCallback(() => {
+    if (busy || entry.result) return;
+    if (missing) return setHint(`To submit: ${missing}`);
+    if (kind) void act(kind, kind === "hide" && hideAll);
+  }, [busy, entry.result, missing, kind, hideAll, act]);
+
+  // The keyboard, but not while typing a comment or a filter. The letters choose step 1; Enter submits.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (paused || event.altKey || event.metaKey || event.ctrlKey) return;
@@ -489,13 +544,16 @@ function Verdict({
         event.preventDefault();
         job();
       };
-      if (key === "v") run(() => void act("valuable"));
-      else if (key === "p") run(() => void act("problem"));
-      else if (key === "n") run(() => void act("not-valuable"));
-      else if (key === "d") run(() => void act("dismiss"));
-      else if (key === "h") run(() => void act("hide"));
-      else if (key === "b") run(() => void act("show"));
-      else if (key === "r") run(() => void act("retake"));
+      const pick = (next: SiteKind) => run(() => !entry.result && choose(next));
+      if (key === "enter") run(submit);
+      else if (key === "v") pick("valuable");
+      else if (key === "p") pick("problem");
+      else if (key === "n") pick("not-valuable");
+      else if (key === "d") pick("dismiss");
+      else if (key === "h") pick("hide");
+      else if (key === "b") pick("show");
+      else if (key === "r") pick("retake");
+      else if (key === "e" && explorable) run(() => setReach(nextReach));
       else if (key === "z") run(onUndo);
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "arrowright" || key === "arrowdown") run(() => onMove(1));
@@ -504,12 +562,130 @@ function Verdict({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [act, onUndo, onMove, paused]);
+  }, [submit, choose, onUndo, onMove, paused, explorable, entry.result]);
+
+  const hideLabel = flaggedPage ? "Hide the full page from the wall" : chosen.length > 0 && !hideAll ? `Hide the ${chosen.length} ticked ${chosen.length === 1 ? "block" : "blocks"}` : "Hide the whole site from the wall";
+  const retakeLabel = flaggedPage && reach === "pages" ? "Retake the full page" : reach === "pages" ? "Retake the whole site" : RETAKE_BUTTON[reach];
+  const submitLabel =
+    kind === "valuable" ? "Mark it of value"
+    : kind === "problem" ? "Mark it as having problems"
+    : kind === "not-valuable" ? "Mark it of no value"
+    : kind === "hide" ? hideLabel
+    : kind === "show" ? "Bring it back to the wall"
+    : kind === "retake" ? (when === "later" ? `${retakeLabel}, later` : retakeLabel)
+    : kind === "dismiss" ? "Dismiss the flag"
+    : "Submit";
 
   const s = entry.store;
-  /** The page this flag is about, when it is about one page and not the whole site. */
-  const flaggedPage = waiting?.pageUrl ? (entry.pages.find((p) => p.url === waiting.pageUrl) ?? { url: waiting.pageUrl, type: "page" }) : null;
   const facts = [platformLabel(s.platform), s.theme, industryLabel(s.industry), s.rank != null ? `rank ${rankLabel(s.rank)}` : null].filter(Boolean).join(" · ");
+
+  const steps: GuideStep[] = [
+    {
+      key: "do",
+      title: flaggedPage ? "What do you want to do with the full page?" : "What do you want to do with the whole site?",
+      state: kind ? "done" : "needed",
+      hint: kind ? null : "Pick one. Nothing is saved until you press Submit at the bottom.",
+      body: (
+        <div className="flex flex-col gap-2">
+          {!flaggedPage && (
+            <div role="radiogroup" aria-label="Judge the site" className="flex flex-col gap-1.5">
+              <span className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Judge the whole site</span>
+              <ChoiceCard on={kind === "valuable"} onClick={() => choose("valuable")} icon={<ThumbsUp />} kbd="V" title="Of value" about="Worth having, and captured right." />
+              <ChoiceCard on={kind === "problem"} onClick={() => choose("problem")} icon={<TriangleAlert />} kbd="P" title="Has problems" about="Worth having, but something is wrong: a broken capture, a bot wall, wrong details." />
+              <ChoiceCard on={kind === "not-valuable"} onClick={() => choose("not-valuable")} icon={<ThumbsDown />} kbd="N" title="No value" about="Nothing a user would learn from." />
+            </div>
+          )}
+          <div role="radiogroup" aria-label="Act on it" className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">{flaggedPage ? "Act on the full page" : "Or act on the whole site"}</span>
+            {entry.hidden ? (
+              <ChoiceCard on={kind === "show"} onClick={() => choose("show")} icon={<Eye />} kbd="B" title="Bring it back to the wall" about="Its blocks go back on the Blocks page." />
+            ) : (
+              <ChoiceCard
+                on={kind === "hide"} onClick={() => choose("hide")} icon={<EyeOff />} kbd="H"
+                title={flaggedPage ? "Hide the full page" : "Hide the whole site"}
+                about={flaggedPage ? "Takes every block of this page off the wall." : "Takes its blocks off the Blocks page: all of them, or only the ones you tick on the left. It can be brought back."}
+              />
+            )}
+            <ChoiceCard
+              on={kind === "retake"} onClick={() => choose("retake")} icon={<RotateCcw />} kbd="R"
+              title={flaggedPage ? "Retake the full page" : "Retake the whole site"}
+              about={flaggedPage ? "Asks the crawler to capture the full page again, not one block." : "Asks the crawler to capture its pages again, or to look for new ones."}
+            />
+            {waiting && <ChoiceCard on={kind === "dismiss"} onClick={() => choose("dismiss")} icon={<FlagOff />} kbd="D" title="Dismiss the flag" about="Nothing needs doing: the flag is closed." />}
+          </div>
+          {kind === "hide" && !flaggedPage && chosen.length > 0 && (
+            <div role="radiogroup" aria-label="Which blocks" className="flex flex-col gap-1 rounded-lg bg-muted px-2.5 py-2 text-[12px]">
+              <span className="font-medium">Which blocks?</span>
+              {[
+                { all: false, label: `Only the ${chosen.length} ticked on the left` },
+                { all: true, label: "Every block of the site" },
+              ].map((o) => (
+                <label key={String(o.all)} className="flex items-center gap-2">
+                  <input type="radio" name="hide-scope" checked={hideAll === o.all} onChange={() => setHideAll(o.all)} className="accent-[var(--primary)]" />
+                  {o.label}
+                </label>
+              ))}
+            </div>
+          )}
+          {kind === "hide" && !flaggedPage && chosen.length === 0 && (
+            <p className="rounded-lg bg-muted px-2.5 py-2 text-[12px] text-pretty text-muted-foreground">
+              To hide only some blocks, tick them on the left (the box in each block’s corner). With none ticked, every block of the site is hidden.
+            </p>
+          )}
+          {kind === "retake" && explorable && <RetakeReachPills value={reach} onChange={setReach} disabled={busy} hint={<Kbd>E</Kbd>} />}
+        </div>
+      ),
+    },
+    {
+      key: "what",
+      title: "What is wrong with it?",
+      state: issueStep,
+      hint: !kind ? "Do step 1 first." : issueStep === "skipped" ? (kind === "valuable" ? "Not needed: nothing is wrong." : "Not needed for this.") : kind === "problem" ? "Pick the problem (or press 1 to 8)." : "Optional, but it helps the next person (or press 1 to 8).",
+      body: (
+        <div className="grid grid-cols-2 gap-1">
+          {SITE_ISSUES.map((i, n) => (
+            <button
+              key={i.key}
+              type="button"
+              title={i.hint}
+              aria-pressed={issue === i.key}
+              onClick={() => setIssue(issue === i.key ? null : i.key)}
+              className={cn(
+                "flex h-8 items-center gap-2 rounded-lg border px-2 text-left text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring touch:h-10",
+                issue === i.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
+              )}
+            >
+              <Kbd on={issue === i.key}>{n + 1}</Kbd>
+              <span className="truncate">{i.label}</span>
+            </button>
+          ))}
+        </div>
+      ),
+    },
+    {
+      key: "comment",
+      title: "Add a comment",
+      state: !kind ? "waiting" : commentNeeded ? "needed" : comment.trim() ? "done" : "optional",
+      hint: !kind ? "Do step 1 first." : commentNeeded ? "Needed: you picked \"Other\", so say what is wrong." : "Optional. Anything the next person should know.",
+      body: (
+        <textarea
+          ref={commentRef}
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          rows={2}
+          maxLength={2000}
+          aria-label="Comment"
+          placeholder={commentNeeded ? "Say what is wrong (needed with Other)" : "Optional · C to jump here"}
+          className={cn(
+            "min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
+            commentNeeded && "border-primary",
+          )}
+        />
+      ),
+    },
+    ...(kind === "retake" ? [retakeWhenStep({ about: flaggedPage && reach === "pages" ? "page" : "site", value: when, onChange: (w) => w !== "none" && setWhen(w), pages: flaggedPage ? 1 : 2 })] : []),
+  ];
+
   return (
     <aside aria-label="Verdict" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-4 pr-14">
@@ -522,7 +698,7 @@ function Verdict({
         <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
       </div>
 
-      <div className="flex flex-col gap-3 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div className="flex flex-col gap-4 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
 
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2.5">
@@ -547,10 +723,15 @@ function Verdict({
             {[entry.blocks.hidden > 0 && `${entry.blocks.hidden} of its blocks hidden by review`, entry.blocks.flagged > 0 && `${entry.blocks.flagged} flagged and waiting`].filter(Boolean).join(" · ")}
           </p>
         )}
+        {waiting && (
+          <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">
+            <span className="font-medium">Why it is here:</span> {whyOfSite(entry)}
+          </p>
+        )}
         {flaggedPage && (
           <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">
-            <span className="font-medium">This flag is about one page:</span> {PAGE_TYPE_LABEL[flaggedPage.type] ?? flaggedPage.type}{" "}
-            <span className="font-mono text-[11px]">{pathOf(flaggedPage.url)}</span>. Hide and Retake below act on that page only.
+            <span className="font-medium">This flag is about one page:</span> {pageLabel(flaggedPage)}{" "}
+            <span className="font-mono text-[11px]">{pathOf(flaggedPage.url)}</span>. Hide and Retake act on that page only{explorable ? "; More pages, Landing pages and Whole site look for new pages from it" : ""}.
           </p>
         )}
         {(entry.verdict || entry.hidden || entry.retakes > 0) && (
@@ -580,41 +761,13 @@ function Verdict({
         </p>
       ) : (
         <>
-          <fieldset>
-            <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">What is wrong, if anything</legend>
-            <div className="grid grid-cols-2 gap-1">
-              {SITE_ISSUES.map((i, n) => (
-                <button
-                  key={i.key}
-                  type="button"
-                  title={i.hint}
-                  aria-pressed={issue === i.key}
-                  onClick={() => setIssue(issue === i.key ? null : i.key)}
-                  className={cn(
-                    "flex h-8 items-center gap-2 rounded-lg border px-2 text-left text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring touch:h-10",
-                    issue === i.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
-                  )}
-                >
-                  <Kbd on={issue === i.key}>{n + 1}</Kbd>
-                  <span className="truncate">{i.label}</span>
-                </button>
-              ))}
-            </div>
-          </fieldset>
-          <label className="flex shrink-0 flex-col gap-1.5">
-            <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-              Comment <Kbd>C</Kbd>
-            </span>
-            <textarea
-              ref={commentRef}
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              rows={2}
-              maxLength={2000}
-              placeholder={issue === "other" ? "Say what is wrong (needed with Other)" : "Optional"}
-              className="min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-            />
-          </label>
+          <ReviewingAbout about={flaggedPage ? "page" : "site"}>{flaggedPage ? "Someone flagged this page. The rest of the site is untouched." : null}</ReviewingAbout>
+          {!entry.hidden && (
+            <p className="rounded-lg border border-dashed px-2.5 py-2 text-[12px] text-pretty text-muted-foreground">
+              <span className="font-medium text-foreground">One block looks wrong?</span> Tap it on the left to review that block on its own, the way blocks are reviewed. You come back here after.
+            </p>
+          )}
+          <StepGuide steps={steps} label={`Review the ${flaggedPage ? "full page" : "whole site"}, step by step`} />
         </>
       )}
 
@@ -632,59 +785,14 @@ function Verdict({
       )}
       </div>
 
-      {/* Pinned under the panel: what the site is judged to be, then what is done about it. */}
+      {/* Pinned under the panel: the last step, grey until the steps above are done. */}
       <div className="flex shrink-0 flex-col gap-2 border-t p-3">
         {(hint ?? notice) && (
           <p role="status" className="text-[12px] text-pretty text-muted-foreground">
             {hint ?? notice}
           </p>
         )}
-        {!entry.result && (
-          <>
-            {/* A verdict is about the whole site: a page's flag is hidden, retaken or dismissed. */}
-            <span className={cn("font-mono text-[10px] tracking-wider text-muted-foreground uppercase", flaggedPage && "hidden")}>Judge it</span>
-            <div className={cn("grid grid-cols-3 gap-1.5", flaggedPage && "hidden")}>
-              <Button size="sm" disabled={busy} onClick={() => act("valuable")}>
-                <ThumbsUp /> Of value <Kbd on>V</Kbd>
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("problem")}>
-                <TriangleAlert /> Problems <Kbd>P</Kbd>
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("not-valuable")}>
-                <ThumbsDown /> No value <Kbd>N</Kbd>
-              </Button>
-            </div>
-            <span className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">{flaggedPage ? "Do something about this page" : "Or do something about it"}</span>
-            <div className="flex flex-wrap gap-1.5">
-              {entry.hidden ? (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => act("show")} title="Its blocks go back on the Blocks page">
-                  <Eye /> Bring back to wall <Kbd>B</Kbd>
-                </Button>
-              ) : chosen.length > 0 ? (
-                <>
-                  <Button size="sm" disabled={busy} onClick={() => act("hide")} title="Takes only the blocks you pressed off the Blocks page. The rest of the site stays on it">
-                    <EyeOff /> Hide the {chosen.length} chosen <Kbd on>H</Kbd>
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => act("hide", true)} title="Takes all its blocks off the Blocks page, chosen or not">
-                    Hide all
-                  </Button>
-                </>
-              ) : (
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => act("hide")} title="Takes all its blocks off the Blocks page. The site keeps its page under Sites, and it can be brought back. To hide only some, press them in the list on the left first">
-                  <EyeOff /> {flaggedPage ? "Hide this page’s blocks" : "Hide all from wall"} <Kbd>H</Kbd>
-                </Button>
-              )}
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => act("retake")} title={flaggedPage ? "Asks the crawler to capture this page again" : "Asks the crawler to capture every page of the site again"}>
-                <RotateCcw /> {flaggedPage ? "Retake this page" : "Retake site"} <Kbd>R</Kbd>
-              </Button>
-              {waiting && (
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => act("dismiss")}>
-                  <FlagOff /> Dismiss flag <Kbd>D</Kbd>
-                </Button>
-              )}
-            </div>
-          </>
-        )}
+        {!entry.result && <SubmitStep step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
         <Button size="sm" variant="ghost" className="self-start" disabled={busy || !canUndo} onClick={onUndo}>
           <Undo2 /> Undo last <Kbd>Z</Kbd>
         </Button>
@@ -705,7 +813,7 @@ function Kbd({ children, on }: { children: React.ReactNode; on?: boolean }) {
 /** The two ways to look at an open site. */
 type Look = "blocks" | "pages";
 const LOOKS: { key: Look; label: string; icon: typeof LayoutGrid; hint: string }[] = [
-  { key: "blocks", label: "Blocks", icon: LayoutGrid, hint: "Each page with its blocks beside it, to press the ones that are wrong" },
+  { key: "blocks", label: "Blocks", icon: LayoutGrid, hint: "Each page with its blocks beside it: tap one to review it, tick the ones to hide" },
   { key: "pages", label: "Pages", icon: RectangleVertical, hint: "Every captured page, large, side by side" },
 ];
 
@@ -715,7 +823,7 @@ const LOOKS: { key: Look; label: string; icon: typeof LayoutGrid; hint: string }
  * side by side, to see a bot wall, a blank capture or a store that is not one at a glance.
  */
 function Pages({
-  item, look, onLook, openPage, onOpenPage, onReview, chosen, onChosen,
+  item, look, onLook, openPage, onOpenPage, openBlock, onOpenBlock, onReview, chosen, onChosen,
 }: {
   item: Entry;
   look: Look;
@@ -723,6 +831,9 @@ function Pages({
   /** The page opened whole (its URL), and the way to open one or close it. */
   openPage: string | null;
   onOpenPage: (url: string | null) => void;
+  /** The block opened on its own to review it (its id), and the way to open one or close it. */
+  openBlock: string | null;
+  onOpenBlock: (id: string | null) => void;
   /** Something was done to one of its pages from the page's own view. */
   onReview: (review: SiteReviewRecord) => void;
   chosen: string[];
@@ -752,12 +863,12 @@ function Pages({
   /** A page's picture, as a button that opens the page whole. */
   const picture = (p: SiteQueueItem["pages"][number]) => {
     const shot = p.desktop ?? p.mobile;
-    const name = `${PAGE_TYPE_LABEL[p.type] ?? p.type} page`;
+    const name = asPage(p);
     return (
       <button
         type="button"
         onClick={() => onOpenPage(p.url)}
-        aria-label={`Open the ${name.toLowerCase()} whole`}
+        aria-label={`Open the ${asPageInWords(p)} whole`}
         title="Open this page whole. You can hide or retake just this page there"
         className="group/page relative block w-full cursor-zoom-in overflow-hidden rounded-lg border bg-card outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring"
         style={{ aspectRatio: "4 / 5" }}
@@ -807,20 +918,20 @@ function Pages({
             </div>
             {look === "pages" ? (
               <p className="min-w-0 flex-1 text-pretty text-muted-foreground">
-                Every page it was captured on. Press one to open it whole, and hide or retake only that page.{chosen.length > 0 ? ` ${chosen.length} ${chosen.length === 1 ? "block is" : "blocks are"} still chosen in Blocks.` : " To hide only some of its blocks, switch to Blocks."}
+                Every page it was captured on. Press one to open it whole, and hide or retake only that page.{chosen.length > 0 ? ` ${chosen.length} ${chosen.length === 1 ? "block is" : "blocks are"} still ticked in Blocks.` : " To review one block, or hide only some, switch to Blocks."}
               </p>
             ) : item.hidden ? (
-              <p className="text-muted-foreground">The whole site is hidden from the wall. Bring it back to choose blocks.</p>
+              <p className="text-muted-foreground">The whole site is hidden from the wall. Bring it back to review or choose its blocks.</p>
             ) : item.result ? (
               <p className="text-muted-foreground">Done. Undo takes it back.</p>
             ) : (
               <>
                 <p className="min-w-0 flex-1 text-pretty text-muted-foreground">
-                  <span className="font-medium text-foreground">Press the blocks that are wrong</span> to hide only those. With none pressed, Hide takes the whole site off the wall.
+                  <span className="font-medium text-foreground">Tap a block to review it</span> on its own. To hide several at once, tick the box in their corner, then choose Hide on the right.
                 </p>
                 {chosen.length > 0 && (
                   <>
-                    <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground">{chosen.length} chosen</span>
+                    <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground">{chosen.length} ticked</span>
                     <button type="button" onClick={() => onChosen([])} className="rounded-sm text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                       Clear
                     </button>
@@ -838,7 +949,7 @@ function Pages({
                     {/* Opens the page whole, over the review: nothing here leaves it. */}
                     {picture(p)}
                     <p className="flex items-baseline justify-between gap-2 px-0.5 text-[12px]">
-                      <span className="font-medium">{PAGE_TYPE_LABEL[p.type] ?? p.type}</span>
+                      <span className="font-medium">{pageLabel(p)}</span>
                       <span className="truncate text-muted-foreground">
                         {p.blocks} blocks{p.capturedAt ? ` · ${day(p.capturedAt)}` : ""}
                       </span>
@@ -861,7 +972,7 @@ function Pages({
                     {/* Opens the page whole, over the review. (It used to be a link that left the review for the site's page.) */}
                     {picture(p)}
                     <p className="px-0.5 text-[12px]">
-                      <span className="font-medium">{PAGE_TYPE_LABEL[p.type] ?? p.type}</span>
+                      <span className="font-medium">{pageLabel(p)}</span>
                       <span className="text-muted-foreground">
                         {" "}
                         · {p.blocks} blocks{p.capturedAt ? ` · ${day(p.capturedAt)}` : ""}
@@ -883,7 +994,7 @@ function Pages({
                     ) : mine.length === 0 ? (
                       <p className="text-[12px] text-muted-foreground">{item.hidden ? "Its blocks are hidden from the wall." : "None of this page's blocks are on the wall."}</p>
                     ) : choosing ? (
-                      <BlockTiles blocks={mine} chosen={chosen} onChange={onChosen} min={130} />
+                      <BlockTiles blocks={mine} chosen={chosen} onChange={onChosen} min={130} onOpen={(b) => onOpenBlock(b.id)} />
                     ) : (
                       // Dealt with: the blocks are shown, and no longer pressed.
                       <div className="pointer-events-none opacity-60">
@@ -898,6 +1009,8 @@ function Pages({
           )}
         </>
       )}
+      {/* One block, opened from the list above: reviewed the way a block is in its queue, then back to the site. Its decision reads the site's blocks again. */}
+      <SingleBlockReview blockId={openBlock} onClose={() => onOpenBlock(null)} onDecided={() => setVersion((v) => v + 1)} />
       {/* The page whole, in the window a site's own page opens it in. Its bar has what can be done about this page now; nothing is flagged from a review. Only looked at here: no block-by-block view. */}
       <PageViewer
         page={opened}

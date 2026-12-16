@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { StoreIcon } from "@/components/store-icon";
 import { Stack } from "@/components/site-profile";
+import { CartThumbVeil } from "@/components/cart-cover";
 import { cn } from "@/lib/utils";
 import { loadRelatedFlows, type RelatedFlow } from "@/lib/load-blocks";
 import { PAGE_TYPE_LABEL } from "@/lib/blocks";
@@ -127,6 +128,7 @@ function FlowCard({ item, viewport, picked }: { item: RelatedFlow; viewport: Vie
                 style={{ aspectRatio: `1 / ${ratio}` }}
               >
                 {page && <Stack src={src} blocks={blocks} ratio={ratio} />}
+                {page && step.type === "cart" && <CartThumbVeil />}
               </span>
               <span className={cn("relative truncate text-center text-[10px]", page ? "text-foreground" : "text-muted-foreground")}>
                 {PAGE_TYPE_LABEL[step.type]}

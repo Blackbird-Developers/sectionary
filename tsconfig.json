@@ -10,5 +10,6 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "ops/**/*.ts"]
+  "include": ["src/**/*.ts", "ops/**/*.ts"],
+  "exclude": ["src/blur-check.ts"]
 }

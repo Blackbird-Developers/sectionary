@@ -18,8 +18,9 @@ on:
     paths: [web/**, platform/src/**, .dockerignore, .github/workflows/deploy-aws.yml]
   workflow_dispatch:
 
+# Read-only by default. Only the deploy job may sign in to AWS (id-token): the
+# test job runs npm ci and the test suites, and must not be able to.
 permissions:
-  id-token: write
   contents: read
 
 concurrency:
@@ -57,6 +58,9 @@ jobs:
     name: Build and push the web image
     needs: test
     if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    permissions:
+      id-token: write
+      contents: read
     runs-on: ubuntu-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}

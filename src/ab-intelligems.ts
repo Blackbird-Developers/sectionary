@@ -151,6 +151,23 @@ function pagesOf(expId: string, config: Obj): AbPageRule[] {
   return pages;
 }
 
+/**
+ * The products a test runs on, as its product targeting lists them: Shopify's product ids (cocofloss's template test,
+ * 14 Dec 2026: [{ query: { key: "productId", type: "productId", value: "4642248360030,…", filter: "includes" } }]).
+ * Null for a test with no product targeting, one that leaves products out, or one whose list names no id.
+ */
+export function chosenProductIds(config: Obj, expId: string): string[] | null {
+  const ids: string[] = [];
+  for (const t of objs(config.experienceProductTargeting).filter((t) => t.experienceId === expId)) {
+    for (const q of queriesOf(t)) {
+      if (!/^productids?$/i.test(str(q.type) ?? str(q.key) ?? '')) return null;
+      if (!/^(?:includes|equals|is|in)$/i.test(str(q.filter) ?? 'includes')) return null;
+      ids.push(...String(q.value ?? '').split(',').map((v) => v.trim()).filter((v) => /^\d{1,20}$/.test(v)));
+    }
+  }
+  return ids.length ? [...new Set(ids)] : null;
+}
+
 const DEVICE = /^(mobile|desktop|tablet)$/i;
 
 /** One condition of an audience rule in plain words; cookies and custom scripts are named, never quoted. */
@@ -252,6 +269,19 @@ export function textSwap($: cheerio.CheerioAPI, className: string, on: 'html' | 
 
 const stripTags = (html: string) => cleanText(cheerio.load(html).text());
 
+/**
+ * A template test's version, as Shopify's ?view= takes it: Intelligems names the template's file
+ * ("page.biotic-5rw-v2.json"); the view is its name without the kind of page and the extension ("biotic-5rw-v2"), and
+ * null for the kind's usual template ("index.json").
+ */
+export function templateView(file: unknown): string | null {
+  if (typeof file !== 'string') return null;
+  const name = file.trim().replace(/\.(?:json|liquid)$/i, '');
+  const dot = name.indexOf('.');
+  const view = dot >= 0 ? name.slice(dot + 1) : '';
+  return /^[a-z0-9][a-z0-9_-]*$/i.test(view) ? view : null;
+}
+
 /** What one variation changes, where the configuration (or the page) says. */
 function changesOf(variation: Obj, type: AbTestType, config: Obj, page: cheerio.CheerioAPI | null): AbChange[] {
   const changes: AbChange[] = [];
@@ -283,7 +313,7 @@ function changesOf(variation: Obj, type: AbTestType, config: Obj, page: cheerio.
   }
   for (const r of mine('redirects')) {
     if (r.isThemeTest === true) changes.push({ kind: 'theme', theme: str(objs(r.queryParams)[0]?.value) });
-    else if (r.isTemplateTest === true) changes.push({ kind: 'template', template: str(r.templateType) ?? str(objs(r.queryParams)[0]?.value) });
+    else if (r.isTemplateTest === true) changes.push({ kind: 'template', template: str(r.templateType) ?? str(objs(r.queryParams)[0]?.value), view: templateView(objs(r.queryParams).find((q) => q.key === 'view')?.value) });
     else changes.push({ kind: 'redirect', from: str(r.originUrl), to: str(r.destinationUrl) });
   }
   if (variation.isControl !== true) {

@@ -120,6 +120,47 @@ export async function endAllSessions(userId: string) {
   await database()`DELETE FROM sessions WHERE user_id=${userId}`;
 }
 
+/** One signed-in device, for the account page. `id` stands in for the token hash, which never leaves the server. */
+export type SessionInfo = { id: string; userAgent: string | null; createdAt: string; lastSeenAt: string; current: boolean };
+
+/** What the page may know a session by: a hash of its token hash, so the stored value stays here. */
+const sessionId = (tokenHash: string) => createHash("sha256").update(`session:${tokenHash}`).digest("base64url").slice(0, 22);
+
+/** The account's live sessions, this one first, then the most recently used. Never a half-finished two-step sign-in. */
+export async function listSessions(userId: string, currentToken: string | undefined | null): Promise<SessionInfo[]> {
+  const rows = await database()`SELECT token_hash, user_agent, created_at, last_seen_at FROM sessions
+    WHERE user_id=${userId} AND expires_at > now() AND NOT mfa_pending ORDER BY last_seen_at DESC LIMIT 50`;
+  const mine = currentToken ? hashToken(currentToken) : null;
+  return rows
+    .map((r) => ({ id: sessionId(r.token_hash as string), userAgent: (r.user_agent as string | null) ?? null,
+      createdAt: iso(r.created_at) ?? "", lastSeenAt: iso(r.last_seen_at) ?? "", current: r.token_hash === mine }))
+    .sort((a, b) => Number(b.current) - Number(a.current));
+}
+
+/** Signs one of the account's devices out, by the id listSessions gave it. Says whether there was one. */
+export async function endSessionById(userId: string, id: string): Promise<boolean> {
+  const sql = database();
+  const rows = await sql`SELECT token_hash FROM sessions WHERE user_id=${userId}`;
+  const hit = rows.find((r) => sessionId(r.token_hash as string) === id);
+  if (!hit) return false;
+  await sql`DELETE FROM sessions WHERE user_id=${userId} AND token_hash=${hit.token_hash as string}`;
+  return true;
+}
+
+export const NAME_MAX = 80;
+
+/** The name shown on the account. Empty clears it, and the email stands in. */
+export async function saveName(userId: string, name: string) {
+  const clean = name.replace(/\s+/g, " ").trim().slice(0, NAME_MAX);
+  await database()`UPDATE users SET name=${clean || null}, updated_at=now() WHERE id=${userId}`;
+}
+
+/** The answers to the questions after the first sign-in, as stored. */
+export async function onboardingAnswers(userId: string): Promise<Onboarding> {
+  const [row] = await database()`SELECT role, interest_pages, interest_industries FROM users WHERE id=${userId}`;
+  return { role: (row?.role as string | null) ?? null, pages: (row?.interest_pages as string[] | null) ?? [], industries: (row?.interest_industries as string[] | null) ?? [] };
+}
+
 /** The Set-Cookie value for a session token, for route handlers (auth.ts sets it through next/headers). */
 export function sessionCookie(token: string, expires: Date): string {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";

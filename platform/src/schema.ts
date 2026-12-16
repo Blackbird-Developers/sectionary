@@ -32,8 +32,11 @@ export const pages = pgTable("pages", {
   description: text("description"), canonical: text("canonical"), ogImage: text("og_image"), lang: text("lang"), h1: text("h1"),
   // The capture users see: the page's newest approved one, or null (migration 0026). Kept by a database trigger
   // (refresh_live_capture); nothing in the code writes it. No .references(): captures points back at pages.
-  liveCaptureId: uuid("live_capture_id"), ...timestamps,
-}, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type)]);
+  liveCaptureId: uuid("live_capture_id"),
+  // The address as one page (migration 0045): no locale prefix, query string or trailing slash. Pages of a store with the same key
+  // are one page under different addresses, and only the one with the newest approved capture has a live capture.
+  matchKey: text("match_key").generatedAlwaysAs(sql`page_match_key(url)`), ...timestamps,
+}, (t) => [uniqueIndex("pages_site_url_uidx").on(t.siteId, t.url), index("pages_site_idx").on(t.siteId), index("pages_type_idx").on(t.type), index("pages_match_idx").on(t.siteId, t.matchKey)]);
 
 export const captures = pgTable("captures", {
   id: uuid("id").primaryKey().defaultRandom(), pageId: uuid("page_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
@@ -130,12 +133,26 @@ export const blockViews = pgTable("block_views", {
   viewer: text("viewer").notNull(), day: date("day").notNull(), blockId: uuid("block_id").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [primaryKey({ columns: [t.viewer, t.day, t.blockId] }), index("block_views_day_idx").on(t.day)]);
-export const orgs = pgTable("orgs", { id: uuid("id").primaryKey().defaultRandom(), ownerId: uuid("owner_id").notNull().references(() => users.id), name: text("name").notNull(), slug: text("slug").notNull(), ...timestamps }, (t) => [uniqueIndex("orgs_slug_uidx").on(t.slug), index("orgs_owner_idx").on(t.ownerId)]);
+export const orgs = pgTable("orgs", { id: uuid("id").primaryKey().defaultRandom(), ownerId: uuid("owner_id").notNull().references(() => users.id, { onDelete: "cascade" }), name: text("name").notNull(), slug: text("slug").notNull(), ...timestamps }, (t) => [uniqueIndex("orgs_slug_uidx").on(t.slug), index("orgs_owner_idx").on(t.ownerId)]);
 // kind (migration 16): 'folder' (named, ordered, shareable) or 'library' (an account's one Saved list). An item is a block or a whole site (site_host), never both.
 // Until auth (SEC-27) a board is owned by whoever holds its edit token (only the SHA-256 is stored); share_slug is the public read-only link, live while `shared`.
-export const boards = pgTable("boards", { id: uuid("id").primaryKey().defaultRandom(), orgId: uuid("org_id").references(() => orgs.id, { onDelete: "cascade" }), createdBy: uuid("created_by").references(() => users.id), name: text("name").notNull(), description: text("description"), shareSlug: text("share_slug").notNull(), shared: boolean("shared").notNull().default(false), editTokenHash: text("edit_token_hash"), ownerId: uuid("owner_id").references(() => users.id, { onDelete: "cascade" }), kind: text("kind").notNull().default("folder"), ...timestamps }, (t) => [index("boards_org_idx").on(t.orgId), index("boards_owner_idx").on(t.ownerId), index("boards_owner_kind_idx").on(t.ownerId, t.kind), index("boards_created_by_idx").on(t.createdBy), uniqueIndex("boards_share_slug_uidx").on(t.shareSlug)]);
-export const boardItems = pgTable("board_items", { id: uuid("id").primaryKey().defaultRandom(), boardId: uuid("board_id").notNull().references(() => boards.id, { onDelete: "cascade" }), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "cascade" }), siteHost: text("site_host").references(() => sites.host, { onDelete: "cascade", onUpdate: "cascade" }), addedBy: uuid("added_by").references(() => users.id), note: text("note"), position: integer("position").notNull().default(0), ...timestamps }, (t) => [uniqueIndex("board_items_board_block_uidx").on(t.boardId, t.blockId), uniqueIndex("board_items_board_site_uidx").on(t.boardId, t.siteHost), index("board_items_site_idx").on(t.siteHost), check("board_items_block_or_site", sql`num_nonnulls(${t.blockId}, ${t.siteHost}) = 1`), index("board_items_board_position_idx").on(t.boardId, t.position), index("board_items_block_idx").on(t.blockId), index("board_items_added_by_idx").on(t.addedBy)]);
-export const takedownRequests = pgTable("takedown_requests", { id: uuid("id").primaryKey().defaultRandom(), requesterUserId: uuid("requester_user_id").references(() => users.id), email: text("email").notNull(), host: text("host").notNull(), reason: text("reason").notNull(), status: text("status").notNull().default("pending"), resolvedAt: timestamp("resolved_at", { withTimezone: true }), ...timestamps }, (t) => [index("takedown_user_idx").on(t.requesterUserId), index("takedown_host_idx").on(t.host), index("takedown_status_idx").on(t.status)]);
+export const boards = pgTable("boards", { id: uuid("id").primaryKey().defaultRandom(), orgId: uuid("org_id").references(() => orgs.id, { onDelete: "cascade" }), createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }), name: text("name").notNull(), description: text("description"), shareSlug: text("share_slug").notNull(), shared: boolean("shared").notNull().default(false), editTokenHash: text("edit_token_hash"), ownerId: uuid("owner_id").references(() => users.id, { onDelete: "cascade" }), kind: text("kind").notNull().default("folder"), ...timestamps }, (t) => [index("boards_org_idx").on(t.orgId), index("boards_owner_idx").on(t.ownerId), index("boards_owner_kind_idx").on(t.ownerId, t.kind), index("boards_created_by_idx").on(t.createdBy), uniqueIndex("boards_share_slug_uidx").on(t.shareSlug)]);
+export const boardItems = pgTable("board_items", { id: uuid("id").primaryKey().defaultRandom(), boardId: uuid("board_id").notNull().references(() => boards.id, { onDelete: "cascade" }), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "cascade" }), siteHost: text("site_host").references(() => sites.host, { onDelete: "cascade", onUpdate: "cascade" }), addedBy: uuid("added_by").references(() => users.id, { onDelete: "set null" }), note: text("note"), position: integer("position").notNull().default(0), ...timestamps }, (t) => [uniqueIndex("board_items_board_block_uidx").on(t.boardId, t.blockId), uniqueIndex("board_items_board_site_uidx").on(t.boardId, t.siteHost), index("board_items_site_idx").on(t.siteHost), check("board_items_block_or_site", sql`num_nonnulls(${t.blockId}, ${t.siteHost}) = 1`), index("board_items_board_position_idx").on(t.boardId, t.position), index("board_items_block_idx").on(t.blockId), index("board_items_added_by_idx").on(t.addedBy)]);
+// One row per deleted account (migration 40): keyed fingerprints of the address and Paddle customer, never the address.
+export const accountDeletions = pgTable("account_deletions", {
+  id: uuid("id").primaryKey().defaultRandom(), deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull().defaultNow(),
+  emailFingerprint: text("email_fingerprint").notNull(), paddleCustomerFingerprint: text("paddle_customer_fingerprint"),
+  byKind: text("by_kind").notNull(), byUserId: uuid("by_user_id").references(() => users.id, { onDelete: "set null" }),
+}, (t) => [index("account_deletions_email_idx").on(t.emailFingerprint), index("account_deletions_customer_idx").on(t.paddleCustomerFingerprint),
+  check("account_deletions_by_kind_check", sql`${t.byKind} IN ('self', 'staff')`),
+  check("account_deletions_staff_named", sql`${t.byKind} = 'self' OR ${t.byUserId} IS NOT NULL`)]);
+// The code that confirms deleting an account (migration 42): a keyed hash, 15 minutes, one use, five tries.
+export const accountDeleteCodes = pgTable("account_delete_codes", {
+  userId: uuid("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }), codeHash: text("code_hash").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(), attempts: integer("attempts").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+export const takedownRequests = pgTable("takedown_requests", { id: uuid("id").primaryKey().defaultRandom(), requesterUserId: uuid("requester_user_id").references(() => users.id, { onDelete: "set null" }), email: text("email").notNull(), host: text("host").notNull(), reason: text("reason").notNull(), status: text("status").notNull().default("pending"), resolvedAt: timestamp("resolved_at", { withTimezone: true }), ...timestamps }, (t) => [index("takedown_user_idx").on(t.requesterUserId), index("takedown_host_idx").on(t.host), index("takedown_status_idx").on(t.status)]);
 export const waitlist = pgTable("waitlist", { id: uuid("id").primaryKey().defaultRandom(), email: text("email").notNull(), source: text("source").notNull().default("landing"), referrer: text("referrer"), userAgent: text("user_agent"), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow() }, (t) => [uniqueIndex("waitlist_email_uidx").on(sql`lower(${t.email})`), index("waitlist_created_idx").on(t.createdAt)]);
 
 export const captureDiffs = pgTable("capture_diffs", {
@@ -154,6 +171,9 @@ export const captureDiffs = pgTable("capture_diffs", {
 export const blockReviews = pgTable("block_reviews", {
   id: uuid("id").primaryKey().defaultRandom(), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
   captureKey: jsonb("capture_key").notNull(), scope: text("scope").notNull().default("block"), parentId: uuid("parent_id"),
+  // What the review is about (migration 0050): 'block', 'page' or 'site'. Left out, the database fills it from the scope (review_about).
+  // A retake is always scope 'page'; asked because of one block it is about 'block'.
+  about: text("about").notNull(),
   reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
   action: text("action").notNull(), issue: text("issue"), score: integer("score"), comment: text("comment"),
   proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),
@@ -179,6 +199,14 @@ export const captureRecipes = pgTable("capture_recipes", {
   recipe: jsonb("recipe").notNull(), source: text("source").notNull(), note: text("note"), madeBy: text("made_by").notNull(),
   fromReview: uuid("from_review").references(() => blockReviews.id, { onDelete: "set null" }), ...timestamps,
 }, (t) => [uniqueIndex("capture_recipes_key_uidx").on(t.host, sql`coalesce(${t.pageType}, '')`)]);
+
+// What a page is called (migration 0052): a person's name for it, or Claude's where its address and title say nothing
+// (web/src/lib/page-names.ts). One per page as users see it (pages.match_key).
+export const pageNames = pgTable("page_names", {
+  siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }), matchKey: text("match_key").notNull(),
+  name: text("name").notNull(), source: text("source").notNull(), was: text("was"), wasSource: text("was_source"),
+  setBy: text("set_by").notNull(), setById: uuid("set_by_id"), ...timestamps,
+}, (t) => [primaryKey({ columns: [t.siteId, t.matchKey] }), index("page_names_person_idx").on(t.updatedAt.desc()).where(sql`source = 'person'`)]);
 
 // The review learner's runs and lessons (migration 0024). One daily row per day; the newest 'done' row's lessons are the current ones.
 export const learnerRuns = pgTable("learner_runs", {
@@ -261,6 +289,38 @@ export const abVersionShots = pgTable("ab_version_shots", {
   uniqueIndex("ab_version_shots_uidx").on(t.blockId, t.tool, t.experimentToolId, t.variationToolId),
   index("ab_version_shots_test_idx").on(t.host, t.tool, t.experimentToolId),
 ]);
+
+// A person's answer about one live test at /review/ab (migration 0043): can it be pictured, where, or why not. The newest
+// answer not taken back (undone_at) is the test's answer. The web app reads the tests through the view ab_tests_review.
+export const abTestReviews = pgTable("ab_test_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").references(() => abExperiments.id, { onDelete: "set null" }),
+  host: text("host").notNull(), tool: text("tool").notNull(), experimentToolId: text("experiment_tool_id").notNull(),
+  // 'can' | 'cannot' | 'later'; reason (only for 'cannot'): 'no-change' | 'cart-or-checkout' | 'login' | 'other'
+  verdict: text("verdict").notNull(), reason: text("reason"), pageUrl: text("page_url"), note: text("note"),
+  reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
+  undoneAt: timestamp("undone_at", { withTimezone: true }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Migration 0049: the part the reviewer clicked (web/src/lib/ab-review.ts AbPart) and their pictures (ab_review_pictures ids), with 'can' only.
+  part: jsonb("part"), pictures: uuid("pictures").array().notNull().default([]),
+}, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId)]);
+
+// A reviewer's picture of one version of a test (migration 0049), in the private bucket of review pictures.
+export const abReviewPictures = pgTable("ab_review_pictures", {
+  id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").references(() => abExperiments.id, { onDelete: "cascade" }),
+  host: text("host").notNull(), experimentToolId: text("experiment_tool_id").notNull(), variationToolId: text("variation_tool_id").notNull(),
+  s3Key: text("s3_key").notNull().unique(), contentType: text("content_type").notNull(), bytes: integer("bytes").notNull(),
+  width: integer("width"), height: integer("height"),
+  uploaderId: uuid("uploader_id").references(() => users.id, { onDelete: "set null" }), uploaderLabel: text("uploader_label").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("ab_review_pictures_experiment_idx").on(t.experimentId, t.createdAt)]);
+
+// How each crawler run went for an answer (migration 0049), kept by `npm run ab-outcomes` from the capture's ledger.
+export const abAnswerRuns = pgTable("ab_answer_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), reviewId: uuid("review_id").notNull().references(() => abTestReviews.id, { onDelete: "cascade" }),
+  at: timestamp("at", { withTimezone: true }).notNull(), day: date("day").notNull(), url: text("url"),
+  // 'pictured' | 'partly' | 'not-pictured' | 'skipped'; checked: Claude's look, 'match' | 'no-match'
+  outcome: text("outcome").notNull(), pictures: integer("pictures").notNull().default(0), reason: text("reason"), checked: text("checked"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("ab_answer_runs_review_id_at_key").on(t.reviewId, t.at)]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

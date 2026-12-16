@@ -9,8 +9,12 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { labelFor, typeOf, type Block } from "@/lib/blocks";
-import { ACTION_LABEL, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, retakeOpened, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
-import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type ReviewOutcome } from "@/lib/reviews";
+import { actionLabel, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, retakeOpened, saidIssue, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
+import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type RetakeWhen, type ReviewOutcome } from "@/lib/reviews";
+import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
+import { autoRetakeReason, retakeWhenStep } from "@/components/retake-when";
+import { pokeLaterRetakes, waitingPageHref } from "@/components/later-retakes";
+import { AboutBadge, ReviewingAbout } from "@/components/review-about";
 
 /** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
 export const RetagPicker = lazy(() => import("@/components/retag-picker"));
@@ -63,7 +67,7 @@ function placeBy(button: HTMLElement): Place {
  * Like Save on the card, the panel is only mounted when the flag is pressed: it asks the server for
  * the block's reviews, which on a wall of cards would be one request per card.
  */
-export function FlagControl({ block, variant, panel: withPanel = variant === "bar", className }: { block: Block; variant: "card" | "bar"; /** Open the review beside the flag when it is pressed. Off on a wall card, on in the block view. */ panel?: boolean; className?: string }) {
+export function FlagControl({ block, variant, panel: withPanel = variant === "bar", inPageReview = false, className }: { block: Block; variant: "card" | "bar"; /** Open the review beside the flag when it is pressed. Off on a wall card, on in the block view. */ panel?: boolean; /** The full page is being reviewed behind this (Incoming): the way back to it is closing the popup. */ inPageReview?: boolean; className?: string }) {
   const staff = useIsStaff();
   const flagged = useFlagged(block.id);
   const [open, setOpen] = useState(false);
@@ -152,7 +156,7 @@ export function FlagControl({ block, variant, panel: withPanel = variant === "ba
   };
 
   const label = withPanel ? (flagged ? "Flagged for review: open its review" : "Flag this block for review") : flagged ? "Flagged for review. Press to remove the flag" : "Flag this block for review";
-  const panel = open && <FlagPanel block={block} press={press} popup={variant === "bar"} />;
+  const panel = open && <FlagPanel block={block} press={press} popup={variant === "bar"} inPageReview={inPageReview} />;
   return (
     <div ref={ref} className={cn("relative", className)}>
       <button
@@ -216,24 +220,30 @@ export function FlagMarker({ blockId, className }: { blockId: string; className?
 
 /** What the last action did, and how Undo takes it back: a decided flag goes back to waiting ("open"), a review made here is withdrawn ("rejected"). */
 type Done = { text: string; reviewId: string; to: "open" | "rejected" };
-/** An action that needs an "anyway", kept so the confirmation can send it again. */
-type Again = (confirm: string[]) => Promise<ReviewOutcome>;
+
+/** What can be done from the popup: the same choices as the review queue, plus leaving it for the queue. */
+type FlagKind = "hide" | "retake" | "retag" | "flag";
 
 /**
- * The review of one block, in the wall's small panel or the block view's popup. While the block has
- * a flag waiting, every action here decides that flag, so finishing the review on the spot takes it
- * out of the queue instead of leaving a second review beside it.
+ * The review of one block, in the wall's small panel or the block view's popup, as the same step-by-step guide as
+ * the review queue: what to do, what is wrong, a comment, when to retake (if what was chosen retakes the page), and
+ * a Submit that stays grey until the needed steps are done. While the block has a flag waiting, every action here
+ * decides that flag, so finishing the review on the spot takes it out of the queue instead of leaving a second
+ * review beside it.
  */
-function FlagPanel({ block, press, popup }: { block: Block; press: Press | null; popup: boolean }) {
+function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press: Press | null; popup: boolean; inPageReview: boolean }) {
   const [state, setState] = useState<BlockState | null>(null);
-  // Correcting the type: the picker takes the place of the form.
-  const [retagging, setRetagging] = useState(false);
+  // The page's height, for the rule that a block over half its page retakes the page (null until known).
+  const [pageHeight, setPageHeight] = useState<number | null>(null);
+  const [kind, setKind] = useState<FlagKind | null>(null);
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; apply: boolean } | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [comment, setComment] = useState("");
   const [section, setSection] = useState(false);
+  const [when, setWhen] = useState<RetakeWhen | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<{ checks: ReviewCheck[]; again: Again } | null>(null);
+  const [confirm, setConfirm] = useState<{ checks: ReviewCheck[]; codes: string[] } | null>(null);
   const [done, setDone] = useState<Done | null>(null);
 
   const refresh = useCallback(
@@ -257,26 +267,44 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
       if (flag instanceof Error) setError(`It could not be flagged: ${flag.message}`);
       await refresh();
     })();
+    reviewApi.queueItem(block.id).then((item) => alive && setPageHeight(item?.page.height ?? null), () => {});
     return () => {
       alive = false;
     };
-  }, [press, refresh]);
+  }, [press, refresh, block.id]);
 
   /** The flag this block has waiting, which the actions below decide. */
   const waiting = state?.items.find((i) => (i.review.status === "open" || i.review.status === "needs_person") && i.review.action !== "retake")?.review ?? null;
+  /** The page is already waiting for a retake: another cannot be asked for. */
+  const retakeWaiting = Boolean(state?.items.some((i) => i.review.action === "retake" && (i.review.status === "open" || i.review.status === "needs_person")));
 
-  const run = async (job: Again, to: Done["to"], confirmed: string[] = []) => {
+  const choose = (next: FlagKind) => {
+    setKind(next);
+    setNewType(null);
+    setWhen(null);
+    setConfirm(null);
+    setError(null);
+  };
+
+  const run = async (job: () => Promise<ReviewOutcome>, to: Done["to"]) => {
     setBusy(true);
     setError(null);
     try {
-      const out = await job(confirmed);
+      const out = await job();
       setConfirm(null);
-      setRetagging(false);
       setDone({ text: summary(out.review, out.retake), reviewId: out.review.id, to });
+      setKind(null);
+      setNewType(null);
+      setWhen(null);
+      setIssue(null);
+      setComment("");
+      if (out.retake?.later || out.review.later) pokeLaterRetakes();
       await refresh();
     } catch (e) {
-      if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") setConfirm({ checks: e.checks.filter((c) => c.confirm), again: (codes) => job(codes) });
-      else setError((e as Error).message);
+      if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") {
+        const checks = e.checks.filter((c) => c.confirm);
+        setConfirm({ checks, codes: checks.map((c) => c.code) });
+      } else setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -298,37 +326,180 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
 
   const note = comment.trim() || undefined;
   const to: Done["to"] = waiting ? "open" : "rejected";
-  const hide = () =>
-    run(
-      (confirmed) =>
-        waiting
-          ? reviewApi.decide(waiting.id, { decision: "hide", issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed })
-          : reviewApi.create({ blockId: block.id, action: "hide", issue, comment: note, scope: section ? "section" : undefined, confirm: confirmed }),
-      to,
-    );
-  const retake = () =>
-    run(() => (waiting ? reviewApi.decide(waiting.id, { decision: "retake", issue: issue ?? undefined, note }) : reviewApi.create({ blockId: block.id, action: "retake", issue, comment: note })), to);
-  const retag = (type: string, tags: string[] | undefined, apply: boolean) =>
-    run(
-      () =>
-        waiting && apply
-          ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, note })
-          : reviewApi.create({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, apply }),
-      waiting && apply ? "open" : "rejected",
-    );
   const bringBack = () => run(() => reviewApi.create({ blockId: block.id, action: "keep" }), "rejected");
-  /** Say what is wrong on the flag and leave it in the queue. */
-  const saveNote = () => waiting && quietly(() => reviewApi.decide(waiting.id, { decision: "detail", issue: issue ?? undefined, comment: note }).then(() => (setIssue(null), setComment(""))));
   const removeFlag = () => waiting && quietly(() => reviewApi.decide(waiting.id, { decision: "keep", note: "Flag removed." }));
-  const flagAgain = () => quietly(() => reviewApi.create({ blockId: block.id, action: "hide", issue, comment: note, apply: false }));
-  const undo = () => done && quietly(() => reviewApi.decide(done.reviewId, { decision: "undo", to: done.to }));
+  const undo = () => done && quietly(() => reviewApi.decide(done.reviewId, { decision: "undo", to: done.to }).then(() => pokeLaterRetakes()));
 
   // What the flag already says counts: a hide of a flag that names its issue needs none picked here.
   const said = issue ?? waiting?.issue ?? null;
-  const pageFault = Boolean(said && PAGE_ISSUES.includes(said));
-  const ready = Boolean(said) && !(said === "other" && !note && !waiting?.comment) && !busy;
+  const issueNeeded = kind === "hide" || kind === "retake";
+  const commentNeeded = said === "other" && !note && !waiting?.comment && kind !== null && kind !== "retag";
+  const autoRetake = kind === "hide" ? autoRetakeReason({ host: block.host, issue: said, blockHeight: block.h, pageHeight, pageType: block.pageType }) : null;
+  const askWhen = (kind === "hide" && autoRetake !== null) || kind === "retake";
   // The section a whole-store hide covers is the block's type as the server has it now.
-  const kind = labelFor(state?.type ?? typeOf(block));
+  const typeLabel = labelFor(state?.type ?? typeOf(block));
+
+  const missing: string | null =
+    !kind ? "choose what to do with the block (step 1)."
+    : kind === "retag" ? (newType ? null : "pick the right type (step 2).")
+    : issueNeeded && !said ? "say what is wrong (step 2)."
+    : kind === "flag" && waiting && !(issue || note) ? "say what is wrong (step 2) or add a comment (step 3) to save to the flag."
+    : commentNeeded ? "\"Other\" needs a comment saying what is wrong (step 3)."
+    : askWhen && !when ? "choose when this block is retaken (step 4)."
+    : null;
+
+  const submit = () => {
+    if (busy || missing || !kind) return;
+    const retake = askWhen && when ? when : undefined;
+    const confirmed = confirm?.codes;
+    if (kind === "hide")
+      return run(
+        () =>
+          waiting
+            ? reviewApi.decide(waiting.id, { decision: "hide", issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed, retake })
+            : reviewApi.create({ blockId: block.id, action: "hide", issue, comment: note, scope: section ? "section" : undefined, confirm: confirmed, retake }),
+        to,
+      );
+    if (kind === "retake")
+      return run(() => (waiting ? reviewApi.decide(waiting.id, { decision: "retake", issue: issue ?? undefined, note, retake }) : reviewApi.create({ blockId: block.id, action: "retake", issue, comment: note, retake })), to);
+    if (kind === "retag" && newType) {
+      const { type, tags, apply } = newType;
+      return run(
+        () =>
+          waiting && apply
+            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, note })
+            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, apply }),
+        waiting && apply ? "open" : "rejected",
+      );
+    }
+    // Leave it for the queue: say what is wrong on the flag that waits, or flag it.
+    return waiting
+      ? quietly(() => reviewApi.decide(waiting.id, { decision: "detail", issue: issue ?? undefined, comment: note }).then(() => (setIssue(null), setComment(""), setKind(null))))
+      : quietly(() => reviewApi.create({ blockId: block.id, action: "hide", issue, comment: note, apply: false }).then(() => setKind(null)));
+  };
+
+  const submitLabel =
+    kind === "hide" ? (confirm ? "Hide it anyway" : section ? `Hide every ${typeLabel.toLowerCase()} block`
+      : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
+    : kind === "retake" ? (when === "later" ? "Retake this block later" : "Retake this block now")
+    : kind === "retag" ? (newType ? (newType.apply ? `Set the type to ${labelFor(newType.type)}` : `Suggest ${labelFor(newType.type)}`) : "Correct the type")
+    : kind === "flag" ? (waiting ? "Save to the flag" : "Flag it for the queue")
+    : "Submit";
+
+  const steps: GuideStep[] = state
+    ? [
+        {
+          key: "do",
+          title: "What do you want to do with this block?",
+          state: kind ? "done" : "needed",
+          hint: kind ? null : "Pick one. Nothing is saved until you press Submit.",
+          body: (
+            <div role="radiogroup" aria-label="What to do" className={cn("grid gap-1.5", popup && "sm:grid-cols-2")}>
+              <ChoiceCard on={kind === "hide"} onClick={() => choose("hide")} icon={<EyeOff />} title="Hide this block" about="Something is wrong with it: take it off the wall. It stays on its page." disabled={state.hidden} />
+              <ChoiceCard on={kind === "retake"} onClick={() => choose("retake")} icon={<RotateCcw />} title="Retake this block" about={retakeWaiting ? "Its page already has a retake open (Review, Retakes), which captures this block again too." : "This block was captured wrongly. The crawler captures its page again to fix it."} disabled={retakeWaiting} />
+              <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} title="Correct the type" about="The block is fine, but it is called the wrong kind of section." />
+              <ChoiceCard
+                on={kind === "flag"} onClick={() => choose("flag")} icon={<Flag />}
+                title={waiting ? "Add to the flag" : "Leave it for the queue"}
+                about={waiting ? "Keep it in the queue, with what you say is wrong." : "Leave it on the wall for someone in Review to decide."}
+                disabled={!waiting && state.hidden}
+              />
+            </div>
+          ),
+        },
+        kind === "retag"
+          ? {
+              key: "what",
+              title: "Pick the right type",
+              state: newType ? "done" : "needed",
+              hint: newType ? null : "Type to search, then press the type (or Enter).",
+              body: newType ? (
+                <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
+                  <span>
+                    {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>
+                  </span>
+                  <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                    Change
+                  </button>
+                </p>
+              ) : (
+                <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
+                  <RetagPicker
+                    current={waiting?.proposedType ?? state.blockType}
+                    tags={waiting?.proposedTags ?? state.tags}
+                    busy={busy}
+                    onPick={(type, tags) => setNewType({ type, tags, apply: true })}
+                    onSuggest={waiting ? undefined : (type, tags) => setNewType({ type, tags, apply: false })}
+                    onCancel={() => setKind(null)}
+                  />
+                </Suspense>
+              ),
+            }
+          : {
+              key: "what",
+              title: "What is wrong with it?",
+              state: !kind ? "waiting" : said ? "done" : issueNeeded ? "needed" : "optional",
+              hint: !kind ? "Do step 1 first." : issueNeeded && !said ? "Pick the one that fits best." : waiting?.issue && !issue ? "Optional: the flag already says why." : !issueNeeded ? "Optional." : null,
+              body: (
+                <>
+                  <div className="flex flex-wrap gap-1">
+                    {ISSUES.map((i) => (
+                      <button
+                        key={i.key}
+                        type="button"
+                        title={i.hint}
+                        aria-pressed={issue === i.key}
+                        onClick={() => setIssue(issue === i.key ? null : i.key)}
+                        className={cn(
+                          "h-7 rounded-full border px-2.5 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring touch:h-9",
+                          issue === i.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
+                        )}
+                      >
+                        {i.label}
+                      </button>
+                    ))}
+                  </div>
+                  {said && PAGE_ISSUES.includes(said) && kind !== "hide" && kind !== "retake" && (
+                    <p className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
+                      {issueLabel(said)} is usually a capture fault, so a retake of this block is the fix.
+                    </p>
+                  )}
+                </>
+              ),
+            },
+        {
+          key: "comment",
+          title: "Add a comment",
+          state: !kind ? "waiting" : commentNeeded ? "needed" : note ? "done" : "optional",
+          hint: !kind ? "Do step 1 first." : commentNeeded ? "Needed: you picked \"Other\", so say what is wrong." : "Optional. Anything the next person should know.",
+          body: (
+            <>
+              <textarea
+                value={comment}
+                onChange={(e) => setComment(e.target.value)}
+                rows={popup ? 3 : 2}
+                maxLength={2000}
+                placeholder={commentNeeded ? "Say what is wrong (needed with Other)" : "Comment (optional)"}
+                aria-label="Comment"
+                className={cn(
+                  "w-full resize-none rounded-lg border bg-background px-2.5 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
+                  commentNeeded && "border-primary",
+                )}
+              />
+              {kind === "hide" && (
+                <label className="flex items-start gap-2 text-[12px] text-muted-foreground">
+                  <input type="checkbox" checked={section} onChange={(e) => setSection(e.target.checked)} className="mt-0.5 accent-[var(--primary)]" />
+                  <span className="text-pretty">
+                    Hide every {typeLabel.toLowerCase()} block of {block.host} ({block.viewport === "mobile" ? "mobile" : "web"}), not just this one
+                  </span>
+                </label>
+              )}
+            </>
+          ),
+        },
+        ...(askWhen ? [retakeWhenStep({ about: "block", value: when, onChange: setWhen, none: kind === "hide", hint: kind === "hide" ? "This hide also asks for a retake. Pick when." : undefined })] : []),
+      ]
+    : [];
 
   return (
     <div className={cn(popup && "p-5 text-[13px]")}>
@@ -337,12 +508,12 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
           <p className={cn("font-heading font-semibold", popup ? "text-[17px] tracking-[-0.01em]" : "text-[14px]")}>Review this block</p>
           {popup && (
             <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
-              {kind} · {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
+              {typeLabel} · {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
             </p>
           )}
         </div>
-        <Link href="/review/blocks" className="shrink-0 rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-          Open the queue
+        <Link href="/review/sites" className="shrink-0 rounded-sm text-[12px] text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          Open Review
         </Link>
       </div>
 
@@ -385,7 +556,7 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
         </p>
       )}
 
-      {!state ? null : done ? (
+      {done && (
         <div className="mt-3 flex items-start gap-2">
           <span className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
             <Check className="size-3" strokeWidth={3} aria-hidden />
@@ -397,100 +568,36 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
             <Undo2 /> Undo
           </Button>
         </div>
-      ) : confirm ? (
-        <div className="mt-3">
-          {confirm.checks.map((c) => (
-            <p key={c.code} className="text-pretty text-destructive">
-              {c.message}
-            </p>
-          ))}
-          <div className="mt-2.5 flex gap-2">
-            <Button size="sm" disabled={busy} onClick={() => run(confirm.again, to, confirm.checks.map((c) => c.code))}>
-              Hide anyway
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(null)}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      ) : retagging ? (
-        <div className="mt-3">
-          <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
-            <RetagPicker
-              current={waiting?.proposedType ?? state.blockType}
-              tags={waiting?.proposedTags ?? state.tags}
-              busy={busy}
-              onPick={(type, tags) => retag(type, tags, true)}
-              onSuggest={waiting ? undefined : (type, tags) => retag(type, tags, false)}
-              onCancel={() => setRetagging(false)}
-            />
-          </Suspense>
-        </div>
-      ) : (
-        <>
-          <fieldset className="mt-3">
-            <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-              {waiting ? "Review it here: what is wrong" : "What is wrong"}
-            </legend>
-            <div className="flex flex-wrap gap-1">
-              {ISSUES.map((i) => (
-                <button
-                  key={i.key}
-                  type="button"
-                  title={i.hint}
-                  aria-pressed={issue === i.key}
-                  onClick={() => setIssue(issue === i.key ? null : i.key)}
-                  className={cn(
-                    "h-7 rounded-full border px-2.5 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring touch:h-9",
-                    issue === i.key ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
-                  )}
-                >
-                  {i.label}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-          <textarea
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            rows={popup ? 3 : 2}
-            maxLength={2000}
-            placeholder={issue === "other" ? "Say what is wrong (needed for Other)" : "Comment (optional)"}
-            aria-label="Comment"
-            className="mt-2.5 w-full resize-none rounded-lg border bg-background px-2.5 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-          />
-          <label className="mt-1.5 flex items-start gap-2 text-[12px] text-muted-foreground">
-            <input type="checkbox" checked={section} onChange={(e) => setSection(e.target.checked)} className="mt-0.5 accent-[var(--primary)]" />
-            <span className="text-pretty">
-              Hide every {kind.toLowerCase()} block of {block.host} ({block.viewport === "mobile" ? "mobile" : "web"}), not just this one
-            </span>
-          </label>
-          {pageFault && (
-            <p className="mt-2 rounded-lg bg-muted px-2.5 py-1.5 text-[12px] text-pretty">
-              {issueLabel(said)} usually means the whole page was captured wrongly, so a page retake is the fix. Hiding the block also opens one.
+      )}
+
+      {state && !done && (
+        <div className="mt-3 flex flex-col gap-3">
+          <ReviewingAbout about="block">
+            Is the full page wrong?{" "}
+            {inPageReview ? "Close this and choose Retake the full page." : (
+            <Link href={waitingPageHref(block.host, block.pageUrl)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+              Review the page instead
+            </Link>)}
+          </ReviewingAbout>
+          <StepGuide steps={steps} label="Review this block, step by step" />
+          {autoRetake && when !== "none" && (
+            <p role="note" className="flex items-start gap-2 rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">
+              <RotateCcw className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-400" aria-hidden />
+              <span>
+                <span className="font-medium">This also retakes this block.</span> {autoRetake}
+              </span>
             </p>
           )}
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            <Button size="sm" variant={pageFault ? "outline" : "default"} disabled={!ready || state.hidden} onClick={hide}>
-              <EyeOff /> Hide from wall
-            </Button>
-            <Button size="sm" variant={pageFault ? "default" : "outline"} disabled={!ready} onClick={retake}>
-              <RotateCcw /> Retake page
-            </Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRetagging(true)} title="The block is fine but its type is wrong: pick the right one">
-              <Tag /> Correct type
-            </Button>
-            {waiting ? (
-              <Button size="sm" variant="ghost" disabled={busy || !(issue || note)} onClick={saveNote} title="Keep it in the queue, with what you said is wrong">
-                <Check /> Save to the flag
-              </Button>
-            ) : (
-              <Button size="sm" variant="ghost" disabled={busy || state.hidden} onClick={flagAgain} title="Leave it on the wall and put it in the queue for someone to decide">
-                <Flag /> Flag for review
-              </Button>
-            )}
-          </div>
-        </>
+          {confirm && (
+            <div className="text-[12px] text-pretty text-destructive">
+              {confirm.checks.map((c) => (
+                <p key={c.code}>{c.message}</p>
+              ))}
+              <p>Submit again to hide it anyway.</p>
+            </div>
+          )}
+          <SubmitStep step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} enter={false} />
+        </div>
       )}
 
       {error && <p className="mt-2 text-[12px] text-destructive">{error}</p>}
@@ -510,7 +617,7 @@ function FlagPanel({ block, press, popup }: { block: Block; press: Press | null;
 
 /** What an action did, in a sentence. */
 function summary(review: ReviewRecord, retake: ReviewRecord | null): string {
-  const base = review.status === "open" ? (review.action === "retake" ? "Page retake requested." : "Flagged. It is in the queue.") : (review.resolutionNote ?? "Done.");
+  const base = review.status === "open" ? (review.action === "retake" ? retakeOpened(review) : "Flagged. It is in the queue.") : (review.resolutionNote ?? "Done.");
   // A hide on a flow page says so: the block is off the wall and still in the store's flow.
   const flow = review.checks.find((c) => c.code === "flow-step")?.message;
   return [base, retake ? retakeOpened(retake) : null, flow].filter(Boolean).join(" ");
@@ -524,9 +631,10 @@ export function ReviewLine({ review: r }: { review: ReviewRecord }) {
   const flag = r.action === "hide" && (r.status === "open" || r.status === "needs_person");
   return (
     <>
-      <span className="font-medium">{flag ? "Flag" : ACTION_LABEL[r.action]}</span>
+      <AboutBadge about={r.about} className="mr-1 align-middle" />
+      <span className="font-medium">{flag ? "Flag" : actionLabel(r)}</span>
       {r.proposedType && <span> → {labelFor(r.proposedType)}</span>}
-      {r.issue && !(r.action === "retag" && r.issue === "wrong-type") && <span> · {issueLabel(r.issue)}</span>}
+      {saidIssue(r.issue) && !(r.action === "retag" && r.issue === "wrong-type") && <span> · {saidIssue(r.issue)}</span>}
       {r.score != null && <span className="font-mono text-[11px] tabular-nums"> ({r.score}/5)</span>}
       <span className="text-muted-foreground">
         {" "}

@@ -1,6 +1,6 @@
 # What the blimp-ai image is built from (platform/Dockerfile; Docker reads this file instead of the root
 # .dockerignore when it builds that one): the platform's code, the model database's migrations, the trainer it
-# sends to SageMaker, and the two web files the platform reads. No settings, no data and no tests: the model's files are in S3.
+# sends to SageMaker, and the web files the platform reads. No settings, no data and no tests: the model's files are in S3.
 *
 !platform/package.json
 !platform/package-lock.json
@@ -12,4 +12,5 @@
 !platform/trainer/requirements.txt
 !web/src/lib/review-rules.ts
 !web/src/lib/model-versions.ts
+!web/src/lib/people-data.ts
 platform/src/**/*.test.ts

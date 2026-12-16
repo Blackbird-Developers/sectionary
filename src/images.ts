@@ -247,7 +247,10 @@ export function emptyAudit(sliceHeight: number): Audit {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** What a page's manifest names for upload: its pictures (viewport screenshots, block pictures, pictures of A/B test versions) and its blocks' clips. */
+/**
+ * What a page's manifest names for upload: its pictures (viewport screenshots, block pictures, pictures of A/B test
+ * versions and of A/B test versions' pages) and its blocks' clips.
+ */
 export function filesOf(manifest: Manifest): { pictures: string[]; clips: string[] } {
   return {
     pictures: [
@@ -255,6 +258,8 @@ export function filesOf(manifest: Manifest): { pictures: string[]; clips: string
       ...manifest.blocks.flatMap((b) => (b.file ? [b.file] : [])),
       // Pictures of each version of an A/B test (src/ab-versions.ts), encoded and keyed like the block pictures.
       ...(manifest.abVersions ?? []).flatMap((v) => (v.file ? [v.file] : [])),
+      // The first screen of each version's page, for a test whose versions are other pages (src/ab-page-versions.ts).
+      ...(manifest.abPages ?? []).flatMap((v) => (v.file ? [v.file] : [])),
     ],
     clips: manifest.blocks.flatMap((b) => (b.clip?.file ? [b.clip.file] : [])),
   };

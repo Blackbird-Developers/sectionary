@@ -23,9 +23,9 @@ test("a rating needs a tier from 1 to 4", () => {
   assert.deepEqual(cleanRating({ tier: "3" }), { tier: 3, strengths: [], weaknesses: [], note: null }, "a key press arrives as text");
 });
 
-test("tiers 4 and 1 need a line saying why; 3 and 2 do not", () => {
-  assert.ok("error" in cleanRating({ tier: 4 }));
-  assert.ok("error" in cleanRating({ tier: 1, note: "   " }));
+test("a line saying why is optional for every tier (Dec 2026: it was needed for a 4 or a 1)", () => {
+  assert.deepEqual(cleanRating({ tier: 4 }), { tier: 4, strengths: [], weaknesses: [], note: null });
+  assert.deepEqual(cleanRating({ tier: 1, note: "   " }), { tier: 1, strengths: [], weaknesses: [], note: null });
   assert.deepEqual(cleanRating({ tier: 4, note: "  A reference,\n every page " }), { tier: 4, strengths: [], weaknesses: [], note: "A reference, every page" });
   assert.deepEqual(cleanRating({ tier: 2 }), { tier: 2, strengths: [], weaknesses: [], note: null });
 });

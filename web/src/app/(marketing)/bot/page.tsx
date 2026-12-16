@@ -16,15 +16,17 @@ const ROBOTS = "User-agent: SectionaryBot\nDisallow: /";
 
 const DOES = [
   "Visits public pages once, the way a browser does",
-  "At most a handful of pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs",
+  "A few pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs; up to ten more when our staff ask for them",
   "Desktop and phone width, one page per second at most",
   "Names itself in every request as SectionaryBot/<version>",
   "Records short silent clips of sections that move, never downloading your videos",
   "May scroll, open the menu, a size guide, a question or the filters, move a slideshow, pick a product option, rest the pointer on a product, press play on a video, and record how the page reacts",
   "Where robots.txt allows it, adds one product to a cart, photographs it and empties it again",
-  "Once a day at most, reads the home page and the A/B testing tool it loads (two requests, plus robots.txt) to record which tests are running",
+  "Once a day at most, reads the home page and the A/B testing tool it loads (two requests, plus robots.txt) to record which tests are running; when a test runs on chosen products, also the store's public product list (at most two more) to find those products' pages",
   "Captures a page where a new A/B test runs once, to picture each version, and does not come back for that test",
-  "Blocks a testing tool's reports of its visit (today Intelligems' only), so it is not counted in a store's A/B tests",
+  "For a test only the testing tool can show, opens that page once per version with the tool's preview link, at most eight times per store a day; the tool marks these visits as a preview, so the store's results leave them out",
+  "For a test that sends visitors to another page, template or theme, may open each version's page by its own address with the testing tool turned off, within the same eight visits",
+  "Blocks a testing tool's reports of every visit (today Intelligems' only), so it is not counted in a store's A/B tests",
 ];
 
 const NEVER = [
@@ -58,10 +60,17 @@ export default function BotPage() {
             designers can study how stores are built.
           </p>
           <p>
-            It captures at most a handful of pages per store (home, one or two collections, one or two products, and a
-            page where a new A/B test runs) at desktop and phone width, no more than one page per second, and identifies
-            itself in every request as{" "}
+            It captures a few pages per store (home, one or two collections, one or two products, and a page where a new
+            A/B test runs) at desktop and phone width, no more than one page per second, and identifies itself in every
+            request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
+          </p>
+          <p>
+            When our staff find a store&rsquo;s pages too few, it may take up to ten more in one visit: collections,
+            products, and pages such as a campaign or the brand&rsquo;s story. It finds them from the store&rsquo;s own
+            links and its sitemap, which it reads in at most three requests. Before it captures one, it reads that page
+            once as plain HTML, at most twenty pages a visit, to see what kind of page it is and, where the page says,
+            which template it is built on, so it does not capture two collections or two products built on the same one.
           </p>
           <p>
             To show how a page behaves, it may scroll, open the navigation menu, move a slideshow or a product&rsquo;s photos to the next one, select a product option, open a size guide, a product preview, a question in a list of questions or a collection&rsquo;s filters, rest the pointer on a product, press play on a video, and take a screenshot or a short recording of the result. It never applies a filter. Anything it opens, it closes again, and any video it starts, it pauses again. On stores whose robots.txt allows it, it also adds one product to a cart to photograph the cart, then empties the cart again. While it does this it blocks the store&rsquo;s analytics and ad tracking, so it is not counted as a shopper. It never types into a field, and the only form it sends is a product&rsquo;s add to cart.
@@ -71,8 +80,13 @@ export default function BotPage() {
             loads a testing tool we can read (today Intelligems only), that tool&rsquo;s public configuration file: two
             requests, plus robots.txt. Nothing is run, clicked or typed, so it never joins or skews a test. When it finds
             a new test, it may capture a page that test runs on, at most two pages per store a day, and does not return
-            for that test once it has pictures. On every page it captures, it blocks that tool&rsquo;s tracking, so it
-            is not counted as a visitor.
+            for that test once it has pictures. For a test whose versions only the testing tool can show, it may then
+            open that same page once per version with the tool&rsquo;s own preview link, at most eight such visits per
+            store a day. The tool marks these visits as a preview, so the store&rsquo;s test results leave them out. It
+            never does this for a test of prices, shipping or offers, or for a test meant only for visitors from some
+            countries. For a test that sends visitors to another page, or shows them another template or theme, it may
+            open each version&rsquo;s page by its own address, with the testing tool turned off, within the same eight
+            visits. On every page it opens, it blocks that tool&rsquo;s tracking, so it is not counted as a visitor.
           </p>
         </>
       ),

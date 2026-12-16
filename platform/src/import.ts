@@ -1,18 +1,20 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, dirname, relative, resolve, sep } from "node:path";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import sharp from "sharp";
 import { encode as blurhashEncode } from "blurhash";
 import { clipOf, type UploadedClip } from "./clips.js";
-import type { Manifest, ManifestAbVersion, ManifestBlock, PageStyles } from "../../web/src/contracts/manifest.js";
+import type { Manifest, ManifestAbPage, ManifestAbVersion, ManifestBlock, PageStyles } from "../../web/src/contracts/manifest.js";
 import { bucketFor } from "../../web/src/lib/colour.js";
 import { blocks, captures, pages, sites, captureDiffs } from "./schema.js";
 import { refreshWall } from "./wall.js";
 import { addOutcome, flagCapture, NOTHING_DONE, outcomeLine } from "./rule-flags.js";
 import { captureRoot } from "../../src/capture-root.js";
+import { scrubManifest } from "./people-scrub.js";
+import { brandOf } from "../../web/src/lib/brand.ts";
 
 try { process.loadEnvFile(resolve(import.meta.dirname, "../.env")); } catch {}
 const url = process.env.DATABASE_URL;
@@ -251,6 +253,7 @@ const [{ reviews: hasReviews }] = await client`SELECT to_regclass('public.block_
 // Pictures of each version of an A/B test exist from migration 0033 on.
 const [{ shots: hasVersionShots }] = await client`SELECT to_regclass('public.ab_version_shots') IS NOT NULL AS shots`;
 let versionShots = 0;
+let peopleScrubbed = 0;
 // Marked parts exist from migration 0025 on.
 const [{ regions: hasRegions }] = await client`SELECT EXISTS (SELECT 1 FROM information_schema.columns
   WHERE table_schema = 'public' AND table_name = 'block_reviews' AND column_name = 'regions') AS regions`;
@@ -259,11 +262,18 @@ const ruleFlags = NOTHING_DONE();
 try {
   for (const manifestPath of manifestPaths) try {
     const manifest = JSON.parse(await readFile(manifestPath, "utf8"), withoutNul) as Manifest;
+    // Shoppers' personal data (docs/SHOPPER-DATA.md, PD-02): reviews, testimonials and customer galleries are
+    // stored as a structural note, never as what the people in them wrote. Before anything reads the blocks, so
+    // the stored rows, the recapture diff and the A/B version pictures all see the same scrubbed text.
+    const scrub = scrubManifest(manifest.blocks, manifest.abVersions, manifest.page.type, manifest.site.host.toLowerCase());
+    manifest.blocks = scrub.blocks;
+    manifest.abVersions = scrub.abVersions;
+    peopleScrubbed += scrub.scrubbed;
     const { images, clips } = await uploadedFiles(manifestPath);
     await db.transaction(async (tx) => {
       const tf = themeFields(manifest.site.theme);
       const [site] = await tx.insert(sites).values({
-        host: manifest.site.host.toLowerCase(), origin: manifest.site.origin, brand: manifest.site.host.split(".")[0],
+        host: manifest.site.host.toLowerCase(), origin: manifest.site.origin, brand: brandOf(manifest.site.host, [manifest.page.title]),
         title: manifest.page.type === "home" ? manifest.page.title ?? null : null, platform: manifest.site.platform ?? null,
         builder: manifest.site.builder ?? null, theme: manifest.site.theme ?? null, ...tf,
         apps: manifest.site.apps ?? [], currency: manifest.site.currency ?? null, locale: manifest.site.locale ?? null,
@@ -276,15 +286,15 @@ try {
         title: manifest.page.title ?? null, description: manifest.page.description ?? null, canonical: manifest.page.canonical ?? null,
         ogImage: manifest.page.ogImage ?? null, lang: manifest.page.lang ?? null, h1: manifest.page.h1 ?? null,
       // A page already known is left as it is too, for the same reason.
-      }).onConflictDoUpdate({ target: [pages.siteId, pages.url], set: { updatedAt: sql`${pages.updatedAt}` } }).returning({ id: pages.id, liveCaptureId: pages.liveCaptureId });
+      }).onConflictDoUpdate({ target: [pages.siteId, pages.url], set: { updatedAt: sql`${pages.updatedAt}` } }).returning({ id: pages.id });
 
       // What users see of this page now (its live capture), for diff detection: the incoming screen and the time
-      // machine compare a recapture with the version it would replace. Strictly earlier, so replaying the same
-      // manifest never diffs a capture against itself. A new page has none.
-      const prevCapture = page.liveCaptureId
-        ? await tx.select({ id: captures.id }).from(captures)
-          .where(and(eq(captures.id, page.liveCaptureId), lt(captures.capturedAt, new Date(manifest.page.capturedAt)))).limit(1)
-        : [];
+      // machine compare a recapture with the version it would replace. That is the live capture of the same page under
+      // another address too (a locale prefix, a query string: pages.match_key, migration 0045), which approving this
+      // capture replaces. Strictly earlier, so replaying the same manifest never diffs a capture against itself. A new page has none.
+      const prevCapture = Array.from(await tx.execute(sql`SELECT c.id FROM pages me JOIN pages o ON o.site_id = me.site_id AND o.match_key = me.match_key
+          JOIN captures c ON c.id = o.live_capture_id
+        WHERE me.id = ${page.id} AND c.captured_at < ${manifest.page.capturedAt}::timestamptz ORDER BY (o.id = me.id) DESC LIMIT 1`)) as { id: string }[];
 
       // A manifest imported a second time changes nothing a reviewer decided since the first.
       const replay = (await tx.select({ id: captures.id }).from(captures)
@@ -324,11 +334,13 @@ try {
       if (capture.reviewStatus === "pending") waiting++;
       // A replay of the capture that is live (the image pipeline ran again, say) may bring corrected facts: they were approved with it.
       if (replay && capture.reviewStatus === "approved") await tx.execute(sql`SELECT apply_capture_facts(${capture.id}::uuid)`);
-      // One capture of a page waits at a time: an older one nobody reviewed gives way to this one. Nothing is deleted.
+      // One capture of a page waits at a time: an older one nobody reviewed gives way to this one, under this address or
+      // another one of the same page (pages.match_key, migration 0045). Nothing is deleted.
       if (!replay) {
         const gone = await tx.execute(sql`UPDATE captures SET review_status = 'rejected', reviewed_by = 'import', reviewed_at = now(),
             review_note = ${`Superseded before anyone reviewed it: this page was captured again on ${manifest.page.capturedAt.slice(0, 10)}.`}, updated_at = now()
-          WHERE page_id = ${page.id} AND review_status = 'pending' AND captured_at < ${manifest.page.capturedAt}::timestamptz`);
+          WHERE page_id IN (SELECT o.id FROM pages me JOIN pages o ON o.site_id = me.site_id AND o.match_key = me.match_key WHERE me.id = ${page.id})
+            AND review_status = 'pending' AND captured_at < ${manifest.page.capturedAt}::timestamptz`);
         superseded += gone.count;
       }
 
@@ -372,6 +384,21 @@ try {
           const pic = await versionPicture(v.file, manifestPath, root, images);
           await tx.execute(sql`INSERT INTO ab_version_shots (block_id, host, tool, experiment_tool_id, variation_tool_id, captured, image_key, thumbnail_key, image_width, image_height, blurhash, text)
             VALUES (${row.id}, ${host}, ${v.tool}, ${v.experimentId}, ${v.variationId}, ${v.captured === true}, ${pic.imageKey}, ${pic.thumbnailKey}, ${pic.width}, ${pic.height}, ${pic.blurhash}, ${(v.text ?? "").slice(0, 400)})
+            ON CONFLICT (block_id, tool, experiment_tool_id, variation_tool_id) DO NOTHING`);
+          versionShots++;
+        }
+        // Pictures of each version's page, for a test whose versions are other pages (manifest abPages, a redirect, a
+        // template or a theme: src/ab-page-versions.ts). Each is the version's first screen, filed on the capture's
+        // first block at its width, the top of the page it pictures, so it shows wherever version pictures show and
+        // under the same view and rules. `captured` stays false: the capture's own screenshot says nothing of the version.
+        for (const p of (manifest.abPages ?? []) as ManifestAbPage[]) {
+          if (!p.file) continue;
+          const [row] = await tx.select({ id: blocks.id }).from(blocks)
+            .where(and(eq(blocks.captureId, capture.id), eq(blocks.viewport, p.viewport))).orderBy(blocks.blockIndex).limit(1);
+          if (!row) continue;
+          const pic = await versionPicture(p.file, manifestPath, root, images);
+          await tx.execute(sql`INSERT INTO ab_version_shots (block_id, host, tool, experiment_tool_id, variation_tool_id, captured, image_key, thumbnail_key, image_width, image_height, blurhash, text)
+            VALUES (${row.id}, ${host}, ${p.tool}, ${p.experimentId}, ${p.variationId}, false, ${pic.imageKey}, ${pic.thumbnailKey}, ${pic.width}, ${pic.height}, ${pic.blurhash}, ${(p.title ?? "").slice(0, 400)})
             ON CONFLICT (block_id, tool, experiment_tool_id, variation_tool_id) DO NOTHING`);
           versionShots++;
         }
@@ -469,7 +496,7 @@ try {
     failed.push(manifestPath);
     console.error(`FAILED ${relative(root, manifestPath)}: ${(e as { cause?: Error }).cause?.message ?? (e as Error).message}`);
   }
-  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
+  console.log(`Done: ${imported} manifests, ${blockCount} blocks${versionShots ? `, ${versionShots} pictures of A/B test versions` : ""}, ${recaptureCount} recaptures with diffs${retakesClosed ? `, ${retakesClosed} page retakes answered` : ""}${superseded ? `, ${superseded} older waiting capture(s) superseded` : ""}${outcomeLine(ruleFlags) ? `, ${outcomeLine(ruleFlags)}` : ""}${peopleScrubbed ? `, ${peopleScrubbed} review or customer block(s) stored as a layout note` : ""}${failed.length ? `, ${failed.length} failed` : ""}`);
   if (failed.length) process.exitCode = 1;
   // Typo tolerance corrects query words against the corpus vocabulary, so keep it current.
   // Skipped before migration 0004 (no view yet); new blocks still need `npm run embed`.

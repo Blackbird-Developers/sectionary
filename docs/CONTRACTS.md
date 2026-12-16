@@ -211,7 +211,14 @@ The crawler has no database, so recipes reach it in two files, both
   then 2 after one that did not work), `why` in words, the `recipe`, and the
   page retakes (`block_reviews` ids) the try answers. The platform records
   each try and its recipe on those retakes (`block_reviews.attempt` and
-  `.recipe`, migration 0030).
+  `.recipe`, migration 0030). A home page's try that also looks for new pages
+  (a site retake's reach) carries `explore` (`more`, `landing` or `whole`),
+  `known` (the store's page addresses, never captured again) and
+  `knownTemplates` (its collection and product pages' templates, as
+  `shopify:<id>` from the section ids its blocks keep), so the crawler takes
+  no new collection or product built on one of them (src/discover.ts). On a
+  store whose pages name no template the crawler compares how the new pages are
+  built, with each other and with a few of the `known` ones, read again as HTML.
 - A recipe book (`RecipeBook`), written by `npm run recipes -- --out FILE` and
   read by `npm run crawl -- --recipes FILE`: each store's recipe for every page
   (`pageType` null) and per page type, the page type's on top. It never holds
@@ -239,6 +246,16 @@ present: the wall reserves the block's aspect ratio before the image loads.
 - `GET /api/blocks` with `BlocksQuery` returns `BlocksResponse`.
 - `GET /api/stores` with `StoresQuery` returns `StoresResponse`.
 - `GET /api/sites/[host]` returns `SiteProfile`.
+
+A page's optional `name` (`SiteProfile.pages`) and a block's optional
+`pageName` say what the page is when its type is only `page` or `other`, or
+when a person has named it: `about`, `how-it-works`, `faq`, `legal` and so on.
+The list is `PAGE_NAMES` in `web/src/lib/page-names.ts`. Both are absent when
+nobody knows more than the type. `type` and `pageType` are unchanged, and the
+`page` filter goes by them.
+
+Public lists are cached for a minute (`max-age=60, s-maxage=60`) and never
+served older than that.
 
 Cursor pagination everywhere (`Page<T>`): an opaque `cursor` in, `nextCursor`
 or null out, plus `total`. Multi-value filters are comma-separated
@@ -395,7 +412,11 @@ These come later, with the work that needs them:
 From the A/B test tracking brief (AB-01 to AB-05). The tests pass
 (`src/ab-pass.ts`) reads each store's home page and, when that page loads a
 testing tool we can read, the tool's configuration file: two requests through
-`src/polite.ts`, nothing else. It writes one `AbObservation` per store per
+`src/polite.ts`, and, only when a test runs on chosen products, up to two pages
+of the store's public product list (`src/ab-products.ts`), nothing else. Such a
+test's `product` page rule then becomes a `path` rule equal to each chosen
+product's page (`/products/<handle>`); a test none of whose products the list
+names keeps its `product` rule. It writes one `AbObservation` per store per
 day, as a line of `data/ab-tests/<YYYY-MM-DD>.jsonl` (UTC day). The importer
 (`platform/src/ab-import.ts`) turns the lines into the `ab_observations`,
 `ab_experiments` and `ab_variations` tables (migration 0033). A new file and
@@ -481,9 +502,14 @@ swaps, such as Sisterly's headline test), the capture shows each version in
 its own browser after the block pictures, takes a picture of each block that
 changes, and puts the page back as the tool left it (`src/ab-versions.ts`).
 No second visit and no request: the tool's script is the one the page loaded,
-kept by the browser, and none of the tool's code runs again. A test whose
-versions need the tool's own code is left alone; other tools wait for AB-08.
-`--no-ab-versions` turns the step off.
+kept by the browser, and none of the tool's code runs again.
+`--no-ab-versions` turns the step off. A test whose versions need the tool's
+own code is pictured the other way, and only when asked for (AB-09,
+`ab-capture --pin`): the page is opened once per version with the tool's
+preview link, marked as a preview so the store's results leave the visit out
+(`docs/AB-PINNING.md`), and the blocks of the capture that the version changes
+are pictured. Both ways write the same fields, below. Other tools wait for
+AB-08.
 
 - `abVersions[]` on the manifest (additive) holds one `ManifestAbVersion` per
   picture: the tool's `experimentId` and `variationId` (never shown), the
@@ -525,7 +551,45 @@ versions need the tool's own code is left alone; other tools wait for AB-08.
   capture only when it pictured a version (`src/ab-capture.ts`, its plan in
   `src/ab-capture-plan.ts`, its tries in `data/ab-captures.jsonl`). Its
   captures are ordinary manifests: the image pipeline and the importer take
-  them as they are, and they wait in Incoming like any other.
+  them as they are, and they wait in Incoming like any other. With `--pin` it
+  also pictures, by pinning, a test whose versions need the tool (AB-09,
+  `docs/AB-PINNING.md`): a ledger line then carries the pinned visits made
+  for the test (`visits`), and a test whose audience rule the crawler never
+  gets round is written down as `skipped`, with the rule as the reason.
+
+### Pages of a redirect or template test (additive)
+
+A test that sends visitors to another address, or shows another template or
+theme of the page, changes no block of the capture: what changes is the whole
+page. `ab-capture --pin` pictures it another way (AB-09, Ben, 9 December 2026):
+each version's page is opened by its own address (the redirect's destination,
+the page with `?view=<template>`, the page with Shopify's theme preview), in a
+browser of the crawler's own with the testing tool's script kept off the page,
+so the tool deals no version and is told of no visit, and the first screen is
+pictured at each width. robots.txt holds as for every page: Shopify's own file
+leaves out its theme previews, so a theme test is pictured only where a store
+allows them.
+
+- `abPages[]` on the manifest (additive) holds one `ManifestAbPage` per
+  version and viewport, on the manifest of the page the test runs on (a
+  redirect's "from" page): the tool's `experimentId` and `variationId` (never
+  shown), `viewport`, `kind` (`redirect`, `template` or `theme`), `url` (the
+  address pictured), `original` (the version that leaves the visitor on the
+  page as it is), `file` (`versions/<d|m>-page-<test>-<n>.jpg`: eight hex
+  characters of a hash of the test's id, the version's place from 1; null when
+  the picture failed, with `error`), the screen's size in CSS pixels and the
+  page's title in that version (up to 200 characters). At most one such test
+  per page.
+- The image pipeline encodes them like block pictures and lists them in
+  `images.json`. The importer files each as a version picture of the
+  capture's first block at its viewport (`ab_version_shots`, the top of the
+  page it pictures), with `captured` false and the title as its text, so the
+  web app shows it wherever it shows version pictures, through
+  `ab_version_shots_shown` and its rules. No migration, and `AbVersionPicture`
+  in the web API is then the version's first screen for such a test.
+- A template change in the tests pass (`ab-tests.ts`) carries `view`
+  (additive): the template the version shows, as Shopify's `?view=` takes it,
+  null for the page's usual template. `template` stays the kind of page.
 
 ### What each version does (additive)
 

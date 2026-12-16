@@ -303,8 +303,9 @@ test("a page is done when its images.json is at least as new as its manifest and
     viewports: { desktop: { file: "desktop.jpg" }, mobile: { error: "timeout", status: null } },
     blocks: [{ file: "blocks/d-00-hero.jpg", clip: { file: "blocks/d-00-hero.mp4" } }, { file: null }],
     abVersions: [{ file: "versions/d-00-0a1b2c3d-1.jpg" }, { file: null }],
+    abPages: [{ file: "versions/d-page-0a1b2c3d-1.jpg" }, { file: null }],
   } as unknown as Manifest;
-  const pictures = ["desktop.jpg", "blocks/d-00-hero.jpg", "versions/d-00-0a1b2c3d-1.jpg"];
+  const pictures = ["desktop.jpg", "blocks/d-00-hero.jpg", "versions/d-00-0a1b2c3d-1.jpg", "versions/d-page-0a1b2c3d-1.jpg"];
   const clips = ["blocks/d-00-hero.mp4"];
   assert.deepEqual(filesOf(manifest), { pictures, clips });
 

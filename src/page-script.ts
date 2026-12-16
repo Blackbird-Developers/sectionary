@@ -531,14 +531,26 @@ export function detectSite(): SiteInfo {
 }
 
 /**
- * Same-origin links on the rendered page, in document order, without
- * fragments or duplicates. The crawl worker uses the home page's links to find
- * a store's collection and product pages on platforms that publish no feed.
+ * The page's links for a site retake that looks for new pages (src/discover.ts, rankNew), each with where it sits:
+ * the menu (header, navigation, menu drawers), the footer, or the page's body (banners, buttons, product cards). An
+ * announcement bar counts as body: it puts forward today's campaign. Links on the store's own subdomains
+ * (go.brand.com) count too. The capture keeps the same-origin ones as its plain links, which a first crawl uses to find
+ * a store's collection and product pages on platforms that publish no feed. Runs in the page: nothing from outside it.
  */
-export function collectLinks(max: number): string[] {
-  const origin = location.origin;
+export function collectPlacedLinks(max: number): { url: string; place: 'menu' | 'body' | 'footer' }[] {
+  const own = location.hostname.toLowerCase().replace(/^www\./, '');
   const seen = new Set<string>();
-  const out: string[] = [];
+  const out: { url: string; place: 'menu' | 'body' | 'footer' }[] = [];
+  const ANNOUNCEMENT = '[class*="announcement" i],[id*="announcement" i]';
+  const FOOTER = 'footer,[role="contentinfo"],.shopify-section-group-footer-group,[id^="shopify-section"][id*="footer" i]';
+  const MENU = 'header,nav,[role="navigation"],[role="banner"],.shopify-section-group-header-group,[id^="shopify-section"][id*="header" i],[id*="menu-drawer" i],[class*="menu-drawer" i],[class*="mega-menu" i]';
+  const within = (a: Element, selector: string) => {
+    try {
+      return Boolean(a.closest(selector));
+    } catch {
+      return false;
+    }
+  };
   for (const a of Array.from(document.querySelectorAll('a[href]'))) {
     let u: URL;
     try {
@@ -546,12 +558,15 @@ export function collectLinks(max: number): string[] {
     } catch {
       continue;
     }
-    if (u.origin !== origin) continue;
+    if (!/^https?:$/.test(u.protocol)) continue;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (host !== own && !host.endsWith('.' + own)) continue;
     u.hash = '';
-    const key = u.origin + u.pathname.replace(/\/+$/, '') + u.search;
+    const key = host + u.pathname.replace(/\/+$/, '') + u.search;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(u.toString());
+    const place = within(a, ANNOUNCEMENT) ? 'body' : within(a, FOOTER) ? 'footer' : within(a, MENU) ? 'menu' : 'body';
+    out.push({ url: u.toString(), place });
     if (out.length >= max) break;
   }
   return out;

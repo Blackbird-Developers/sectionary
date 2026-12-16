@@ -2,7 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  AGENT_MAY_HIDE, agentMayHide, cleanRegions, cleanReview, cleanSiteReview, differingShare, ELEMENT_ISSUES, ELEMENTS, FLOW_PAGES, hasWords, hiddenReason, hideChecks, ISSUES, MAX_REGIONS, placeAfterRecapture, regionBox,
+  AGENT_MAY_HIDE, agentMayHide, cleanRegions, cleanReview, cleanSiteReview, differingShare, ELEMENT_ISSUES, ELEMENTS, FLOW_PAGES, hasWords, hiddenReason, hideChecks, isMachineReviewer,
+  isModelReviewer, ISSUES, MAX_REGIONS, modelReviewer, placeAfterRecapture, regionBox,
   regionLine, RULE_LIMITS, ruleFlag, RULES_MAY_HIDE, sameBlock, sameContent, SCREEN_HEIGHT, SITE_ISSUES, type HideFacts, type Placed, type RuleFacts,
 } from "../lib/review-rules.ts";
 import { FLOW_STEPS } from "../lib/flows.ts";
@@ -238,6 +239,17 @@ test("an agent never hides a flag a capture rule made, whatever its issue: flag-
   assert.equal(agentMayHide({ issue: "low-value", reviewer: "reviewer@blimp.test" }), false);
   for (const issue of ["blank", "sliver", "whole-page"]) assert.equal(agentMayHide({ issue, reviewer: "capture rules" }), false, issue);
   assert.equal(agentMayHide({ issue: null, reviewer: "reviewer@blimp.test" }), false);
+});
+
+test("nor a flag Blimp's model made: a person decides those too, and an agent's name never passes for the model's", () => {
+  for (const version of ["1.0", "1.12", "2"]) {
+    assert.equal(isModelReviewer(modelReviewer(version)), true, version);
+    for (const issue of ["blank", "sliver"]) assert.equal(agentMayHide({ issue, reviewer: modelReviewer(version) }), false, `${version} ${issue}`);
+  }
+  for (const name of ['agent "Blimp 1.0" (ana@blimp.test)', "Blimp 1.0 ", "Blimp", "Blimp 1.0b", "blimp 1.0", "reviewer@blimp.test", "capture rules", null, undefined]) {
+    assert.equal(isModelReviewer(name), false, String(name));
+  }
+  assert.deepEqual([isMachineReviewer("capture rules"), isMachineReviewer("Blimp 1.0"), isMachineReviewer('agent "x" (ana@blimp.test)'), isMachineReviewer(null)], [true, true, false, false]);
 });
 
 test("sliver: under 60px with no text, image or video", () => {
