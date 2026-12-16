@@ -75,7 +75,7 @@ export type AbExperiment = {
 export type AbPageRule = {
   /** The part of the address compared, or "product" for a test on chosen products. */
   on: "path" | "url" | "query" | "product" | "other";
-  /** equals, contains, starts-with, ends-with, matches (a pattern), not-equals, not-contains. */
+  /** equals, contains, starts-with, ends-with, matches (a pattern), and not-equals, not-contains, not-starts-with, not-ends-with. */
   match: string;
   value: string;
 };

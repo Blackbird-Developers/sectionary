@@ -111,6 +111,38 @@ test("a review widget that loads late is caught: by the style sheet at once, by 
   await page.close();
 });
 
+test("a heading about customers blurs its own section, never the page around it", async (t) => {
+  // Hydrant's landing page, 16 Dec 2026: "Real Customers, Real Results" over videos that had not loaded. The product's
+  // photo and the names of its plans came out blurred.
+  const page = await open(t, `<div class="b2g2-story">
+    <section class="hbs-hero"><h2>Buy 2, Get 2 Free</h2><img id="product" src="${PHOTO(560, 560)}"><h1>Hydration for people sick of gross-tasting electrolytes</h1>
+      <div class="plan-card"><span class="plan-name" id="plan">Subscribe &amp; Save</span><b>$35.99</b></div></section>
+    <section data-secref="b3"><div><p>On camera, not just in writing</p><h2>Real Customers, Real Results</h2></div><div id="slot"></div></section>
+    <div class="stats-strip"><b id="stat">Average Rating</b></div>
+    <section class="science"><h2>Same minerals as everyone else</h2><img id="chart" src="${PHOTO()}"></section></div>`);
+  if (!page) return;
+  assert.deepEqual(await blurPeople(page), { names: 0, photos: 0, frames: 0 });
+  for (const id of ['#product', '#plan', '#stat', '#chart']) assert.equal(await blurred(page, id), false, id);
+  // Once its customers have loaded, they are blurred, and still nothing else.
+  await page.evaluate((src) => { document.getElementById('slot')!.innerHTML = `<div class="card"><img id="customer" src="${src}"><b id="who">Priya Patel</b></div>`; }, PHOTO());
+  await blurPeopleIn(page, 'b3');
+  for (const id of ['#customer', '#who']) assert.ok(await blurred(page, id), id);
+  for (const id of ['#product', '#plan', '#stat', '#chart']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
+test("a heading about customers in a section to itself: the gallery right under it is blurred, a section of its own is not", async (t) => {
+  const page = await open(t, `<main><section><h1>Glow serum</h1><img id="product" src="${PHOTO()}"></section>
+    <section><h2>As worn by</h2></section><section><div><img id="worn" src="${PHOTO()}"><h3 id="by">Priya Patel</h3></div></section>
+    <section><h2>Real customers</h2></section><section><h2>Our ingredients</h2><img id="leaf" src="${PHOTO()}"></section>
+    <div><div><h2>Testimonials</h2></div><div><div><img id="face" src="${PHOTO()}"><img id="face-2" src="${PHOTO()}"></div></div></div></main>`);
+  if (!page) return;
+  await blurPeople(page);
+  for (const id of ['#worn', '#by', '#face', '#face-2']) assert.ok(await blurred(page, id), id);
+  for (const id of ['#product', '#leaf']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
 test("a page with no people sections is left exactly as it was", async (t) => {
   const page = await open(t, `<section data-secref="a" class="image-with-text"><img id="i" src="${PHOTO()}"><h2>Made in Italy</h2><p id="p">Giulia Rossi</p></section>`);
   if (!page) return;

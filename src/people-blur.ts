@@ -99,6 +99,8 @@ export function markPeople(arg: { ref: string | null; all: boolean }): { names: 
     el.setAttribute('data-blimp-blur', kind);
     out[kind === 'name' ? 'names' : kind === 'photo' ? 'photos' : 'frames'] += 1;
   };
+  // What a page is made of: one of these is a whole section.
+  const WHOLE = 'section,[id^="shopify-section"],.shopify-section';
   const sections: Element[] = [];
   if (arg.all) sections.push(document.body);
   else {
@@ -113,9 +115,27 @@ export function markPeople(arg: { ref: string | null; all: boolean }): { names: 
     for (const h of Array.from(root.querySelectorAll('h1,h2,h3,h4'))) {
       if (!/\b(reviews?|testimonials?|what (our )?customers (say|are saying)|real (people|customers|results)|as worn by|follow us|#\w{3,}|@\w{3,}|instagram|tiktok)\b/i.test(h.textContent || '')) continue;
       let s: Element | null = h.parentElement;
-      // The heading's section: the nearest ancestor that also holds pictures or several items.
-      for (let i = 0; s && i < 4 && s.querySelectorAll('img,picture,video,[class*="item"],[class*="card"],li').length < 2; i++) s = s.parentElement;
-      if (s && s !== document.body && !sections.some((x) => x.contains(s!))) sections.push(s);
+      // The heading's section: the nearest ancestor that also holds pictures or several items. Never past the section
+      // the heading is in, nor up to what holds the page's other sections or its title: "Real Customers, Real Results"
+      // over videos that had not loaded took a whole landing page for one (Hydrant, 16 Dec 2026), and blurred its
+      // product's photo and the names of its plans.
+      let stopped = false;
+      for (let i = 0; s && i < 4 && s.querySelectorAll('img,picture,video,[class*="item"],[class*="card"],li').length < 2; i++) {
+        const inside: Element = s;
+        const up: Element | null = inside.parentElement;
+        if (inside.matches(WHOLE) || (up && Array.from(up.querySelectorAll(`h1,${WHOLE}`)).some((x) => !inside.contains(x)))) {
+          stopped = true;
+          break;
+        }
+        s = up;
+      }
+      if (!s || s === document.body) continue;
+      if (!sections.some((x) => x.contains(s!))) sections.push(s);
+      // A heading in a section to itself: its pictures may be in the next one, when that has no heading as high.
+      const next = stopped ? s.nextElementSibling : null;
+      const rank = Number(h.tagName.slice(1));
+      if (next && next.querySelector('img,picture,video,iframe') && !Array.from(next.querySelectorAll('h1,h2,h3,h4')).some((x) => Number(x.tagName.slice(1)) <= rank)
+        && !sections.some((x) => x.contains(next))) sections.push(next);
     }
   }
   // A line of a reviewer's profile, by its label: "Age Range: 25 - 34", "Gender: Female", "Wellness Concern: Sleep".

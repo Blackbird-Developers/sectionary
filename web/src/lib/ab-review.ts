@@ -252,6 +252,8 @@ export function whereOf(rules: AbPageRule[]): string {
       case "ends-with": return `Pages ending in “${value}”`;
       case "contains": return `Pages with “${value}” in the address`;
       case "not-contains": return `Pages without “${value}” in the address`;
+      case "not-starts-with": return `Every page but those under ${path}`;
+      case "not-ends-with": return `Pages not ending in “${value}”`;
       default: return NEGATIVE.test(r.match) ? `Pages not matching “${value}”` : "Pages matching a pattern";
     }
   };
@@ -752,7 +754,14 @@ export function runWords(run: AbRun, clicked = false): { line: string; fix: stri
       ? { line: "Blimp could not find the part you clicked on that page.", fix: "Click the part again, or add your pictures." }
       : { line: "Blimp could not tell which part of the page the test changes.", fix: "Click the part on Blimp’s picture of the page." };
   }
-  if (/not on this page|no test|not here|runs elsewhere/i.test(r)) return { line: "The test did not run on that page.", fix: "Pick another page." };
+  if (/does not run on|not on this page|no test|not here|runs elsewhere/i.test(r)) return { line: "The test does not run on that page.", fix: "Pick a page it runs on." };
+  // A version's page that sent the browser on (src/ab-page-versions.ts, src/ab-pin-visit.ts): another page here may
+  // do the same, so the pictures are what is left to add.
+  if (/opened another (?:address|page)/i.test(r)) {
+    return run.outcome === "partly"
+      ? { line: "Only some versions were pictured: for the rest, the store sent Blimp to another page.", fix: "Add your pictures." }
+      : { line: "The store sent Blimp to another page each time it opened a version.", fix: "Pick another page, or add your pictures." };
+  }
   return { line: run.outcome === "partly" ? "Only some versions were pictured." : "Blimp could not picture it.", fix: "Pick another page, or click the part." };
 }
 
