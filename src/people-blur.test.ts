@@ -143,6 +143,122 @@ test("a heading about customers in a section to itself: the gallery right under 
   await page.close();
 });
 
+/** As `blurred`, for what is inside a widget with a shadow root of its own: the element found through `host`'s root. */
+const blurredInside = (page: Page, host: string, selector: string) => page.evaluate(([h, sel]) => {
+  for (let e: Element | null = document.querySelector(h)!.shadowRoot!.querySelector(sel); e; e = e.parentElement || (e.getRootNode() as ShadowRoot).host || null) {
+    if (/blur\(/.test(getComputedStyle(e).filter)) return true;
+  }
+  return false;
+}, [host, selector] as const);
+
+/** Hydrant's section of customers' videos, 16 Dec 2026: a widget that keeps its videos in a shadow root. */
+const CUSTOMERS = `<section class="hbs-hero"><h1>Hydration</h1><img id="product" src="${PHOTO()}"></section>
+  <section data-secref="b3" class="hbc-section"><div><p id="eyebrow">On camera, not just in writing</p><h2 id="title">Real Customers, <em id="title-part">Real Results</em></h2></div>
+    <div id="widget"></div></section>
+  <section><h2>Our science</h2><img id="chart" src="${PHOTO()}"><div id="other"></div></section>`;
+
+test("customers' videos inside a widget's own part of the page (a shadow root) are blurred, also those that come later", async (t) => {
+  const page = await open(t, CUSTOMERS);
+  if (!page) return;
+  await page.evaluate((src) => {
+    const inside = document.getElementById('widget')!.attachShadow({ mode: 'open' });
+    inside.innerHTML = `<style>video,img{width:220px;height:390px}</style><div class="track"><video id="v1"></video><div><img id="poster" src="${src}"></div><button id="next">Next</button><div id="deeper"></div></div>`;
+    inside.getElementById('deeper')!.attachShadow({ mode: 'open' }).innerHTML = `<img id="nested" style="width:220px;height:390px" src="${src}">`;
+    // A widget of the same kind in a section that is not about people.
+    document.getElementById('other')!.attachShadow({ mode: 'open' }).innerHTML = `<img id="own" style="width:220px;height:390px" src="${src}">`;
+  }, PHOTO());
+  const count = await blurPeople(page);
+  assert.deepEqual(count, { names: 0, photos: 3, frames: 0 });
+  for (const id of ['#v1', '#poster']) assert.ok(await blurredInside(page, '#widget', id), id);
+  assert.ok(await page.evaluate(() => /blur/.test(getComputedStyle(document.querySelector('#widget')!.shadowRoot!.querySelector('#deeper')!.shadowRoot!.querySelector('#nested')!).filter)), 'a widget in the widget');
+  assert.equal(await blurredInside(page, '#widget', '#next'), false);
+  assert.equal(await blurredInside(page, '#other', '#own'), false);
+  for (const id of ['#eyebrow', '#title', '#title-part', '#product', '#chart']) assert.equal(await blurred(page, id), false, id);
+  // The carousel turns: a new video is blurred at once, a new picture with its block's own pass.
+  await page.evaluate((src) => { document.querySelector('#widget')!.shadowRoot!.querySelector('.track')!.insertAdjacentHTML('beforeend', `<video id="v2"></video><img id="p2" src="${src}">`); }, PHOTO());
+  assert.ok(await blurredInside(page, '#widget', '#v2'));
+  assert.equal(await blurredInside(page, '#widget', '#p2'), false, 'not yet marked');
+  await blurPeopleIn(page, 'b3');
+  assert.ok(await blurredInside(page, '#widget', '#p2'));
+  await page.close();
+});
+
+test("a widget that loads only once its block is on screen is blurred by the block's own pass", async (t) => {
+  const page = await open(t, CUSTOMERS);
+  if (!page) return;
+  assert.deepEqual(await blurPeople(page), { names: 0, photos: 0, frames: 0 });
+  await page.evaluate((src) => { document.getElementById('widget')!.attachShadow({ mode: 'open' }).innerHTML = `<img id="face" style="width:220px;height:390px" src="${src}">`; }, PHOTO());
+  await blurPeopleIn(page, 'b3');
+  assert.ok(await blurredInside(page, '#widget', '#face'));
+  await page.close();
+});
+
+test('a widget that is locked (a closed shadow root) is blurred whole in a section about people, and nowhere else', async (t) => {
+  const page = await open(t, CUSTOMERS);
+  if (!page) return;
+  await page.evaluate((src) => {
+    for (const id of ['widget', 'other']) document.getElementById(id)!.attachShadow({ mode: 'closed' }).innerHTML = `<img style="width:220px;height:390px" src="${src}"><b>Priya Patel</b>`;
+  }, PHOTO());
+  assert.deepEqual(await blurPeople(page), { names: 0, photos: 0, frames: 0 }, 'not counted: it may as well be empty');
+  assert.ok(await blurred(page, '#widget'));
+  for (const id of ['#other', '#eyebrow', '#title', '#product', '#chart']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
+test("a widget's reviews are found by their names inside its shadow root", async (t) => {
+  const page = await open(t, `<section data-secref="w"><h2>Glow serum</h2><div id="app"></div></section>`);
+  if (!page) return;
+  await page.evaluate((src) => {
+    document.getElementById('app')!.attachShadow({ mode: 'open' }).innerHTML = `<img id="logo" src="${src}"><div class="reviews-list"><img id="face" src="${src}"><b id="who">Priya Patel</b><p id="body">Lovely texture, my skin feels great.</p><i class="jdgm-rev__author" id="app-name">Sam</i></div>`;
+  }, PHOTO());
+  await blurPeople(page);
+  for (const id of ['#face', '#who', '#app-name']) assert.ok(await blurredInside(page, '#app', id), id);
+  for (const id of ['#logo', '#body']) assert.equal(await blurredInside(page, '#app', id), false, id);
+  await page.close();
+});
+
+test('names in capitals, and with something after them, are names; labels in capitals and the words of a title are not', async (t) => {
+  const names = ['JORDAN P.', 'Jordan P. ✓ Verified Buyer', 'JORDAN P. — VERIFIED BUYER', 'SAM T., RD', 'Priya Patel, 34', 'MARK THOMPSON ✓ Verified', "SEAN O'NEIL B.", '— Anna B.', '@jane.doe ✓'];
+  const labels = ['LOW SUGAR', 'ZERO CRASH', 'VITAMIN C', 'Vitamin C.', 'Flavor', 'VERIFIED BUYER', 'Vegan, 20 sticks', 'REAL FRUIT', 'SHOP NOW', 'Real Results', 'Trust Them'];
+  const page = await open(t, `<section data-secref="r" class="reviews"><h2 id="h">Loved by <em id="part">Busy Parents</em></h2>
+    ${names.map((n, i) => `<div class="card"><p>Good stuff, would buy it again.</p><p id="n${i}">${n}</p></div>`).join('')}
+    ${labels.map((n, i) => `<div class="card"><p>Good stuff, would buy it again.</p><p id="l${i}">${n}</p></div>`).join('')}
+    <div class="card"><p id="quote">“My whole family drinks it now.”</p><div>★★★★★</div><p id="after">DEVON KING</p></div>
+    <div class="card"><a href="/r/1"><span id="in-link">Tom H.</span><span id="link-label">Read Story</span></a></div>
+    <div class="card"><div id="own-words">DEVON K.<div>Austin</div></div></div></section>`);
+  if (!page) return;
+  await blurPeople(page);
+  for (const [i, n] of names.entries()) assert.ok(await blurred(page, `#n${i}`), n);
+  for (const [i, n] of labels.entries()) assert.equal(await blurred(page, `#l${i}`), false, n);
+  for (const id of ['#after', '#in-link', '#own-words']) assert.ok(await blurred(page, id), id);
+  for (const id of ['#h', '#part', '#quote', '#link-label']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
+test('a line full of check marks does not hold the capture up', async (t) => {
+  const page = await open(t, `<section data-secref="r" class="reviews"><h2>Reviews</h2>
+    <p id="marks">Jane${' ✅'.repeat(27)} x</p><p id="name">Anna B.${' ✅'.repeat(24)}</p></section>`);
+  if (!page) return;
+  const from = Date.now();
+  await blurPeople(page);
+  // One pattern for all the badges took more than 15 seconds here.
+  assert.ok(Date.now() - from < 5000, `${Date.now() - from} ms`);
+  assert.ok(await blurred(page, '#name'));
+  await page.close();
+});
+
+test("one buyer's review beside the product: the name is blurred, the product and its plans are not", async (t) => {
+  const page = await open(t, `<main><section data-secref="hero" class="hbs-hero"><div class="left"><img id="product" src="${PHOTO()}"><div class="box"><p id="said">“Real sugar, real fruit, my whole family drinks it now.”</p>
+      <p id="by">JORDAN P. <span>✓ Verified Buyer</span></p></div></div>
+      <div><h1>Hydration for people sick of electrolytes</h1><b id="plan">Subscribe</b><span id="brand">Hydrant Original</span></div></section>
+    <section><h2>Why I started</h2><img id="founder" src="${PHOTO()}"><p id="founder-name">John Sherwin</p></section></main>`);
+  if (!page) return;
+  assert.deepEqual(await blurPeople(page), { names: 1, photos: 0, frames: 0 });
+  assert.ok(await blurred(page, '#by'));
+  for (const id of ['#product', '#said', '#plan', '#brand', '#founder', '#founder-name']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
 test("a page with no people sections is left exactly as it was", async (t) => {
   const page = await open(t, `<section data-secref="a" class="image-with-text"><img id="i" src="${PHOTO()}"><h2>Made in Italy</h2><p id="p">Giulia Rossi</p></section>`);
   if (!page) return;
