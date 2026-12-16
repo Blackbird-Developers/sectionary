@@ -235,6 +235,18 @@ test('names in capitals, and with something after them, are names; labels in cap
   await page.close();
 });
 
+test('a line full of check marks does not hold the capture up', async (t) => {
+  const page = await open(t, `<section data-secref="r" class="reviews"><h2>Reviews</h2>
+    <p id="marks">Jane${' ✅'.repeat(27)} x</p><p id="name">Anna B.${' ✅'.repeat(24)}</p></section>`);
+  if (!page) return;
+  const from = Date.now();
+  await blurPeople(page);
+  // One pattern for all the badges took more than 15 seconds here.
+  assert.ok(Date.now() - from < 5000, `${Date.now() - from} ms`);
+  assert.ok(await blurred(page, '#name'));
+  await page.close();
+});
+
 test("one buyer's review beside the product: the name is blurred, the product and its plans are not", async (t) => {
   const page = await open(t, `<main><section data-secref="hero" class="hbs-hero"><div class="left"><img id="product" src="${PHOTO()}"><div class="box"><p id="said">“Real sugar, real fruit, my whole family drinks it now.”</p>
       <p id="by">JORDAN P. <span>✓ Verified Buyer</span></p></div></div>

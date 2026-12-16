@@ -217,12 +217,16 @@ export function markPeople(arg: { ref: string | null; all: boolean; css: string 
   // "Jane", "Jane D.", "Mark Thompson", and the words a review section also writes that way.
   const NAME = /^[A-Z][a-zà-ÿ'’-]{1,20}( [A-Z][a-zà-ÿ'’-]{1,20})?( [A-Z]\.?)?$/;
   const NOT_NAME = /^(Verified|Reviews?|Read|More|Show|Load|Next|Previous|Helpful|Report|Share|Yes|No|Sort|Filter|Recommended|Write|Ask|Submit|Customer|Customers|Rating|Ratings|Photos?|Videos?|All|Newest|Oldest|Highest|Lowest|Most|Shop|Buy|Add|View|Free|New|Sale|Size|Fit|Quality|Value|Comfort|Color|Colour|Overall|Excellent|Great|Good|Amazing|Perfect|Love|Loved|Awesome|Beautiful|Nice|Okay|Poor|Bad|Terrible|Small|Large|Medium|True|Runs|Questions?|Answers?|Instagram|Tiktok|Facebook|Twitter|Pinterest|Youtube|Follow|Featured|Trending|Popular|Bestseller|Bestsellers|Collection|Home|Women|Men|Kids|Gifts?|Too|Just|Not|Very|Slightly|Somewhat|A Bit|Taste|Smell|Scent|Texture|Price|Durability|Effectiveness|Ease|Quantity|Results|Fast|Slow|Easy|Hard|Soft|Firm|Tight|Loose|Long|Short|Light|Dark|Dry|Oily|Normal|Combination|Sensitive|Age|Skin|Hair|Type|Height|Weight|Usually|Bought|Purchased|Pros|Cons|Real|Trust|Trusted|Our|The|What|Why|How|Flavou?r|Vitamin)\b/;
+  // A buyer's badge at the end of a name: "Verified Buyer", "✓".
+  const BADGE = /(verified( (buyer|purchaser?|reviewer|customer|shopper))?|✓|✔|✅)$/i;
   // How sure it is that a line is who wrote the review. 2: "Jane D.", "JANE D.", "Jane D., RD", "Mark Thompson, 34",
   // a name with a buyer's badge. 1: it reads as a name. 0: it does not. Capitals alone are also how labels are
   // written ("LOW SUGAR"): they are a name only right after the words between quotation marks.
   const person = (line: string, el: Element, s: Element): 0 | 1 | 2 => {
     const start = line.replace(/^[—–-]\s*/, '');
-    const bare = start.replace(/(\s*[—–|·•,-]?\s*(verified( (buyer|purchaser?|reviewer|customer|shopper))?|✓|✔|✅))+\s*$/i, '').trim();
+    // Off the end one badge at a time: one pattern for all of them takes a minute on a line full of check marks.
+    let bare = start.trim();
+    while (BADGE.test(bare)) bare = bare.replace(BADGE, '').replace(/[\s—–|·•,-]+$/, '');
     const loud = !/[a-zà-ÿ]/.test(bare);
     const full = loud ? bare.replace(/[A-ZÀ-Þ][A-ZÀ-Þ'’-]+/g, (x) => x[0] + x.slice(1).toLowerCase()) : bare;
     const [who, ...rest] = full.split(/\s*,\s*|\s+[—–|·•-]\s+/);
