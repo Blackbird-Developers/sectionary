@@ -19,6 +19,11 @@ hero, while the hero's own picture was fine.
   ones each time. The page is now taken in parts of 2,000 CSS pixels at most, cut
   where a block begins when one does, and joined. On made-up heavy pages the one
   shot left 30 to 80% unpainted and the parts none, in Chromium and in Chrome.
+- **A pause between two parts:** a shot asked for right after another could come
+  back nearly blank, as the browser had not painted it yet: 37 of 108 parts in
+  Chromium with three pages at once, none after two frames' wait. Chrome, which
+  the crawler uses in AWS, gave none in 288 either way. Found by the new test
+  failing now and then, after the first merge (PR 185).
 - **Empty stretches:** the page was pictured before its blocks, so a section that
   loads once it is on screen was not there yet. It is now pictured after them,
   from the top, and the blocks' `top` and `height` are measured with it: the
