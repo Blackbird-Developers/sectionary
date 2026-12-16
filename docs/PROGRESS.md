@@ -7,6 +7,28 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-16 (afternoon) · Ben (with Claude): the blur goes inside widgets
+
+Branch `fix/people-blur-widgets`. Lane A only (`src/people-blur.ts`).
+
+- **Customers' videos had clear faces** (Hydrant, "Real Customers, Real
+  Results"). The widget keeps its videos in a part of the page of its own (a
+  shadow root), which the blur never entered. It now goes inside, at every depth,
+  and puts its style sheet there too. A widget that is locked (a closed root) is
+  blurred whole from outside, in a section about people only.
+- **Videos that come later**: every video in a section about people is blurred by
+  the style sheet, so one that a carousel puts in between two pictures, or while
+  a clip is recorded, is never clear. Sections found once are remembered.
+- **Names**: capitals ("JORDAN P."), a buyer's badge after the name, "Sam T., RD",
+  "Priya Patel, 34", and a name on a card that is a link. One review on its own
+  beside a product is found by its "Verified Buyer". Labels in capitals ("LOW
+  SUGAR") stay readable.
+- **Titles**: "Real Results" in a heading is no longer taken for a name.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Not done: pictures taken before this keep what they show. No approved page with
+  a customer gallery was captured after the blur went in (9 December), so those
+  all predate it. Retaking or hiding them is for Ben, Buna and Leke to decide.
+
 ## 2026-12-16 (afternoon) · Ben (with Claude): what the first A/B run showed
 
 **The first run started from the site worked end to end** (9 tests, 20 minutes):
