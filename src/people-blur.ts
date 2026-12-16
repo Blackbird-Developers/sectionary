@@ -150,6 +150,23 @@ export function markPeople(arg: { ref: string | null; all: boolean; css: string 
     el.setAttribute('data-blimp-blur', kind);
     if (counts) out[kind === 'name' ? 'names' : kind === 'photo' ? 'photos' : 'frames'] += 1;
   };
+  // The file a picture shows: an <img>'s, or what is painted behind an element.
+  const fileOf = (el: Element): string => el.tagName === 'IMG' ? (el as HTMLImageElement).currentSrc || (el as HTMLImageElement).src : (getComputedStyle(el).backgroundImage.match(/^url\("?(.*?)"?\)/) || [])[1] || '';
+  // Whether a small picture is an icon and not a photo: drawn (svg), named as one, or the same picture side by side, as
+  // stars are. Not "the same picture again": a carousel that goes round repeats its customers' photos too. In doubt it
+  // is a photo.
+  const ICON = /icon(?![ei])|logo|badge|star(?![tb])|(^|[^a-z])rating|arrow|chevron|caret|sprite/;
+  const ICON_FILE = /^(facebook|fb|instagram|ig|tiktok|youtube|twitter|x|pinterest|google|g|trustpilot|amazon|visa|paypal|shop-?pay|play|close|quotes?|check(mark)?|tick|verified|flag|thumbs?[-_]?(up|down))([-_](white|black|dark|light|small|\d{0,4}x\d{0,4}))?\.\w{3,4}$/;
+  const icon = (el: Element, w: string): boolean => {
+    const file = fileOf(el);
+    if (!file || /^data:image\/svg|\.svg([?#]|$)/i.test(file)) return true;
+    if (/\.jpe?g([?#]|$)/i.test(file) || /user|customer|reviewer|author|client|person/.test(w)) return false;
+    const name = /^(data|blob):/.test(file) ? '' : (file.split(/[?#]/)[0].split('/').pop() || '').toLowerCase();
+    if (ICON.test(w) || ICON.test(name) || ICON_FILE.test(name)) return true;
+    const row = el.parentElement;
+    if (row && /(^|[^a-z])(stars?|rating)([^a-z]|$)/.test(words(row)) && row.getBoundingClientRect().height <= 44) return true;
+    return [el.previousElementSibling, el.nextElementSibling].some((x) => x?.tagName === el.tagName && fileOf(x) === file);
+  };
   // A heading that says its section is about people.
   const ABOUT = /\b(reviews?|testimonials?|what (our )?customers (say|are saying)|real (people|customers|results)|as worn by|follow us|#\w{3,}|@\w{3,}|instagram|tiktok)\b/i;
   // What a page is made of: one of these is a whole section.
@@ -219,6 +236,12 @@ export function markPeople(arg: { ref: string | null; all: boolean; css: string 
   const NOT_NAME = /^(Verified|Reviews?|Read|More|Show|Load|Next|Previous|Helpful|Report|Share|Yes|No|Sort|Filter|Recommended|Write|Ask|Submit|Customer|Customers|Rating|Ratings|Photos?|Videos?|All|Newest|Oldest|Highest|Lowest|Most|Shop|Buy|Add|View|Free|New|Sale|Size|Fit|Quality|Value|Comfort|Color|Colour|Overall|Excellent|Great|Good|Amazing|Perfect|Love|Loved|Awesome|Beautiful|Nice|Okay|Poor|Bad|Terrible|Small|Large|Medium|True|Runs|Questions?|Answers?|Instagram|Tiktok|Facebook|Twitter|Pinterest|Youtube|Follow|Featured|Trending|Popular|Bestseller|Bestsellers|Collection|Home|Women|Men|Kids|Gifts?|Too|Just|Not|Very|Slightly|Somewhat|A Bit|Taste|Smell|Scent|Texture|Price|Durability|Effectiveness|Ease|Quantity|Results|Fast|Slow|Easy|Hard|Soft|Firm|Tight|Loose|Long|Short|Light|Dark|Dry|Oily|Normal|Combination|Sensitive|Age|Skin|Hair|Type|Height|Weight|Usually|Bought|Purchased|Pros|Cons|Real|Trust|Trusted|Our|The|What|Why|How|Flavou?r|Vitamin)\b/;
   // A buyer's badge at the end of a name: "Verified Buyer", "✓".
   const BADGE = /(verified( (buyer|purchaser?|reviewer|customer|shopper))?|✓|✔|✅)$/i;
+  // What a count or a score is labelled with: "Average Rating", "Sticks Sold". Not a surname in any of them.
+  const LABEL = / (Rating|Reviews?|Stars?|Score|Sold|Shipped|Delivered|Served|Orders?|Customers?|Buyers?|Members|Subscribers|Products?|Countries|Guarantee|Satisfaction|Shipping|Returns?)$/;
+  // The words under or over a big round figure ("17M+", "94%", "12,000+"). Not under a plain "5.0": that is a score, and
+  // the next line may well be who gave it.
+  const FIGURE = /^[$€£]?\d[\d.,]*\s?(%|\+|[kmb]\+?|(million|thousand|billion)\+?)$/i;
+  const figured = (el: Element): boolean => [el.previousElementSibling, el.nextElementSibling].some((x) => !!x && FIGURE.test(said(x)));
   // How sure it is that a line is who wrote the review. 2: "Jane D.", "JANE D.", "Jane D., RD", "Mark Thompson, 34",
   // a name with a buyer's badge. 1: it reads as a name. 0: it does not. Capitals alone are also how labels are
   // written ("LOW SUGAR"): they are a name only right after the words between quotation marks.
@@ -233,6 +256,7 @@ export function markPeople(arg: { ref: string | null; all: boolean; css: string 
     if (!NAME.test(who) || NOT_NAME.test(who)) return 0;
     if (/ [A-Z]\.$/.test(who) || !rest.length && /verified/i.test(start.slice(bare.length)) || / /.test(who) && /^((aged? )?\d{2}|rdn?|md|phd|dds|rn|np)$/i.test(rest.join(' '))) return 2;
     if (rest.length) return 0;
+    if (LABEL.test(who) || figured(el)) return 0;
     if (!loud) return 1;
     for (let x: Element | null = el, i = 0; x && x !== s && i < 3; x = over(x), i++) {
       for (let p = x.previousElementSibling; p; p = p.previousElementSibling) if (/[a-z]/i.test(said(p))) return /[”"»]$/.test(said(p)) ? 1 : 0;
@@ -253,9 +277,11 @@ export function markPeople(arg: { ref: string | null; all: boolean; css: string 
         || (tag !== 'body' && getComputedStyle(el).backgroundImage.startsWith('url('));
       if (tag === 'iframe') { mark(el, 'frame'); continue; }
       if (media) {
-        // Stars, badges and icons are small: kept. A picture of 40px and more may be a face.
+        // A picture of 40px and more may be a face, and so may a smaller one that is no icon: a strip of customers'
+        // photos is 31px high on a phone, with clear faces (Hydrant, 16 Dec 2026). Stars, badges and icons are kept.
         if (r.width >= 40 && r.height >= 40) mark(el, 'photo');
         else if (AVATARISH.test(w) && r.width >= 20) mark(el, 'photo');
+        else if (Math.min(r.width, r.height) >= 20 && Math.max(r.width, r.height) <= 2.2 * Math.min(r.width, r.height) && !icon(el, w)) mark(el, 'photo');
         continue;
       }
       if (AVATARISH.test(w) && r.width <= 160 && r.height <= 160) { mark(el, 'photo'); continue; }
