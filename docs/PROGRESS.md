@@ -7,6 +7,23 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-16 (evening) · Ben (with Claude): small customer photos are blurred too
+
+Branch `fix/people-blur-small`. Lane A only (`src/people-blur.ts`).
+
+- **PR 190 checked on the store it was made for** (Hydrant, both pages taken
+  again): the customers' videos, the names and the headings come out right, on
+  desktop and phone.
+- **Left over: small photos.** Pictures under 40px were kept as icons, and the
+  strip of customers' photos above the reviews is 31px high on a phone. From 20px
+  on, a picture in a section about people is now blurred unless it is an icon:
+  drawn (svg), named as one, or the same picture side by side, as stars are.
+- **Labels of figures stay readable**: "Sticks Sold" under "17M+", "Average
+  Rating" under "4.8" were taken for names.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Seen, not looked into: the phone clip of Hydrant's moving reviews is cut too
+  low and shows part of the next section (the picture of the block is right).
+
 ## 2026-12-16 (afternoon) · Ben (with Claude): the blur goes inside widgets
 
 Branch `fix/people-blur-widgets`. Lane A only (`src/people-blur.ts`).

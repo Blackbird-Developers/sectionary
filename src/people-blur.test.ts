@@ -29,6 +29,7 @@ async function open(t: TestContext, html: string): Promise<Page | null> {
     return null;
   }
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.route('https://cdn.test/**', (r) => r.abort());
   await page.addInitScript('globalThis.__name = globalThis.__name || ((f) => f)');
   await page.setContent(`<!doctype html><html><head><style>body{margin:0;font:16px sans-serif} img{display:block}</style></head><body>${html}</body></html>`);
   await page.evaluate('globalThis.__name = globalThis.__name || ((f) => f)');
@@ -256,6 +257,42 @@ test("one buyer's review beside the product: the name is blurred, the product an
   assert.deepEqual(await blurPeople(page), { names: 1, photos: 0, frames: 0 });
   assert.ok(await blurred(page, '#by'));
   for (const id of ['#product', '#said', '#plan', '#brand', '#founder', '#founder-name']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
+/** A picture that is no drawing: one pixel of its own colour, shown at whatever size the page gives it. */
+const DOT = (n: number) => { const b = Buffer.alloc(58); b.write('BM'); b.writeUInt32LE(58, 2); b.writeUInt32LE(54, 10); b.writeUInt32LE(40, 14); b.writeInt32LE(1, 18); b.writeInt32LE(1, 22); b.writeUInt16LE(1, 26); b.writeUInt16LE(24, 28); b.writeUInt32LE(4, 34); b[54] = 40 + n; b[55] = 90; b[56] = 200 - n; return `data:image/bmp;base64,${b.toString('base64')}`; };
+
+test("small customer photos are blurred too (a phone shows the strip above the reviews at 31px); stars and icons are not", async (t) => {
+  const at31 = 'style="width:31px;height:31px"';
+  const page = await open(t, `<main><section data-secref="top" class="benefits"><img id="benefit" ${at31} src="${DOT(1)}"></section>
+    <section data-secref="r" class="oke-reviews-widget"><h2>Reviews</h2>
+      <div class="strip" style="display:flex">${[2, 3, 4].map((n) => `<button><img id="p${n}" ${at31} src="${DOT(n)}"></button>`).join('')}
+        <div id="behind" style="width:31px;height:31px;background-image:url('${DOT(5)}')"></div><video id="clip" ${at31}></video>
+        <img id="jpg" class="media-icon" ${at31} src="https://cdn.test/reviews/star.jpg"><img id="user" class="user-icon" ${at31} src="${DOT(6)}">
+        <img id="feed" class="instagram-item" ${at31} src="https://cdn.test/instagram_17893.webp"></div>
+      <div class="loop" style="display:flex">${[7, 8, 7, 8].map((n, i) => `<img id="loop${i}" ${at31} src="${DOT(n)}">`).join('')}</div>
+      <div id="stars" style="display:flex">${[0, 1, 2, 3, 4].map((i) => `<img id="s${i}" style="width:24px;height:24px" src="${DOT(9)}">`).join('')}</div>
+      <span class="star-row" style="display:inline-block;height:24px"><img id="one-star" style="width:24px;height:24px" src="${DOT(10)}"></span>
+      <img id="tiny" style="width:16px;height:16px" src="${DOT(11)}"><img id="wide" style="width:100px;height:22px" src="${DOT(12)}">
+      <img id="svg" ${at31} src="${PHOTO(31, 31)}"><img id="g" ${at31} src="https://cdn.test/google_60x.png"><img id="badge" class="verified-badge" ${at31} src="${DOT(13)}">
+    </section></main>`);
+  if (!page) return;
+  await blurPeople(page);
+  for (const id of ['#p2', '#p3', '#p4', '#behind', '#clip', '#jpg', '#user', '#feed', '#loop0', '#loop1', '#loop2', '#loop3']) assert.ok(await blurred(page, id), id);
+  for (const id of ['#s0', '#s2', '#s4', '#one-star', '#tiny', '#wide', '#svg', '#g', '#badge', '#benefit']) assert.equal(await blurred(page, id), false, id);
+  await page.close();
+});
+
+test('the words under a figure are its label, not a name; a name under a score still is one', async (t) => {
+  const page = await open(t, `<section data-secref="r" class="reviews"><h2>Trust <em>Them</em></h2>
+    <div><b>6,000+</b><span id="l1">5-Star Reviews</span></div><div><b>17M+</b><span id="l2">Sticks Sold</span></div><div><b>4.8</b><span id="l3">Average Rating</span></div>
+    <div><span id="l4">Happy Drinkers</span><b>252,120+</b></div><div><b>94%</b><p id="l5">Less Cramps</p></div><div><b>1.2 million</b><p id="l6">Bags Shipped</p></div>
+    <div><b>5.0</b><p id="n1">Anna Lopez</p></div><div><b>100%</b><p id="n2">Tom H.</p></div></section>`);
+  if (!page) return;
+  await blurPeople(page);
+  for (const id of ['#l1', '#l2', '#l3', '#l4', '#l5', '#l6']) assert.equal(await blurred(page, id), false, id);
+  for (const id of ['#n1', '#n2']) assert.ok(await blurred(page, id), id);
   await page.close();
 });
 
