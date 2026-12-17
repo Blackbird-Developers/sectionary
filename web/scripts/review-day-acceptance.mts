@@ -123,7 +123,7 @@ try {
   const leadPile = await read(await queue.GET(req(lead, `/api/reviews/design/queue?source=settle&host=${host}`)));
   check("a third person not chosen to settle cannot, and is not shown it", (await rate(lead, host, 3, { settle: true })).status === 403 && leadPile.body.items.length === 0);
   const rateable = (await read(await queue.GET(req(jo, "/api/reviews/design/queue?source=rate")))).body.items.length;
-  check("whoever settles is given nothing to rate and cannot rate", rateable === 0 && (await rate(jo, t2.host, 3)).status === 403 && (await rate(jo, t2.host, 3, { settle: true })).status === 403);
+  check("whoever settles has the stores to rate like everyone else", rateable > 0, rateable);
   const sees = async (who: Who) => (await report.GET(req(who, "/api/reviews/design/report"))).status;
   check("the calibration report is only for those who see the team", same([await sees(alex), await sees(sam), await sees(jo), await sees(lead)], [404, 404, 404, 200]));
   const settled = await rate(jo, host, 3, { settle: true });
@@ -256,6 +256,28 @@ try {
   check("someone chosen to settle gets it even if they rated the store before", open(await mine(sam), free.host).length === 1 && (await rate(sam, free.host, 2)).body.rating?.settles === true && !(await clash()).design_settle);
   await choose(jo, sam);
   await q("RESET ROLE"); await q("UPDATE review_people SET can_design=true WHERE user_id=$1", [sam.id]); await q("SET ROLE sectionary_app");
+
+  // ---------------------------------------------------------------- whoever settles rates too, and is one of the two
+  const jobOf = async (design: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET can_design=$2 WHERE user_id=$1", [jo.id, design]); await q("UPDATE review_people SET can_design=$2 WHERE user_id=$1", [sam.id, !design]); await q("SET ROLE sectionary_app"); };
+  await jobOf(true);
+  const [own] = await q<{ host: string }>("SELECT s.host FROM sites s WHERE EXISTS (SELECT 1 FROM pages p WHERE p.site_id=s.id AND p.live_capture_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id) AND NOT EXISTS (SELECT 1 FROM review_tasks t WHERE t.site_id=s.id AND t.status IN ('open', 'blocked')) ORDER BY s.host LIMIT 1");
+  await judge(alex, own.host);
+  await rate(alex, own.host, 4);
+  await told();
+  const ownPile = async (who: Who, source: string) => (await read(await queue.GET(req(who, `/api/reviews/design/queue?source=${source}&host=${own.host}`)))).body.items[0];
+  check("a second opinion can go to whoever settles, as blind as anyone's", open(await mine(jo), own.host)[0]?.label === "Rate the design" && (await ownPile(jo, "rated")).state.tier === null && !(await ownPile(jo, "second")).others.length);
+  const mineToo = await rate(jo, own.host, 1);
+  check("Jo rates it far apart: an ordinary rating, and Jo is told it is theirs to settle", mineToo.status === 201 && !mineToo.body.rating.settles && mineToo.body.state.settle && mineToo.body.canSettle === true, mineToo.body);
+  check("it is on Jo's list, with no email for what Jo just did", open(await mine(jo), own.host)[0]?.label === "Settle a disagreement" && (await told()).length === 0);
+  check("the other one still cannot settle it, nor can a third", (await rate(alex, own.host, 1)).status === 403 && (await rate(sam, own.host, 2)).status === 403);
+  const ownItem = await ownPile(jo, "settle");
+  check("Jo's Settle pile has it, with both ratings to read", ownItem.canSettle === true && ownItem.mine?.tier === 1 && ownItem.others[0]?.tier === 4, ownItem);
+  const decides = await rate(jo, own.host, 3, { settle: true });
+  check("Jo settles it, and Jo's score decides", decides.status === 201 && decides.body.rating.settles && decides.body.state.tier === 3 && !decides.body.state.settle && decides.body.canSettle === false && !open(await mine(jo), own.host).length, decides.body);
+  await undo(jo, decides.body.rating.id);
+  check("taken back, it waits for Jo again", open(await mine(jo), own.host)[0]?.label === "Settle a disagreement" && (await ownPile(jo, "settle")).canSettle === true);
+  await rate(jo, own.host, 3, { settle: true });
+  await jobOf(false);
 
   // ---------------------------------------------------------------- leaving the team, and when it runs
   const byHand = async (text: string, params: unknown[] = []) => { await q("RESET ROLE"); const rows = await q<Record<string, unknown>>(text, params); await q("SET ROLE sectionary_app"); return rows; };
