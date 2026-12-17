@@ -97,6 +97,27 @@ test("two raters two tiers apart go to Settle; a settling rating decides; its un
   await assert.rejects(() => tx((t) => undoIn(t, cara, settled.rating.id)), /already been taken back/);
 });
 
+test("a disagreement is settled by anyone but the two who disagree, and never gets stuck", async () => {
+  const own = (e: unknown) => e instanceof DesignError && e.code === "OWN_DISAGREEMENT";
+  await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 1 })), own);
+  await assert.rejects(() => tx((t) => rateIn(t, bob, { host: hosts[0], tier: 3, settle: true })), own);
+  const joined = await tx((t) => rateIn(t, cara, { host: hosts[0], tier: 2 }));
+  assert.deepEqual([joined.rating.settles, joined.state.settle, joined.state.tier], [true, false, 2], "a third person's rating settles it without saying so");
+  const reopened = await tx((t) => rateIn(t, ana, { host: hosts[0], tier: 4 }));
+  assert.equal(reopened.state.settle, true, "one of the two rates again, far apart");
+  const again = await tx((t) => rateIn(t, cara, { host: hosts[0], tier: 3 }));
+  assert.deepEqual([again.rating.settles, again.state.settle, again.state.tier], [true, false, 3], "whoever settled it settles it again");
+  await tx((t) => undoIn(t, cara, again.rating.id));
+  const chosen = await tx((t) => rateIn(t, ana, { host: hosts[0], tier: 2 }, true));
+  assert.deepEqual([chosen.rating.settles, chosen.state.settle, chosen.state.tier], [true, false, 2], "someone chosen to settle may, even if they rated it");
+  // Back to how the tests after this one find it: ana 3, bob 1, unsettled.
+  await tx((t) => undoIn(t, ana, chosen.rating.id));
+  await tx((t) => undoIn(t, ana, reopened.rating.id));
+  await tx((t) => undoIn(t, cara, joined.rating.id));
+  const s = await stateOf(hosts[0]);
+  assert.deepEqual([s.design_raters, s.design_settle, s.design_tier], [2, true, 1]);
+});
+
 test("a store with capture problems is not rated until it is fixed", async () => {
   const [site] = await sql`SELECT id FROM sites WHERE host = ${hosts[1]}`;
   await sql`INSERT INTO site_reviews (site_id, host, reviewer_kind, reviewer_label, verdict, issue, status, resolved_at) VALUES (${site.id}, ${hosts[1]}, 'person', 'x', 'problem', 'bot-wall', 'applied', now())`;
