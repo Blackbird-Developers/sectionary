@@ -278,6 +278,7 @@ export type DesignState = {
   anchor: boolean;
 };
 
-export type RateOutcome = { rating: DesignRatingRecord; state: DesignState; others: DesignRatingRecord[] };
+/** `canSettle`: this rating disagrees with another, and whoever gave it is the one who settles disagreements. */
+export type RateOutcome = { rating: DesignRatingRecord; state: DesignState; others: DesignRatingRecord[]; canSettle?: boolean };
 
 export type PickOutcome = { blockId: string; pick: boolean; ratingId: string | null };

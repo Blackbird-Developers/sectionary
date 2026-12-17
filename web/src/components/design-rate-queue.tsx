@@ -309,7 +309,7 @@ export function DesignRateQueue({ task, report = true }: { task?: { id: string; 
                     onRated={(out, seconds) => {
                       const key = keyOf(entry);
                       update(key, (e) => ({
-                        ...e, state: out.state, canSettle: false, mine: out.rating, others: out.others, othersHidden: 0, suggestions: [],
+                        ...e, state: out.state, canSettle: Boolean(out.canSettle), mine: out.rating, others: out.others, othersHidden: 0, suggestions: [],
                         result: { text: `Rated ${tierChip(out.rating.tier!)}${out.rating.settles ? ", settled" : ""}`, ratingId: out.rating.id, seconds },
                       }));
                       setUndo((u) => [...u, { kind: "rating", key, id: out.rating.id }]);
@@ -844,7 +844,7 @@ function Standing({ entry, settling }: { entry: Entry; settling: boolean }) {
         {st.checkAgainAt && <span className="rounded-full bg-amber-400/25 px-2 py-0.5 text-[11px] font-medium">Redesigned since it was rated</span>}
         {st.anchor && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Anchor</span>}
       </p>
-      {settling && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">Two raters were two tiers or more apart. Read their notes, look again, and rate it: your rating decides its tier until someone rates it again.</p>}
+      {settling && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">{entry.result ? "You and another rater are two tiers or more apart. You settle disagreements, so it is in your Settle pile now." : `${entry.mine ? "You and another rater are" : "Two raters were"} two tiers or more apart. Read the notes, look again, and rate it: your rating decides its tier until someone rates it again.`}</p>}
       {waits && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">{entry.mine ? "You and another rater are two tiers or more apart. Someone else settles it: there is nothing more for you to do." : WAITS}</p>}
       {entry.othersHidden > 0 && !entry.mine && (
         <p className="text-[12px] text-pretty text-muted-foreground">
