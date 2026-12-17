@@ -33,6 +33,7 @@ nothing changes for users while AWS is tested.
 | GitHub deploy role | `sectionary-github-deploy` | OIDC, the `production` and `crawler` environments of Blackbird-Developers/sectionary only ([ops/aws/github-deploy-trust-policy.json](../ops/aws/github-deploy-trust-policy.json), GitHub environments below). Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
 | Secret | `sectionary/web` | the server secrets, below |
 | Task execution role | `sectionary-web-execution` | trusts `ecs-tasks`; `AmazonECSTaskExecutionRolePolicy` plus `secretsmanager:GetSecretValue` on `sectionary/web` only |
+| Task role | `sectionary-web-task` | what the running app may do itself: `ses:SendEmail` as `@getblimp.ai` only ([ops/aws/sectionary-web-task-policy.json](../ops/aws/sectionary-web-task-policy.json), trust in [sectionary-web-task-trust.json](../ops/aws/sectionary-web-task-trust.json)). For the delete-account emails; with it attached, the service sets `EMAIL_SENDING=ses` ([ACCOUNT-DELETION.md](ACCOUNT-DELETION.md#sending-our-own-emails)). Also `sectionary-web-ab-pictures`: put and read reviewers' pictures in `sectionary-ab-pictures-944851228389/ab-review/` ([ops/aws/ab-pictures-setup.sh](../ops/aws/ab-pictures-setup.sh), [AB-PINNING.md](AB-PINNING.md)) |
 | Infrastructure role | `sectionary-web-infrastructure` | trusts `ecs`; `AmazonECSInfrastructureRoleforExpressGatewayServices` |
 | Cluster | `sectionary` | |
 | Log group | `/ecs/sectionary-web` | 30 days |
@@ -110,8 +111,12 @@ GitHub environment, and the role trusts those environments and nothing else
 
 | Environment | Used by | Settings (Settings → Environments) |
 |---|---|---|
-| `production` | Deploy to AWS (`deploy`), Blimp AI | Required reviewers; deployment branches: `main` only |
-| `crawler` | Crawler (`run`) | No reviewers (crawls are started by hand often); deployment branches: `main` only |
+| `production` | Deploy to AWS (`deploy`), Blimp AI | Deployment branches: `main` only |
+| `crawler` | Crawler (`run`) | Deployment branches: `main` only |
+
+Neither has required reviewers: a merge into `main` deploys by itself, and the
+scheduled AI runs and the crawler's image build start with nobody there to
+approve them.
 
 A job naming an environment gets an OIDC subject ending in
 `:environment:<name>` instead of `:ref:refs/heads/main`. GitHub names the

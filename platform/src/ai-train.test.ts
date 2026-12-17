@@ -5,10 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
-import { modelUri, resultsUri, untarGz, type S3 } from "./ai-store.js";
+import { checkUri, modelUri, resultsUri, snapshotUri, untarGz, type S3 } from "./ai-store.js";
 import {
-  awsSettings, BASE_MODEL, followTraining, imageUri, INSTANCE, jobName, MAX_HOURS, outcomeLine, readJobRecord, startTraining, stopTraining, TRAIN_DEFAULTS,
-  trainerArchive, TRAINER_FILES, TRAINING_LOG_GROUP, trainingJob, trainSettings, uploadTrainer, type AwsSettings, type JobRecord, type TrainingJobState,
+  awsSettings, BASE_MODEL, followTraining, imageUri, INSTANCE, jobName, MAX_HOURS, outcomeLine, PREDICT_HOURS, predictingJob, readJobRecord, startPredicting,
+  startTraining, stopTraining, TRAIN_DEFAULTS, trainerArchive, TRAINER_FILES, TRAINING_LOG_GROUP, trainingJob, trainSettings, uploadTrainer, type AwsSettings,
+  type JobRecord, type TrainingJobState,
 } from "./ai-train.js";
 import { AwsError, type AwsJson } from "./aws-json.js";
 
@@ -170,10 +171,52 @@ test("a job SageMaker has already is the one started; with no quota for the mach
   assert.deepEqual(again.calls.map((c) => c.action), ["CreateTrainingJob", "DescribeTrainingJob"]);
 
   const none = standInAws(() => new AwsError("ResourceLimitExceeded", "sagemaker CreateTrainingJob: ResourceLimitExceeded: The account-level service limit 'ml.g5.xlarge for training job usage' is 0 Instances", 400));
-  await assert.rejects(startTraining(none.call, memoryS3().s3, SETTINGS, RECORD), /is 0 Instances\nThe account may not run an ml\.g5\.xlarge for training yet: Service Quotas, SageMaker, "ml\.g5\.xlarge for training job usage"/);
+  await assert.rejects(startTraining(none.call, memoryS3().s3, SETTINGS, RECORD), /is 0 Instances\nEither another job has the account's ml\.g5\.xlarge \(one runs at a time: npm run ai -- job <job> --once says how it stands\), or the account may not run one for training yet: Service Quotas, SageMaker, "ml\.g5\.xlarge for training job usage"/);
 
   const denied = standInAws(() => new AwsError("AccessDeniedException", "sagemaker CreateTrainingJob: AccessDeniedException: not authorized", 400));
   await assert.rejects(startTraining(denied.call, memoryS3().s3, SETTINGS, RECORD), { code: "AccessDeniedException" });
+});
+
+test("a trained version answers in a job that trains nothing: its weights as one channel, the items as the other", async () => {
+  const job = "blimp-1-0-check-20261208-053000";
+  const artifact = modelUri(SETTINGS, JOB);
+  const request = predictingJob({ settings: SETTINGS, job, version: "1.0", base: BASE_MODEL, artifact, items: checkUri(SETTINGS, job) });
+  assert.deepEqual(request, {
+    TrainingJobName: job,
+    RoleArn: ROLE,
+    AlgorithmSpecification: { TrainingImage: imageUri("eu-west-1"), TrainingInputMode: "File" },
+    HyperParameters: {
+      base: JSON.stringify(BASE_MODEL), predict_only: "1",
+      sagemaker_program: '"job.py"', sagemaker_submit_directory: `"s3://blimp-ai-eu/blimp/jobs/${job}/code.tar.gz"`, sagemaker_region: '"eu-west-1"',
+      sagemaker_job_name: `"${job}"`, sagemaker_container_log_level: "20",
+    },
+    InputDataConfig: [
+      {
+        ChannelName: "snapshot",
+        DataSource: { S3DataSource: { S3DataType: "S3Prefix", S3Uri: `s3://blimp-ai-eu/blimp/checks/${job}/`, S3DataDistributionType: "FullyReplicated" } },
+        InputMode: "File",
+      },
+      {
+        ChannelName: "model",
+        DataSource: { S3DataSource: { S3DataType: "S3Prefix", S3Uri: `s3://blimp-ai-eu/blimp/jobs/${JOB}/output/model.tar.gz`, S3DataDistributionType: "FullyReplicated" } },
+        InputMode: "File",
+      },
+    ],
+    OutputDataConfig: { S3OutputPath: "s3://blimp-ai-eu/blimp/jobs/" },
+    ResourceConfig: { InstanceType: INSTANCE, InstanceCount: 1, VolumeSizeInGB: 60 },
+    StoppingCondition: { MaxRuntimeInSeconds: PREDICT_HOURS * 3600 },
+    Environment: { HF_HUB_DISABLE_TELEMETRY: "1" },
+    Tags: [{ Key: "blimp-model", Value: "1.0" }, { Key: "blimp-answers", Value: `s3://blimp-ai-eu/blimp/checks/${job}/` }],
+  });
+  assert.equal(resultsUri(SETTINGS, job), `s3://blimp-ai-eu/blimp/jobs/${job}/output/output.tar.gz`, "where its answers are read from");
+
+  const { s3, puts } = memoryS3();
+  const { call, calls } = standInAws(() => ({}));
+  const started = await startPredicting(call, s3, SETTINGS, { job, version: "1.0", base: BASE_MODEL, artifact, items: snapshotUri(SETTINGS, "5f0c1a2b3c4d"), hours: 1 });
+  assert.deepEqual(puts, [`blimp/jobs/${job}/code.tar.gz`], "the trainer goes to S3 first, and no job.json: job registers no version from it");
+  assert.deepEqual(calls, [{ service: "sagemaker", action: "CreateTrainingJob", body: started }]);
+  assert.equal(started.InputDataConfig[0].DataSource.S3DataSource.S3Uri, "s3://blimp-ai-eu/blimp/snapshots/5f0c1a2b3c4d/");
+  assert.equal(started.StoppingCondition.MaxRuntimeInSeconds, 3600);
 });
 
 test("job follows a training job: every step it takes and every line it prints, once each, until it ends", async () => {

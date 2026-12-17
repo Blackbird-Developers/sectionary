@@ -38,7 +38,7 @@
 
 import type postgres from "postgres";
 import { cleanRecipe, learned, mergeRecipes, recipeLine } from "../lib/recipes.ts";
-import { issueLabel, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
+import { issueLabel, MODEL_REVIEWER_PATTERN, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
 
 type Tx = postgres.TransactionSql;
 type Fragment = postgres.Fragment;
@@ -84,7 +84,7 @@ const ask = (tx: Tx, v: { blockId: string; oldId: string; parent: string | null;
   FROM blocks n JOIN captures c ON c.id = n.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id, blocks o
   WHERE n.id = ${v.blockId} AND o.id = ${v.oldId}
     AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id = n.id AND r.action = ${v.action}::text AND r.status IN ('open', 'needs_person')
-      AND r.reviewer_label <> ${RULES_REVIEWER})`;
+      AND r.reviewer_label <> ${RULES_REVIEWER} AND r.reviewer_label !~ ${MODEL_REVIEWER_PATTERN})`;
 
 /**
  * A hide that could not follow its block no longer hides anything the wall shows: the review lets go
@@ -199,22 +199,28 @@ export function carriedLine(c: Carried): string {
   ].filter(Boolean).join(", ");
 }
 
+/** A review by the capture rules or by a version of Blimp's model (`r.` is block_reviews): the machine's, not a person's. */
+const BY_MACHINE = (tx: Tx) => tx`(r.reviewer_label = ${RULES_REVIEWER} OR r.reviewer_label ~ ${MODEL_REVIEWER_PATTERN})`;
+
 /**
  * What the capture rules did to a capture is withdrawn when a newer capture of its page goes live:
  * it was about that capture, and the rules looked at the new one when it was imported. Their flags
  * still waiting are closed; their own hides are taken back (a hide a person decided on a rule's flag
  * is that person's, and is carried like any other). Before carryReviews, so nothing of the rules' is
- * moved to a block they never saw. Returns how many reviews were withdrawn.
+ * moved to a block they never saw. The same goes for what Blimp's model did (modelReviewer): it looks
+ * at the new capture in its next daily check. Returns how many reviews were withdrawn.
  */
 export async function withdrawRuleFlags(tx: Tx, captureId: string, capturedOn: string): Promise<number> {
-  const note = `Withdrawn: this page was captured again on ${capturedOn}, and the rules looked at the new capture.`;
-  const flags = (await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}::text, updated_at = now()
+  const note = tx`CASE WHEN r.reviewer_label = ${RULES_REVIEWER}
+    THEN ${`Withdrawn: this page was captured again on ${capturedOn}, and the rules looked at the new capture.`}::text
+    ELSE ${`Withdrawn: this page was captured again on ${capturedOn}, and the model looks at the new capture in its daily check.`}::text END`;
+  const flags = (await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}, updated_at = now()
     FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'open'`).count;
-  const hides = await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note}::text,
+      AND r.reviewer_kind = 'agent' AND ${BY_MACHINE(tx)} AND r.action = 'hide' AND r.status = 'open'`).count;
+  const hides = await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(), resolution_note = ${note},
       applied_blocks = '{}', updated_at = now()
     FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'applied' AND r.resolved_by = ${RULES_REVIEWER}
+      AND r.reviewer_kind = 'agent' AND ${BY_MACHINE(tx)} AND r.action = 'hide' AND r.status = 'applied' AND r.resolved_by = r.reviewer_label
     RETURNING r.block_id`;
   if (hides.length) {
     // Unless another hide in force still covers the block (a person hid its whole section, or its site).
@@ -228,15 +234,16 @@ export async function withdrawRuleFlags(tx: Tx, captureId: string, capturedOn: s
 /**
  * After the carry: a rule's flag still waiting on a block of the new capture that a decision just
  * came to (a hide, a type, a review that followed the block) is closed. The rules flagged the block
- * at import, before anyone knew it was the one already decided; the decision stands.
+ * at import, before anyone knew it was the one already decided; the decision stands. So does a flag
+ * the model raised on the new capture while it waited in Incoming.
  */
 async function settleRuleFlags(tx: Tx, captureId: string): Promise<number> {
   return (await tx`UPDATE block_reviews r SET status = 'rejected', resolved_by = 'import', resolved_at = now(),
       resolution_note = 'Withdrawn: this block was decided before its page was captured again, and that decision came with it.', updated_at = now()
     FROM blocks b WHERE b.id = r.block_id AND b.capture_id = ${captureId}
-      AND r.reviewer_kind = 'agent' AND r.reviewer_label = ${RULES_REVIEWER} AND r.action = 'hide' AND r.status = 'open'
+      AND r.reviewer_kind = 'agent' AND ${BY_MACHINE(tx)} AND r.action = 'hide' AND r.status = 'open'
       AND (b.wall_hidden OR EXISTS (SELECT 1 FROM block_reviews o WHERE o.block_id = b.id AND o.id <> r.id AND o.action <> 'retake'
-        AND NOT (o.reviewer_label = ${RULES_REVIEWER} AND o.status = 'rejected' AND o.resolved_by = 'import')))`).count;
+        AND NOT ((o.reviewer_label = ${RULES_REVIEWER} OR o.reviewer_label ~ ${MODEL_REVIEWER_PATTERN}) AND o.status = 'rejected' AND o.resolved_by = 'import')))`).count;
 }
 
 /** What became of a capture that may have answered page retakes: how settleRetakes reads a decision on it. */
@@ -279,8 +286,17 @@ export type Approved = {
   was: string;
   /** It is the capture users see now: its page had none, or an older one. False for a capture older than the live one (history only). */
   live: boolean;
-  /** The capture it replaced as the live one, when there was one. */
+  /** The capture it replaced as the live one, when there was one: of its page, or of the same page under another address (migration 0045). */
   replaced: string | null;
+  /** That capture's page address, when it was another one than this capture's (a locale prefix, a query string): that page is shown no more. */
+  replacedUrl: string | null;
+  /**
+   * Other pages of the store that stopped showing with this approval (migration 0046): product or collection pages of an
+   * older crawl, which a newer crawl's page of that type replaces. Their addresses.
+   */
+  retired: string[];
+  /** Board items that moved from the replaced capture's blocks to the blocks now in their place (follow_board_items). */
+  boards: number;
   carried: Carried;
   /** Rule flags and rule hides of the replaced capture that were withdrawn. */
   withdrawn: number;
@@ -331,12 +347,22 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
   if (!first) return null;
   // One decision at a time per page: two approvals of the same page must not both carry from the same capture.
   await tx`SELECT pg_advisory_xact_lock(hashtext(${first.page_id as string}::text))`;
-  const [c] = await tx`SELECT c.id, c.page_id, c.captured_at, c.review_status, p.live_capture_id, p.url, s.host
-    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE c.id = ${captureId}`;
+  // And one at a time per store: an approval can move other pages of it (the same page under other addresses, migration
+  // 0045; older pages of the same type, migration 0046).
+  await tx`SELECT pg_advisory_xact_lock(hashtext('store ' || p.site_id::text)) FROM pages p WHERE p.id = ${first.page_id as string}`;
+  // What users see of the page now: its live capture, or the live capture of the same page under another address,
+  // which an approval of a newer capture replaces as well (refresh_live_capture keeps one live per match_key).
+  const [c] = await tx`SELECT c.id, c.page_id, c.captured_at, c.review_status, p.url, p.site_id, p.match_key, s.host, g.live_capture_id, g.url AS live_url
+    FROM captures c JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+    LEFT JOIN LATERAL (SELECT o.live_capture_id, o.url FROM pages o WHERE o.site_id = p.site_id AND o.match_key = p.match_key AND o.live_capture_id IS NOT NULL
+      ORDER BY (o.id = p.id) DESC LIMIT 1) g ON true
+    WHERE c.id = ${captureId}`;
   if (!c) return null;
   const before = (c.live_capture_id as string | null) ?? null;
-  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
+  const out: Approved = { was: c.review_status as string, live: before === c.id, replaced: null, replacedUrl: null, retired: [], boards: 0, carried: { ...NOTHING_CARRIED }, withdrawn: 0, retakes: 0, learned: false, host: c.host as string, url: c.url as string };
   if (c.review_status === "approved") return out;
+  // The store's other pages shown now, to tell which this approval retires.
+  const shownBefore = await tx`SELECT id, url FROM pages WHERE site_id = ${c.site_id as string} AND match_key <> ${c.match_key as string} AND live_capture_id IS NOT NULL`;
   await tx`SELECT set_capture_status(${captureId}::uuid, 'approved', ${by.label}::text, ${by.id ?? null}::uuid, ${note ?? null}::text)`;
   out.retakes = await settleRetakes(tx, captureId, "approved");
   if (out.retakes) out.learned = await keepRecipe(tx, captureId, by);
@@ -345,9 +371,17 @@ export async function approveCapture(tx: Tx, captureId: string, by: Approver, no
   if (out.live && before && before !== c.id) {
     const capturedOn = new Date(c.captured_at as string | Date).toISOString().slice(0, 10);
     out.replaced = before;
+    out.replacedUrl = c.live_url && c.live_url !== c.url ? (c.live_url as string) : null;
     out.withdrawn = await withdrawRuleFlags(tx, before, capturedOn);
     out.carried = await carryReviews(tx, { from: before, to: captureId, capturedOn });
     await settleRuleFlags(tx, captureId);
   }
+  if (shownBefore.length) {
+    const still = new Set((await tx`SELECT id FROM pages WHERE id = ANY(${shownBefore.map((r) => r.id as string)}::uuid[]) AND live_capture_id IS NOT NULL`).map((r) => r.id as string));
+    out.retired = shownBefore.filter((r) => !still.has(r.id as string)).map((r) => r.url as string);
+  }
+  // Boards saved on the blocks it replaced now hold the blocks in their place (migration 0045): saved state on the wall
+  // and the board agree, and nothing on a board shows a replaced picture.
+  if (out.live || out.retired.length) out.boards = Number((await tx`SELECT follow_board_items(${c.page_id as string}::uuid) AS n`)[0].n);
   return out;
 }

@@ -18,7 +18,7 @@ COPY platform/tsconfig.json ./
 COPY platform/src ./src
 COPY platform/ai-db ./ai-db
 COPY platform/trainer ./trainer
-COPY web/src/lib/review-rules.ts web/src/lib/model-versions.ts /app/web/src/lib/
+COPY web/src/lib/review-rules.ts web/src/lib/model-versions.ts web/src/lib/people-data.ts /app/web/src/lib/
 USER node
 ENTRYPOINT ["node", "--import", "tsx", "src/ai.ts"]
 CMD ["list"]

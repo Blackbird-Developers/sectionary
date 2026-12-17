@@ -65,7 +65,7 @@ const BY_PEOPLE = (sql: Sql) => sql`c.reviewed_at IS NOT NULL AND c.reviewed_by 
 export async function loadDecisions(sql: Sql): Promise<Decision[]> {
   const rows = await sql`
     SELECT r.id, r.updated_at, r.reviewer_kind, r.reviewer_label, r.resolved_by, r.action, r.status, r.issue, r.comment,
-      r.resolution_note, r.scope, r.capture_key, r.previous_type, r.proposed_type, r.block_id, r.regions, r.outcome,
+      r.resolution_note, r.scope, r.about, r.applied_blocks, r.capture_key, r.previous_type, r.proposed_type, r.block_id, r.regions, r.outcome, r.created_at,
       an.review_note AS answer_note,
       b.image_key, b.thumbnail_key, b.block_type, b.type_hint, b.top, b.height, b.viewport,
       p.type AS page_type, c.captured_at, c.settings, c.desktop->>'strategy' AS d_strategy, c.mobile->>'strategy' AS m_strategy,
@@ -103,20 +103,33 @@ export async function loadDecisions(sql: Sql): Promise<Decision[]> {
       verdict: r.verdict ?? null,
     };
   });
-  const blocks = rows.map((r) => {
+  // The blocks of a page hidden together are one decision about the page, written as a review per block (hideSite in
+  // site-reviews.ts, all in one transaction): read once, with how many blocks it took.
+  const pageHide = (r: (typeof rows)[number]) => (r.action === "hide" && r.about === "page"
+    ? [r.reviewer_label, r.capture_key?.host, r.capture_key?.url, new Date(r.created_at as string | Date).toISOString(), r.status].join("\n") : null);
+  const covered = new Map<string, number>();
+  for (const r of rows) { const k = pageHide(r); if (k) covered.set(k, (covered.get(k) ?? 0) + 1); }
+  const told = new Set<string>();
+  const once = rows.filter((r) => { const k = pageHide(r); if (!k) return true; if (told.has(k)) return false; told.add(k); return true; });
+  const blocks = once.map((r) => {
+    const about = r.about as "block" | "page" | "site";
+    // About the page or the site: the block on the row is a stand-in, so nothing of it is told.
+    const own = about === "block";
+    const group = pageHide(r);
+    const covers = own ? 0 : group ? covered.get(group)! : Array.isArray(r.applied_blocks) ? r.applied_blocks.length : 0;
     const key = (r.capture_key ?? {}) as Record<string, unknown>;
     const viewport = (r.viewport as string | null) ?? String(key.viewport ?? "desktop");
     const mobile = viewport === "mobile";
     const person = r.reviewer_kind === "person" ? String(r.reviewer_label) : String(r.resolved_by ?? "someone");
     const decision: Decision = {
       id: r.id, at: iso(r.updated_at)!, by: person.split("@")[0], kind: r.reviewer_kind === "person" ? "own" : "on-ai",
-      action: r.action, status: r.status, issue: r.issue, comment: r.comment, note: r.resolution_note, scope: r.scope,
-      host: String(key.host ?? "?"), url: String(key.url ?? ""), pageType: r.page_type ?? null, viewport,
-      blockType: r.block_type ?? r.type_hint ?? (typeof key.type === "string" ? key.type : null),
-      top: num(r.top ?? key.top), height: num(r.height ?? key.height),
+      action: r.action, status: r.status, issue: r.issue, comment: r.comment, note: r.resolution_note, scope: r.scope, about, ...(covers ? { covers } : {}),
+      host: String(key.host ?? "?"), url: String(key.url ?? ""), pageType: r.page_type ?? null, viewport: own ? viewport : "",
+      blockType: own ? r.block_type ?? r.type_hint ?? (typeof key.type === "string" ? key.type : null) : null,
+      top: own ? num(r.top ?? key.top) : null, height: own ? num(r.height ?? key.height) : null,
       pageHeight: num(mobile ? r.m_full : r.d_full), strategy: (mobile ? r.m_strategy : r.d_strategy) ?? null,
-      capturedAt: iso(r.captured_at), previousType: r.previous_type, proposedType: r.proposed_type, blockId: r.block_id,
-      imageKey: r.image_key ?? null, thumbKey: r.thumbnail_key ?? null,
+      capturedAt: iso(r.captured_at), previousType: r.previous_type, proposedType: r.proposed_type, blockId: own ? r.block_id : null,
+      imageKey: own ? r.image_key ?? null : null, thumbKey: own ? r.thumbnail_key ?? null : null,
       marked: markedLines(r.regions, key as Partial<CaptureKey>),
       outcome: r.outcome === "worked" || r.outcome === "failed" ? r.outcome : null,
       outcomeNote: r.outcome === "failed" ? ((r.answer_note as string | null) ?? null) : null,
@@ -221,7 +234,7 @@ async function shotsOf(group: Decision[], get: FetchShot): Promise<Map<string, S
 function content(l: Lessons, group: Decision[], shots: Map<string, Shot>): Anthropic.Messages.ContentBlockParam[] {
   const blocks: Anthropic.Messages.ContentBlockParam[] = [
     { type: "text", text: `The lessons so far:\n${lessonsForPrompt(l)}` },
-    { type: "text", text: `${group.length} new decisions, each followed by its block's screenshot when there is one:` },
+    { type: "text", text: `${group.length} new decisions, each followed by its block's screenshot when it is about one block and there is one:` },
   ];
   for (const d of group) {
     blocks.push({ type: "text", text: describe(d) });

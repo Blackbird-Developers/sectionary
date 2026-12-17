@@ -7,6 +7,343 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-16 (evening) · Ben (with Claude): small customer photos are blurred too
+
+Branch `fix/people-blur-small`. Lane A only (`src/people-blur.ts`).
+
+- **PR 190 checked on the store it was made for** (Hydrant, both pages taken
+  again): the customers' videos, the names and the headings come out right, on
+  desktop and phone.
+- **Left over: small photos.** Pictures under 40px were kept as icons, and the
+  strip of customers' photos above the reviews is 31px high on a phone. From 20px
+  on, a picture in a section about people is now blurred unless it is an icon:
+  drawn (svg), named as one, or the same picture side by side, as stars are.
+- **Labels of figures stay readable**: "Sticks Sold" under "17M+", "Average
+  Rating" under "4.8" were taken for names.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Seen, not looked into: the phone clip of Hydrant's moving reviews is cut too
+  low and shows part of the next section (the picture of the block is right).
+
+## 2026-12-16 (afternoon) · Ben (with Claude): the blur goes inside widgets
+
+Branch `fix/people-blur-widgets`. Lane A only (`src/people-blur.ts`).
+
+- **Customers' videos had clear faces** (Hydrant, "Real Customers, Real
+  Results"). The widget keeps its videos in a part of the page of its own (a
+  shadow root), which the blur never entered. It now goes inside, at every depth,
+  and puts its style sheet there too. A widget that is locked (a closed root) is
+  blurred whole from outside, in a section about people only.
+- **Videos that come later**: every video in a section about people is blurred by
+  the style sheet, so one that a carousel puts in between two pictures, or while
+  a clip is recorded, is never clear. Sections found once are remembered.
+- **Names**: capitals ("JORDAN P."), a buyer's badge after the name, "Sam T., RD",
+  "Priya Patel, 34", and a name on a card that is a link. One review on its own
+  beside a product is found by its "Verified Buyer". Labels in capitals ("LOW
+  SUGAR") stay readable.
+- **Titles**: "Real Results" in a heading is no longer taken for a name.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Not done: pictures taken before this keep what they show. No approved page with
+  a customer gallery was captured after the blur went in (9 December), so those
+  all predate it. Retaking or hiding them is for Ben, Buna and Leke to decide.
+
+## 2026-12-16 (afternoon) · Ben (with Claude): what the first A/B run showed
+
+**The first run started from the site worked end to end** (9 tests, 20 minutes):
+1 pictured, 1 in part, 5 missed, 2 no longer live. Three faults were ours:
+
+- **A store that moved** (Lane A). cocofloss.com's pages now open on cocolab.com,
+  and a version's page was refused there as another address. Where the same path
+  opens on another site, the versions are now asked for on that site
+  (`movedTo`, `planAt` in `src/ab-page-versions.ts`). One page sent on to another
+  page is still refused.
+- **A page rule we could not read** (Lanes A and C). Gruns' "does not start with
+  /a/" made the test look absent everywhere. Now `not-starts-with` and
+  `not-ends-with` are read by the crawler and the site.
+- **The blur of people** (Lane A). A heading such as "Real Customers, Real
+  Results" over an empty section made the blur take the whole page around it, and
+  with it the product's photo and plan names (Hydrant). It now stays inside the
+  heading's own section, or the one right under it (`src/people-blur.ts`).
+- **The card's words** (Lane C). "The test does not run on that page" and "the
+  store sent Blimp to another page" replace "could not picture it".
+- To go live: the merge alone, which builds the crawler and the site. No
+  migration, nothing in CloudShell. Then Hydrant and Cocofloss want a new try.
+- Not done: Craft Mix's original page sent us to the new one, cause unknown.
+  Gruns' change is inside the menu, which the crawler does not open.
+
+## 2026-12-16 (morning) · Ben (with Claude): A/B pictures, now or later
+
+**"Can picture" starts the crawler by itself.** Until now an answer waited
+until someone typed the command in AWS: 9 tests were waiting since 13 December.
+Now the card asks when, as page retakes do: Now starts within seconds, Later
+waits for Start all or 02:00 UTC. A missed test has Try again, now or later. The
+card shows the step and the time left (docs/CRAWLER-AWS.md, "A/B pictures").
+
+- Database (Lane B): migration 0051 adds `ab_test_reviews.later_at`, the job and
+  run tables and their trigger. The 9 waiting answers become Later.
+- AWS (Lanes A and B): the retake dispatcher also starts A/B runs
+  (`platform/src/ab-run.ts`, command `ab-run`). `ab-capture` got `--beside` (one
+  ledger for every run) and `--report` (what came of each answer).
+- The page (Lane C): `web/src/components/ab-review-board.tsx`,
+  `web/src/lib/ab-review.ts`.
+- **To go live, in this order:** migration 0051 in production; the merge, which
+  builds the crawler and the site by itself; then `bash crawler-setup.sh` again in
+  CloudShell, with main's copy of the script: it moves the dispatcher to the new
+  image. Until then answers queue and nothing starts.
+- 0051 goes in after 0052 and 0053, which are in production already. It touches
+  nothing of theirs, and the order was tried on a database that had both.
+- Waiting on Buna for the migration, platform/ and web/src/server, and on Leke for
+  the board and web/src/lib. Not yet run in AWS.
+- Not done: the day's A/B tests pass still has no schedule.
+
+## 2026-12-16 · Ben (with Claude)
+
+**The picture of a whole page comes out whole, and three small faults of the last
+Oura retake.** Ben opened reMarkable's home page in Incoming: cream holes over the
+hero, while the hero's own picture was fine.
+
+- **Holes (src/page-picture.ts):** Chrome paints a page in tiles and has memory
+  for so many. One shot of a long page at double sharpness asks for more, and
+  the tiles that do not fit come back in the page's background colour, the same
+  ones each time. The page is now taken in parts of 2,000 CSS pixels at most, cut
+  where a block begins when one does, and joined. On made-up heavy pages the one
+  shot left 30 to 80% unpainted and the parts none, in Chromium and in Chrome.
+- **A pause between two parts:** a shot asked for right after another could come
+  back nearly blank, as the browser had not painted it yet: 37 of 108 parts in
+  Chromium with three pages at once, none after two frames' wait. Chrome, which
+  the crawler uses in AWS, gave none in 288 either way. Found by the new test
+  failing now and then, after the first merge (PR 185).
+- **Empty stretches:** the page was pictured before its blocks, so a section that
+  loads once it is on screen was not there yet. It is now pictured after them,
+  from the top, and the blocks' `top` and `height` are measured with it: the
+  screens draw the blocks' edges over this picture. Of the 399 newest page
+  pictures, 99 had a flat part where the block's own picture shows something;
+  some of those are one of these two faults, others harmless (a carousel, a
+  popup).
+- **One template twice, where pages name none (src/discover.ts, buildOf):** pages
+  count as one template when the styles between header and footer are 80% the
+  same (90% for a landing page). Oura's two charging cases share 94%, a ring and
+  a case 11%. They had been taken as landing pages, which were never compared.
+  A new page is also compared with the store's own pages in the same folder: six
+  of those at most are read again, within the 20 reads a retake may make.
+- `/store`, `/shop` and `/collections` read "Shop" instead of "collection-list".
+- "Back from a retake" counts the harvest run that is picked, like the piles
+  beside it; it always showed every run's.
+
+**Order:** no migration. A merge builds the crawler and the site by itself. Page
+pictures taken before that keep their holes until the page is captured again.
+Waiting on Buna for web/src/server and on Leke for web/src/lib and the component.
+Not yet run in AWS on a real store.
+
+## 2026-12-15 (night) · Ben (with Claude)
+
+**Page names save on the live site, a site retake finds the pages a store keeps in
+its menus and sitemap, and a failed retake says so.** Ben retook ouraring.com as
+"Whole site", got two pages, and could not change what they were called. He asked
+for a list of what was wrong and then for all eight fixes.
+
+- **Page names never worked in production.** Migration 0052 turned row level
+  security on for `page_names` and gave the app's role its grants, but no policy,
+  so the app read no names and could write none. Migration 0053 adds it.
+  `platform/src/app-role.test.ts` now checks every table the app may use as the
+  app's own role: the other tests connect as the owner, who skips the rules.
+- The list of names opened outside the window on a wide screen: the pop-up's
+  opening animation held its end state, so the pop-up, not the window, was what
+  the list measured from (globals.css, `.dialog-in`). The name can now be
+  changed on the card too.
+- **New pages (src/discover.ts):** sitemap files whose name says nothing are read
+  when none is named for pages (Oura keeps all 85 in `/growth/sitemap.xml`),
+  still three requests at most. After the last picture, a home page that is asked
+  for more pages also opens the header's menus, for links that are not in the
+  page before (src/menu-links.ts, desktop, presses no link). The bot page already
+  says both. Oura's real list, replayed offline: 8 new pages instead of none.
+- Tax, compliance and licence texts and `/404` are left out. `/membership` is not.
+- **Failed retakes (server/retake-jobs.ts):** one whose page still has its retake
+  open is shown until someone tries it again or closes it (`again`), in a Failed
+  list in Retakes, and counts as "needs you". Before, it left the screen after 20
+  minutes and the page then said it waited for the crawler, which never came:
+  gap.com, farfetch.com and yesstyle.com since 12 and 13 Dec. Asking for a retake
+  of such a page now queues it again; it only added a note to the dead one.
+- A retake that found few new pages says why, and one that could not capture what
+  it found gives the reason (platform/src/retake-run.ts, exploreNote).
+
+**Order:** migration 0053 is in production since 15 Dec 17:25Z; it makes names work
+on the site as it was (checked on getblimp.ai: Claude's names show, and one saved
+and was undone). A change to it needs a new migration. Waiting on Buna for
+platform/ and web/src/server, and on Leke for web/src/lib, the components and
+globals.css. Not yet run in AWS: the menus and the sitemap reading, on a real
+store.
+
+## 2026-12-15 (late) · Ben (with Claude)
+
+**Pages have names, clean pages are approved in a window with Undo, and public
+lists are never a day old.** Three things Ben met on ouraring.com: 11 of its 12
+pages said "Other", "Approve 12 clean pages" was a browser pop-up that approved
+legal notices with the rest, and the store still showed one page after he had
+approved twelve.
+
+- Names (web/src/lib/page-names.ts): About us, How it works, Size guide, Team,
+  Legal and so on, for pages whose type is `page` or `other`. `pages.type` is
+  untouched, so the crawler, flows, benchmarks and the wall's filters work as
+  before. A person's name wins, then the rule on the address and title, then
+  Claude's, then the type.
+- A person sets a name in Incoming's side panel. It is kept by store and
+  address (`page_names`, migration 0052), so a new capture keeps it, and
+  "Use Blimp's own name" gives it back.
+- `npm run name-pages` (platform) asks Claude about the pages no rule names,
+  with the team's latest corrections as examples. It sends our own record of
+  the page, never a picture and never customers' words. It runs after a site
+  retake that looked for new pages, when the task has the key. `--dry-run`
+  prints the price: 21 pages on 15 Dec, about 6 cents.
+- Incoming's approve window (components/incoming-approve.tsx) shows every clean
+  page of the store or run. Legal and company pages start unticked, only
+  ticked pages go live, and Undo takes them back for an hour
+  (`approve-pages` and `undo-approve` replace `approve-clean`).
+- `PUBLIC_CACHE` is `max-age=60, s-maxage=60`. The day of
+  `stale-while-revalidate` let browsers and the CDN show a list from yesterday
+  once more after an approval; now a change shows within about a minute. Once
+  a minute, one visitor per list waits for a fresh answer.
+- A store's "similar pages" match on the name, and an unnamed page has none.
+- Deleting a folder asks in Blimp's own window too.
+
+**Order:** migration 0052 goes to production before the merge. Page and block
+queries read `page_names`, and the merge also builds the crawler's image, whose
+retakes write it. Waiting on Buna for platform/ and web/src/server, and on Leke for
+the components. Not done: the Blocks page filter still works by type.
+
+## 2026-12-15 (evening) · Ben (with Claude)
+
+**Merged crawler fixes reach page retakes by themselves, a site retake says how
+many new pages it found, and legal notices are skipped.** Two whole-site retakes
+of ouraring.com on 15 Dec still ran the 14 Dec image: only a hand-started
+Crawler run built a new one. They brought 10 new pages, several of them legal
+notices, and the page never mentioned them.
+
+- A merge into `main` that touches the Crawler workflow's `paths` now builds the
+  image and registers the task definition, and runs no command
+  (docs/CRAWLER-AWS.md, After a merge). Merges build one at a time.
+- **A migration the crawler needs must be run before the merge.** The crawler has
+  no check like the web app's, so retakes would fail until it is run.
+- ECR keeps 10 images, and `main` had up to 15 such merges a day last week, so the
+  always-on dispatcher's image could be deleted within a day. The setup script now
+  tags that image `dispatch`, which ECR keeps.
+- The page's line, the site's line and the toast say "the new capture and 7 new
+  pages wait in Incoming" (web/src/lib/retake-progress.ts, newPagesOf, read from
+  the note the run already leaves).
+- The search for new pages skips intellectual property, conformity, trust center,
+  patents, CCPA and similar notices (src/discover.ts, LEGAL).
+- Waiting: Leke's review (web/src/lib, web/src/components), and Ben's yes to push.
+  After the merge, run `bash crawler-setup.sh` the same day, so ECR keeps the
+  dispatcher's image. The tag and the push build have not run in AWS yet.
+
+## 2026-12-15 · Ben (with Claude)
+
+**Site retakes find landing pages, and no two pages on one template.** A "More
+pages", "Landing pages" or "Whole site" retake only followed the home page's
+links and judged each page by its address. Menu links (collections, products)
+filled every slot: Nike's "Landing pages" retake on 12 Dec took two product
+grids, Oura's "More pages" took /why-oura as a shop page, and cocofloss and
+myzoobox each got two or three collections on one template.
+
+- More places to look (src/discover.ts): each home page link now says where it
+  sits (menu, page body, footer; collectPlacedLinks), the store's own
+  subdomains count (go.brand.com, not checkout or help), and the store's
+  sitemap adds its pages, most recently changed first (at most three files).
+- Each candidate is read once as plain HTML before it is chosen (checkPage, at
+  most twenty a retake): a page that is gone or sends visitors home is left
+  out, one of another kind moves to that kind's slot, and a "Landing pages"
+  retake never takes a grid or a product. A store that refuses plain requests
+  is judged by address after three tries.
+- No two collections or products on one template: Shopify's newer themes name
+  the template in every section id, which our blocks keep, so the retake plan
+  sends the store's templates (`knownTemplates`, web/src/server/retake-plan.ts)
+  and the crawler skips a new page on one of them or one it just took. Landing
+  pages are not compared: page builders put very different pages on one
+  template. About two thirds of our Shopify product and collection pages carry
+  a template id; other platforms rarely name one.
+- BOT_VERSION 1.2; the bot page says so.
+- Waiting: review by Buna (retake-plan.ts) and Leke (bot page, review rules).
+  The first retake after the deploy shows it working; its log line says how
+  many were checked, gone and on a template the store has.
+
+## 2026-12-10 (afternoon) · Leke (with Claude)
+
+**A store's newer crawl replaces its older product and collection pages, and a
+store shows one locale (migration 0046). Run the migration before merging.**
+
+0045 went live at 12:32. Leke saw two things it left:
+
+- thesill.com's 9 Dec crawl picked other products (Waxed Amaryllis Bulb, Olive
+  Tree). Approving one added it beside the old product pages (Plant of the
+  Month Club, Gift Card). Leke's call: a newer crawl replaces the store's older
+  pages of that type. Now product and collection pages whose newest approved
+  capture is more than 12 hours older than the store's newest crawl capture of
+  that type stop showing. Retakes and A/B captures are not crawls, so they
+  don't hide anything, and a retaken old page shows again beside the new ones.
+  Home and cart keep 0045's rule.
+- every-foods.com was crawled under `/collections/all-products` and
+  `/de/collections/all-products` minutes apart, and 0045 showed the later
+  English one among German pages. Within one crawl, the address in the store's
+  locale (what most of its newest crawl uses) now wins.
+
+Old block ids and board items follow to the same section of the store's newest
+live page of that type. Approval and takedown notes name the pages that stop or
+start showing. Approvals lock per store.
+
+"The blocks still show the old ones" on thesill.com was the CDN: `/api/blocks`
+is `s-maxage=60, stale-while-revalidate=86400`, so the first load after a
+change can be one stale copy. The next load is fresh.
+
+Preview before running: `docs/0046-preview.sql` (read-only). Copy SQL from
+GitHub's raw file: copying from the chat added non-breaking spaces that
+Supabase rejected.
+
+## 2026-12-10 · Leke (with Claude)
+
+**Approvals replace the page they recapture, everywhere (migration 0045). On
+`leke`, not merged; run the migration before merging.**
+
+After the blurred Moon Juice recapture was approved, the old capture's review
+block (`6b61ae04-…`, shoppers' names readable) still opened. Where old blocks
+still reached users:
+
+- every reader that joined `blockJoins` (direct links `?open=` and
+  `/api/blocks/[id]`, boards and share links, the brief, the MCP's
+  `blimp_get_block` and similar blocks) gated on *approved*, not *live*;
+- the time machine showed every approved capture's block and full page;
+- a recapture under another address (`/en-ie/…`, `?variant=`, a trailing
+  slash) was a separate page, live beside the old one: wall, search, facets,
+  Sites, flows and the MCP all showed both.
+
+The wall, search (full text and semantic), facet counts, `wall_shown` and
+`search_terms` were already live-only.
+
+What changed:
+
+- `pages.match_key` (`page_match_key(url)`: no scheme, host, query, fragment,
+  trailing slash or leading language/market segment) groups a store's
+  addresses of one page. `refresh_live_capture` keeps one live capture per
+  group: the newest approved. A takedown brings the older one back, under its
+  own address. The importer's "one waiting capture per page" covers the group.
+- `blockJoins` reaches live captures only. `approvedBlockJoins` is kept for
+  the A/B version pictures, which are history on purpose.
+- An old block id: `/api/blocks/[id]` 308s to the block in its place
+  (`live_block_for`: same viewport and section, nearest position) or answers
+  410; the wall swaps `?open=` to the new id. Staff still open old blocks.
+- Boards: an approval moves items to the blocks in their place
+  (`follow_board_items`, merging duplicates, keeping notes). The migration does
+  the same once for what was replaced before; reads follow too.
+- Time machine: users see a replaced capture's date and diff, `withheld`, with
+  no picture; staff see everything.
+- Incoming shows a recapture under a new address beside the page it replaces,
+  and the approval note says which address stops showing.
+
+Tests: `web/src/server/live-replaces.test.ts` (npm test) and
+`review:acceptance` section 27 (15 checks). Paste files for Supabase:
+`_tmp/0045_live_replaces.preview.sql` (read-only: which pages stop showing)
+and `_tmp/0045_live_replaces.supabase.sql` (migration + its
+`sectionary_migrations` row). Numbered 0045 because the open store-removal PRs
+(#155–#157) take 0043 and 0044.
+
 ## 2026-12-02 · Leke (with Claude)
 
 **Two fixes from reviewing vollebak.com in the site review. On `leke`, not

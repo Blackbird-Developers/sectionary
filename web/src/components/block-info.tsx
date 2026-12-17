@@ -10,7 +10,8 @@ import { TimeMachineControls, type TimeMachine } from "@/components/time-machine
 import { BlockTestsPanel } from "@/components/block-tests";
 import type { BlockTests } from "@/contracts/api";
 import { cn } from "@/lib/utils";
-import { labelFor, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { labelFor, type Block } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { useBlockType } from "@/lib/reviews";
 import { platformLabel } from "@/lib/stores";
 import { bucketFor, COLOUR_LABEL } from "@/lib/colour";
@@ -73,7 +74,6 @@ export function BlockInfoPanel({
 } & TechProps) {
   const access = useAccess();
   const bucket = bucketFor(focus.bg);
-  const pageLabel = PAGE_TYPE_LABEL[focus.pageType] ?? focus.pageType;
   const kind = useBlockType(focus);
   return (
     <>
@@ -145,7 +145,7 @@ export function BlockInfoPanel({
             </dd>
             <dt className="text-muted-foreground">Page</dt>
             <dd className="min-w-0">
-              {pageLabel}
+              {pageLabel({ type: focus.pageType, name: focus.pageName })}
               {focus.pageTitle && <span className="block truncate text-[12px] text-muted-foreground">{focus.pageTitle}</span>}
             </dd>
             <dt className="text-muted-foreground">Block</dt>
@@ -259,7 +259,7 @@ function Captures({ captures, at, onAt }: { captures: Block[]; at: number; onAt:
 }
 
 /** Platform, theme and apps as chips with library-wide counts; a chip filters the wall to it. */
-function TechStack({ block, counts, onFilter }: { block: Block; counts: TechCounts | null; onFilter?: (key: TechKey, value: string) => void }) {
+export function TechStack({ block, counts, onFilter }: { block: Block; counts: TechCounts | null; onFilter?: (key: TechKey, value: string) => void }) {
   const chips: [TechKey, string, string][] = [
     ...(block.platform ? [["platform", block.platform, platformLabel(block.platform)] as [TechKey, string, string]] : []),
     ...(block.theme ? [["theme", block.theme, block.theme] as [TechKey, string, string]] : []),

@@ -59,6 +59,10 @@ test("where a test runs, from the page's address", () => {
   assert.equal(pageMatch(path("contains", "bundle"), "https://x.test/collections/bundles", "collection"), true);
   assert.equal(pageMatch([...path("contains", "products"), ...path("not-contains", "gift")], "https://x.test/products/gift-card", "product"), false, "a not rule leaves its pages out");
   assert.equal(pageMatch([...path("equals", "/"), ...path("equals", "/pages/about")], "https://x.test/pages/about", "page"), true, "any one rule is enough");
+  assert.equal(pageMatch(path("not-starts-with", "/a/"), "https://x.test/", "home"), true, "every page but those under /a/ (Gruns)");
+  assert.equal(pageMatch(path("not-starts-with", "/a/"), "https://x.test/a/account", "page"), false);
+  assert.equal(pageMatch(path("not-ends-with", "-bundle"), "https://x.test/products/tea-bundle", "product"), false);
+  assert.deepEqual(pagesShown(path("not-starts-with", "/a/")), ["Every page but those under /a/"]);
   assert.equal(pageMatch([{ on: "url", match: "equals", value: "https://www.x.test/pages/about?ref=nav" }], "https://x.test/pages/about/", "page"), true);
   assert.equal(pageMatch([{ on: "product", match: "equals", value: "chosen products" }], "https://x.test/products/a", "product"), null, "which products, the configuration does not say");
   assert.equal(pageMatch([{ on: "product", match: "equals", value: "chosen products" }], "https://x.test/", "home"), false);

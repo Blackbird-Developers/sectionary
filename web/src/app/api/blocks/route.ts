@@ -94,7 +94,7 @@ export async function GET(request: Request) {
       const { body, headers } = await forRequest(request, () => answer(url, sql, gated.f));
       return Response.json(body, { headers: { ...PRIVATE, ...headers } });
     }
-    return await cachedJson(keyOf(url), PUBLIC_CACHE, () => answer(url, sql, gated.f), request);
+    return await cachedJson(keyOf(url), PUBLIC_CACHE, () => answer(url, sql, gated.f));
   } catch (error) { return apiError(error); }
 }
 

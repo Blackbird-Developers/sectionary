@@ -114,7 +114,9 @@ A waiting review from the reviewer `capture rules` is a rule's suspicion
 (blank, whole-page or sliver, with what it measured as the comment), written by
 the importer. An agent cannot hide one, whatever its issue (`agent_may_hide` is
 false): it keeps it, sends the page for a retake, or marks it `needs_person`
-and says what it sees. A person hides. After a hide on a home, collection, product or cart page the answer says
+and says what it sees. A person hides. The same holds for a flag from Blimp's
+own model, whose reviewer is `Blimp` and its version (`Blimp 1.0`), written by
+the daily check (docs/AI.md). After a hide on a home, collection, product or cart page the answer says
 the block stays on that page and in the store's flow.
 
 ## Response rules

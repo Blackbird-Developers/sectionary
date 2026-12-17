@@ -15,8 +15,8 @@
 //   - only tests that are live for shoppers (not in preview), of the one type the app may show here
 //     (content), on this page and this kind of device, whose every version is nothing but classes on
 //     <html> or <body>. A version that runs its own code, edits the page or swaps an image needs the
-//     tool itself (docs/AB-PINNING.md), and is left alone. Other tools wait for a reader (AB-13) and
-//     their own AB-08 check.
+//     tool itself (docs/AB-PINNING.md): left alone here, and pictured only when ab-capture is asked to
+//     pin it (AB-09, src/ab-pin.ts). Other tools wait for a reader (AB-13) and their own AB-08 check.
 //
 // The pictures go in the manifest (abVersions, web/src/contracts/manifest.ts) and, through the image
 // pipeline and the importer, to ab_version_shots (platform migration 0033). The app shows them only
@@ -90,14 +90,15 @@ export type VersionPlan = {
 };
 
 const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') || '/' : p || '/');
-const NEGATIVE = new Set(['not-equals', 'not-contains']);
+const NEGATIVE = new Set(['not-equals', 'not-contains', 'not-starts-with', 'not-ends-with']);
 
 /** Whether one page rule holds for the address: true, false, or null when the address cannot tell. */
 function ruleHolds(rule: AbPageRule, url: URL): boolean | null {
   let subject: string, value: string;
   if (rule.on === 'path') {
     subject = trimSlash(url.pathname.toLowerCase());
-    value = rule.value.trim().toLowerCase();
+    // A path rule given as a whole address (Ilia's shade finder, 7 Dec 2026): its path.
+    value = rule.value.trim().toLowerCase().replace(/^https?:\/\/[^/]+/, '');
     if (rule.match === 'equals' || rule.match === 'not-equals') value = trimSlash(value.replace(/[?#].*$/, ''));
   } else if (rule.on === 'url') {
     const plain = (u: string) => u.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
@@ -112,6 +113,8 @@ function ruleHolds(rule: AbPageRule, url: URL): boolean | null {
     case 'contains': case 'not-contains': holds = value !== '' && subject.includes(value); break;
     case 'starts-with': holds = subject.startsWith(value); break;
     case 'ends-with': holds = subject.endsWith(value); break;
+    case 'not-starts-with': holds = value !== '' && subject.startsWith(value); break;
+    case 'not-ends-with': holds = value !== '' && subject.endsWith(value); break;
     default: return null; // a pattern from a store's configuration is never run
   }
   return NEGATIVE.has(rule.match) ? !holds : holds;
@@ -130,6 +133,10 @@ export function runsHere(rules: AbPageRule[], pageUrl: string): boolean {
     return false;
   }
   let hit = false;
+  // A rule of the tool's own with nothing in it (Intelligems writes one between a test's address rules, as
+  // Negative Underwear's product page test on 7 Dec 2026) says nothing either way.
+  rules = rules.filter((r) => !(r.on === 'other' && !r.value.trim()));
+  if (!rules.length) return true;
   for (const rule of rules) {
     const holds = ruleHolds(rule, url);
     if (holds === null) return false;
@@ -256,9 +263,10 @@ export type VersionsResult = { versions: CrawlerAbVersion[]; notes: string[] };
 /**
  * A block's picture as the block loop takes it: nothing pinned on top, lazy pictures given a moment to load.
  * `rescan` looks for pinned layers again first: the block loop looked once, at its start, and a popup on a
- * timer opens later (sisterlylab.com's sign-up form covered the whole hero in both phone pictures).
+ * timer opens later (sisterlylab.com's sign-up form covered the whole hero in both phone pictures). The pinned
+ * versions (src/ab-pin-visit.ts) are taken the same way.
  */
-async function shoot(page: Page, ref: string, filePath: string, quality: number, rescan: boolean): Promise<{ width: number; height: number; text: string; error?: string }> {
+export async function shoot(page: Page, ref: string, filePath: string, quality: number, rescan: boolean): Promise<{ width: number; height: number; text: string; error?: string }> {
   const loc = page.locator(`[data-secref="${ref}"]`).first();
   try {
     await page.evaluate(hidePinned, { ref, rescan }).catch(() => 0);

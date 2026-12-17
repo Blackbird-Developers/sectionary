@@ -27,6 +27,8 @@ export type DesignQueueItem = {
   pages: SiteProfile["pages"];
   profile: DesignProfileBrief | null;
   state: DesignState;
+  /** Raters disagree on it, and this reviewer may settle it: their rating decides, whatever pile it is opened from. */
+  canSettle: boolean;
   /** The verdict from the Sites tab in force: only stores judged of value, or not judged yet, are rated. */
   verdict: SiteVerdict | null;
   /** The signed-in reviewer's own latest rating of the store, if any. */

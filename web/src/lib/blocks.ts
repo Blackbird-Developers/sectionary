@@ -2,17 +2,7 @@
 import type { Block } from "@/contracts/block";
 export type { Block, BlockSet } from "@/contracts/block";
 
-export const PAGE_TYPE_LABEL: Record<string, string> = {
-  home: "Home",
-  collection: "Collection",
-  product: "Product",
-  cart: "Cart",
-  checkout: "Checkout",
-  page: "Page",
-  blog: "Blog",
-  article: "Article",
-  other: "Other",
-};
+export { PAGE_TYPE_LABEL } from "./page-names.ts";
 
 /**
  * What makes two blocks the same section of a store: a product grid is
@@ -52,6 +42,17 @@ export function shownBlocks(blocks: Block[]): Block[] {
   }
   const shown = new Set(keep.values());
   return blocks.filter((b) => shown.has(b) || (b as Block & { mock?: boolean }).mock);
+}
+
+/**
+ * A cart, kept off the wall for now: a cart page's blocks, or a block that is a
+ * cart on any page. Every cart we capture is empty, and filled ones are not
+ * shown. Same rule as NO_CARTS in server/blocks.ts.
+ */
+export const CART_TYPES: readonly string[] = ["cart-page", "cart-drawer", "empty-cart"];
+
+export function isCartBlock(b: Block): boolean {
+  return b.pageType === "cart" || CART_TYPES.includes(typeOf(b));
 }
 
 /**

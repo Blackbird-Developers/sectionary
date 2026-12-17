@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -302,8 +303,64 @@ class SageMakerJob(unittest.TestCase):
 
     def test_the_defaults(self):
         args = job.arguments(["--base", f"Qwen/Qwen3.5-4B@{REVISION}"])
-        self.assertEqual((args.epochs, args.lr, args.rank, args.accum, args.max_image_tokens, args.images, args.four_bit),
-                         (2, 1e-4, 16, 8, 384, "thumb", 0))
+        self.assertEqual((args.epochs, args.lr, args.rank, args.accum, args.max_image_tokens, args.images, args.four_bit, args.predict_only),
+                         (2, 1e-4, 16, 8, 384, "thumb", 0, 0))
+
+    def test_training_needs_the_base_model(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(job.tempfile, "gettempdir", return_value=folder), \
+                mock.patch.object(job.trainer, "train") as train:
+            with self.assertRaisesRegex(SystemExit, "--base is needed"):
+                job.main(["--epochs", "2"])
+            train.assert_not_called()
+
+    def test_a_trained_version_answers_without_training(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # The version's model.tar.gz as SageMaker packed the training job's SM_MODEL_DIR: the adapter, blimp-run.json
+            # and the answers it gave then, the folder's files at the top.
+            made = Path(folder, "made")
+            (made / "adapter").mkdir(parents=True)
+            (made / t.RUN_FILE).write_text('{"promptVersion": 1}')
+            (made / "adapter" / "adapter_config.json").write_text("{}")
+            (made / "predictions.jsonl").write_text("")
+            channel = Path(folder, "channels", "model")
+            channel.mkdir(parents=True)
+            with tarfile.open(channel / "model.tar.gz", "w:gz") as tar:
+                for path in sorted(made.rglob("*")):
+                    tar.add(path, arcname=path.relative_to(made).as_posix(), recursive=False)
+            seen = {}
+
+            def answered(snapshot, *, out, run, **options):
+                seen["run"] = sorted(p.relative_to(run).as_posix() for p in Path(run).rglob("*"))
+                seen["options"] = options
+                Path(out).write_text('{"id": "b:1", "verdict": "fine", "issue": null}\n')
+
+            with mock.patch.dict(os.environ, {
+                "SM_CHANNEL_SNAPSHOT": str(Path(folder, "channels", "snapshot")), "SM_CHANNEL_MODEL": str(channel),
+                "SM_MODEL_DIR": str(Path(folder, "model")), "SM_OUTPUT_DATA_DIR": str(Path(folder, "output", "data")),
+            }), mock.patch.object(job.tempfile, "gettempdir", return_value=str(Path(folder, "scratch"))), \
+                    mock.patch.object(job.trainer, "train") as train, mock.patch.object(job.trainer, "predict", side_effect=answered) as predict:
+                job.main(["--predict_only", "1", "--base", f"Qwen/Qwen3.5-4B@{REVISION}", "--sagemaker_program", "job.py"])
+            train.assert_not_called()
+            predict.assert_called_once()
+            self.assertEqual(predict.call_args.args, (str(Path(folder, "channels", "snapshot")),))
+            self.assertEqual(seen["run"], ["adapter", "adapter/adapter_config.json", t.RUN_FILE, "predictions.jsonl"])
+            # It answers with the options it was trained with (its blimp-run.json), not the job's defaults.
+            self.assertEqual({k: v for k, v in seen["options"].items() if k != "cache"}, {"limit": None, "image_base": None})
+            self.assertEqual([p.name for p in Path(folder, "output", "data").iterdir()], ["predictions.jsonl"])
+            self.assertFalse(Path(folder, "model").exists(), "it makes no version")
+
+    def test_answering_needs_the_versions_weights(self):
+        with tempfile.TemporaryDirectory() as folder:
+            empty = Path(folder, "model")
+            empty.mkdir()
+            with self.assertRaisesRegex(SystemExit, "has no model.tar.gz"):
+                job.unpack_version(empty, Path(folder, "version"))
+            with tarfile.open(empty / "model.tar.gz", "w:gz") as tar:
+                notes = Path(folder, "notes.txt")
+                notes.write_text("not a version")
+                tar.add(notes, arcname="notes.txt")
+            with self.assertRaisesRegex(SystemExit, f"has no {t.RUN_FILE}"):
+                job.unpack_version(empty, Path(folder, "version"))
 
 
 if __name__ == "__main__":

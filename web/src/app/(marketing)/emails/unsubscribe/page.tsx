@@ -23,7 +23,7 @@ export default async function UnsubscribePage({ searchParams }: { searchParams: 
           <p className="text-[14px] text-muted-foreground text-pretty">
             It may have been cut short when it was copied. Log in and choose what you get by email on your account page.
           </p>
-          <Link href="/account#emails" className="self-start rounded-sm text-[14px] font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          <Link href="/account?tab=emails" className="self-start rounded-sm text-[14px] font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
             Go to your account
           </Link>
         </>

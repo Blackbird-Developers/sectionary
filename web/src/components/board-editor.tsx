@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowDown, ArrowLeft, ArrowUp, Check, Copy, ExternalLink, GripVertical, LayoutGrid, ListOrdered, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { StoreIcon } from "@/components/store-icon";
 import { InlineBlockViewer } from "@/components/inline-block-viewer";
 import { SavedBlockCard, SavedSiteCard, SavedTabs } from "@/components/saved-frames";
@@ -31,6 +32,7 @@ export function BoardEditor({ id }: { id: string }) {
   const [viewing, setViewing] = useState<{ list: Block[]; at: number } | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "missing" | "error">("loading");
   const [saving, setSaving] = useState(0);
+  const [deleting, setDeleting] = useState<"asked" | "busy" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
 
@@ -225,19 +227,40 @@ export function BoardEditor({ id }: { id: string }) {
           variant="ghost"
           size="sm"
           className="text-destructive"
-          onClick={async () => {
-            if (!confirm(`Delete "${board.name}"? Its share link stops working. Saves stay in Saved.`)) return;
-            try {
-              await boardStore.remove(board.id);
-              router.push("/boards");
-            } catch (e) {
-              setError((e as Error).message);
-            }
-          }}
+          onClick={() => setDeleting("asked")}
         >
           <Trash2 /> Delete folder
         </Button>
       </div>
+
+      <Dialog open={deleting !== null} onClose={() => setDeleting(null)} dismissable={deleting !== "busy"} label="Delete folder">
+        <div className="flex flex-col gap-4 p-5">
+          <div className="flex flex-col gap-1.5 pr-8">
+            <h2 className="font-heading text-[17px] font-semibold tracking-[-0.01em] break-words">Delete “{board.name}”?</h2>
+            <p className="text-[13px] text-pretty text-muted-foreground">Its share link stops working. Everything in it stays in Saved.</p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="lg" disabled={deleting === "busy"} onClick={() => setDeleting(null)}>Keep it</Button>
+            <Button
+              size="lg"
+              className="bg-destructive text-white hover:bg-destructive/85"
+              disabled={deleting === "busy"}
+              onClick={async () => {
+                setDeleting("busy");
+                try {
+                  await boardStore.remove(board.id);
+                  router.push("/boards");
+                } catch (e) {
+                  setError((e as Error).message);
+                  setDeleting(null);
+                }
+              }}
+            >
+              <Trash2 /> Delete folder
+            </Button>
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

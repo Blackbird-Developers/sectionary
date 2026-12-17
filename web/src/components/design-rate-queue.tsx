@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Anchor, ArrowLeft, ArrowRight, Check, ExternalLink, Star, Undo2, X } from "lucide-react";
+import { Anchor, ArrowLeft, ArrowRight, Check, ExternalLink, Pencil, Star, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { PageImage, BlockImage, FullPageImage } from "@/components/sharp-image";
@@ -11,12 +11,14 @@ import { useSiteBlocks } from "@/components/site-block-picker";
 import { ViewportSwitch } from "@/components/viewport-switch";
 import type { Viewport } from "@/contracts/block";
 import { cn } from "@/lib/utils";
+import { DayTimer } from "@/components/review-day";
 import { PileCards, type Pile } from "@/components/pile-cards";
+import { StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
 import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
 import { siteVerdictLabel } from "@/lib/review-rules";
 import type { SiteBlock } from "@/lib/reviews";
-import { DESIGN_STRENGTHS, DESIGN_TIERS, FEW_COMPARISONS, needsWhy, strengthLabel, tierLabel, weaknessLabel, type DesignTier } from "@/lib/design-rating";
+import { DESIGN_STRENGTHS, DESIGN_TIERS, FEW_COMPARISONS, strengthLabel, tierLabel, weaknessLabel, type DesignTier } from "@/lib/design-rating";
 import {
   designReviewApi, type AnchorStore, type DesignQueueCounts, type DesignQueueItem, type DesignQueueSource, type DesignReport,
 } from "@/lib/design-review";
@@ -26,9 +28,11 @@ import {
  * ranking brief). One store at a time: its home, collection, product and cart pages one at a time,
  * desktop and phone side by side as full-resolution captures of the whole page, and its design
  * profile beside them. Sites only for now: blocks are rated in the Blocks tab (RATE_BLOCKS_HERE).
- * On the keyboard:
+ * The panel is a guide read from top to bottom (components/review-step-guide.tsx): 1 what it does well and
+ * 2 what it does badly (at least one of each), 3 why (optional), 4 the score from 1 to 4, last, once the store is
+ * looked at; then Submit, grey until all but the why are done. On the keyboard:
  *
- *   1 to 4 the tier (4 and 1 ask for a line saying why: type it, Enter saves)
+ *   1 to 4 picks the score · Enter submits
  *   letters tick strengths (shown on each chip) · Shift and the same letter ticks it a weak point
  *   E the note
  *   [ and ] the previous and next page of the store · V switches Web and Mobile
@@ -88,14 +92,16 @@ type Result = { text: string; ratingId: string; seconds: number };
 type Entry = DesignQueueItem & { result?: Result };
 type Undo = { kind: "rating"; key: string; id: string } | { kind: "pick"; blockId: string; was: boolean; key: string };
 
+const WAITS = "Raters disagree on this store, so it waits for someone else to settle it.";
 const keyOf = (e: DesignQueueItem) => e.store.host;
 const tierChip = (tier: DesignTier) => `${tier} · ${tierLabel(tier)}`;
 
-export function DesignRateQueue() {
+/** `task`: opened from My day on one store, with its timer (components/review-day.tsx). */
+export function DesignRateQueue({ task, report = true }: { task?: { id: string; host: string; source: DesignQueueSource }; report?: boolean }) {
   const [view, setView] = useState<"pile" | "report">("pile");
-  const [source, setSource] = useState<DesignQueueSource>("rate");
-  const [host, setHost] = useState("");
-  const [draft, setDraft] = useState("");
+  const [source, setSource] = useState<DesignQueueSource>(task?.source ?? "rate");
+  const [host, setHost] = useState(task?.host ?? "");
+  const [draft, setDraft] = useState(task?.host ?? "");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<DesignQueueCounts | null>(null);
@@ -134,7 +140,7 @@ export function DesignRateQueue() {
         setEntries(r.items);
         setTotal(r.total);
         setAt(0);
-        setViewing(false);
+        setViewing(Boolean(task) && host === task?.host && r.items.length === 1);
         setNotice(null);
         setLoaded({ key: queryKey });
       },
@@ -143,7 +149,7 @@ export function DesignRateQueue() {
     return () => {
       alive = false;
     };
-  }, [query, queryKey]);
+  }, [query, queryKey, task, host]);
 
   const fetching = useRef(false);
   const loadMore = useCallback(() => {
@@ -179,7 +185,7 @@ export function DesignRateQueue() {
     try {
       if (last.kind === "rating") {
         const out = await designReviewApi.undo(last.id);
-        update(last.key, (e) => ({ ...e, result: undefined, mine: null, state: out.state ?? e.state }));
+        update(last.key, (e) => ({ ...e, result: undefined, mine: null, state: out.state ?? e.state, canSettle: out.state?.settle ?? e.canSettle }));
         setAt(Math.max(0, entries.findIndex((e) => keyOf(e) === last.key)));
         setTimes((t) => t.slice(0, -1));
       } else {
@@ -214,7 +220,7 @@ export function DesignRateQueue() {
           }}
           label="Design piles"
         />
-        <button
+        {report && <button
           type="button"
           aria-pressed={view === "report"}
           onClick={() => setView("report")}
@@ -224,7 +230,7 @@ export function DesignRateQueue() {
           )}
         >
           Calibration report
-        </button>
+        </button>}
       </div>
 
       {view === "report" ? (
@@ -286,6 +292,7 @@ export function DesignRateQueue() {
                 {viewing && (
                   <Rater
                     key={keyOf(entry)}
+                    taskId={entry.store.host === task?.host ? task.id : undefined}
                     entry={entry}
                     source={source}
                     anchors={anchors}
@@ -302,7 +309,7 @@ export function DesignRateQueue() {
                     onRated={(out, seconds) => {
                       const key = keyOf(entry);
                       update(key, (e) => ({
-                        ...e, state: out.state, mine: out.rating, others: out.others, othersHidden: 0, suggestions: [],
+                        ...e, state: out.state, canSettle: Boolean(out.canSettle), mine: out.rating, others: out.others, othersHidden: 0, suggestions: [],
                         result: { text: `Rated ${tierChip(out.rating.tier!)}${out.rating.settles ? ", settled" : ""}`, ratingId: out.rating.id, seconds },
                       }));
                       setUndo((u) => [...u, { kind: "rating", key, id: out.rating.id }]);
@@ -389,8 +396,9 @@ function StoreTile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
 
 /** One store open: its pages and blocks on the left, the rating on the right, and the keyboard for all of it. */
 function Rater({
-  entry, source, anchors, viewport, onViewport, position, ends, busy, setBusy, notice, canUndo, onMove, onUndo, onRated, onPicked, onChanged,
+  taskId, entry, source, anchors, viewport, onViewport, position, ends, busy, setBusy, notice, canUndo, onMove, onUndo, onRated, onPicked, onChanged,
 }: {
+  taskId?: string;
   entry: Entry;
   source: DesignQueueSource;
   anchors: AnchorStore[];
@@ -425,18 +433,34 @@ function Rater({
   // The page shown, of the store's pages in the order a shopper meets them ([ and ] move).
   const pages = useMemo(() => inOrder(entry.pages), [entry.pages]);
   const [pageAt, setPageAt] = useState(0);
-  const settling = source === "settle" && entry.state.settle;
+  // Raters disagree: this reviewer's rating decides it, from any pile, or it waits for whoever may settle it.
+  const settling = entry.canSettle;
+  const waits = entry.state.settle && !settling;
+  // A store you already rated (or, in Rated, one that has a tier) opens on its score, locked: it changes only after
+  // "Change my score" (R). Not in Check again or Settle, where rating it again is what the pile is for.
+  const rated = !settling && source !== "check" && (entry.mine?.tier != null || (source === "rated" && entry.state.tier !== null));
+  const [again, setAgain] = useState(false);
+  const locked = (waits || (rated && !again)) && !entry.result;
+  const whyLocked = waits ? WAITS : "Already rated. Press Change my score (R) to rate it again.";
+  const rateAgain = useCallback(() => {
+    if (waits) return setHint(WAITS);
+    setAgain(true);
+    setHint(null);
+    setPending(entry.mine?.tier ?? null);
+  }, [entry.mine, waits]);
+  const keepScore = useCallback(() => {
+    setAgain(false);
+    setHint(null);
+    setPending(null);
+    setStrengths(entry.mine?.strengths ?? []);
+    setWeaknesses(entry.mine?.weaknesses ?? []);
+    setNote(entry.mine?.note ?? "");
+  }, [entry.mine]);
 
   const rate = useCallback(async (tier: DesignTier) => {
     if (busy) return;
     if (entry.result) return setHint("Already rated. Z takes it back.");
     const why = note.trim();
-    if (needsWhy(tier) && !why) {
-      setPending(tier);
-      setHint(`${tierChip(tier)} needs a line saying why. Type it, then Enter.`);
-      noteRef.current?.focus();
-      return;
-    }
     setBusy(true);
     setHint(null);
     try {
@@ -465,8 +489,11 @@ function Rater({
     }
   }, [busy, entry.picks, onPicked, setBusy]);
 
+  // Only once its tier may be seen: an anchor says it.
+  const mayAnchor = entry.state.tier !== null && (Boolean(entry.mine) || entry.othersHidden === 0);
   const anchor = useCallback(async () => {
     if (busy) return;
+    if (!mayAnchor) return setHint("Rate the store first: an anchor shows what its tier looks like.");
     setBusy(true);
     try {
       const out = await designReviewApi.anchor(s.host, !entry.state.anchor);
@@ -477,7 +504,7 @@ function Rater({
     } finally {
       setBusy(false);
     }
-  }, [busy, s.host, entry.state.anchor, onChanged, setBusy]);
+  }, [busy, mayAnchor, s.host, entry.state.anchor, onChanged, setBusy]);
 
   const dismiss = useCallback(async () => {
     const first = entry.suggestions[0];
@@ -493,6 +520,24 @@ function Rater({
       setBusy(false);
     }
   }, [entry.suggestions, busy, onChanged, setBusy]);
+
+  /** The last step, the score: look first (steps 1 to 3), then give the number. Picking one only chooses it; Submit (or Enter) sends it. */
+  const choose = useCallback((tier: DesignTier) => {
+    setHint(null);
+    setPending(tier);
+  }, []);
+  // What it does well and what it does badly are both needed (at least one each); why is optional.
+  const missing: string | null =
+    !strengths.length ? "tick at least one thing it does well (step 1)."
+    : !weaknesses.length ? "tick at least one thing it does badly (step 2)."
+    : pending === null ? "give the design a score from 1 to 4 (step 4)."
+    : null;
+  const submit = useCallback(() => {
+    if (busy || entry.result) return;
+    if (locked) return setHint(whyLocked);
+    if (missing || pending === null) return setHint(`To submit: ${missing ?? "give the design a score from 1 to 4 (step 4)."}`);
+    void rate(pending);
+  }, [busy, entry.result, locked, whyLocked, missing, pending, rate]);
 
   // An area is a strength or a weak point, never both: ticking one takes the other off.
   const toggle = (value: string) => {
@@ -514,7 +559,7 @@ function Rater({
           target.blur();
         } else if (event.key === "Enter" && !event.shiftKey && target === noteRef.current && pending) {
           event.preventDefault();
-          void rate(pending);
+          submit();
         }
         return;
       }
@@ -523,7 +568,12 @@ function Rater({
         event.preventDefault();
         job();
       };
-      if (/^[1-4]$/.test(key)) return run(() => void rate(Number(key) as DesignTier));
+      if (key === "enter") return run(submit);
+      if (locked) {
+        if (key === "r") return run(rateAgain);
+        if (/^[1-4]$/.test(key)) return run(() => setHint(whyLocked));
+      }
+      if (/^[1-4]$/.test(key)) return run(() => !entry.result && choose(Number(key) as DesignTier));
       if (key === "z") return run(onUndo);
       if (key === "e") return run(() => noteRef.current?.focus());
       if (key === "[" || key === "]") return run(() => setPageAt((i) => (pages.length ? (i + (key === "]" ? 1 : -1) + pages.length) % pages.length : 0)));
@@ -534,14 +584,123 @@ function Rater({
       if (key === "arrowright" || key === "arrowdown") return run(() => onMove(1));
       if (key === "arrowleft" || key === "arrowup") return run(() => onMove(-1));
       const strength = DESIGN_STRENGTHS.find((st) => st.key === key);
-      if (strength && !entry.result) run(() => (event.shiftKey ? toggleWeak(strength.value) : toggle(strength.value)));
+      if (strength && !entry.result && !locked) run(() => (event.shiftKey ? toggleWeak(strength.value) : toggle(strength.value)));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [rate, pick, anchor, dismiss, onUndo, onMove, hovered, pending, entry.result, pages.length, viewport, onViewport]);
+  }, [submit, choose, pick, anchor, dismiss, onUndo, onMove, hovered, pending, entry.result, locked, whyLocked, rateAgain, pages.length, viewport, onViewport]);
 
   const facts = [platformLabel(s.platform), s.theme, industryLabel(s.industry), s.rank != null ? `rank ${rankLabel(s.rank)}` : null].filter(Boolean).join(" · ");
   const guideTier = shownTier ?? pending;
+  const chip = (on: boolean, weak = false) =>
+    cn(
+      "inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+      on ? (weak ? "border-destructive bg-destructive text-white" : "border-primary bg-primary text-primary-foreground") : "bg-background hover:bg-muted",
+    );
+  const [scoreStep, ...lookSteps]: GuideStep[] = [
+    {
+      key: "score",
+      title: settling ? "Give it a score from 1 to 4: yours decides" : "Give the design a score from 1 to 4",
+      state: pending ? "done" : "needed",
+      hint: pending
+        ? DESIGN_TIERS.find((t) => t.tier === pending)!.meaning
+        : "Every rating needs a number. 1 is Weak, 4 is Exceptional. Most stores are a 2. Not sure? Rest on a number to see what it means.",
+      body: (
+        <div className="flex flex-col gap-1">
+          <div role="radiogroup" aria-label="Design score, 1 to 4" className="grid grid-cols-4 gap-1.5">
+            {[...DESIGN_TIERS].sort((a, b) => a.tier - b.tier).map((t) => {
+              const on = pending === t.tier;
+              return (
+                <button
+                  key={t.tier}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  aria-label={`${t.tier}, ${t.label}`}
+                  title={t.meaning}
+                  disabled={busy}
+                  onPointerEnter={() => setShownTier(t.tier)}
+                  onPointerLeave={() => setShownTier(null)}
+                  onFocus={() => setShownTier(t.tier)}
+                  onBlur={() => setShownTier(null)}
+                  onClick={() => choose(t.tier)}
+                  className={cn(
+                    "flex flex-col items-center gap-1 rounded-lg border px-1 py-2 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                    on ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:border-primary/60 hover:bg-muted",
+                  )}
+                >
+                  <span className="font-heading text-[26px] leading-none font-extrabold tabular-nums">{t.tier}</span>
+                  <span className={cn("text-[11px] font-medium", on ? "text-primary-foreground" : "text-muted-foreground")}>{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex justify-between px-0.5 text-[10px] text-muted-foreground" aria-hidden>
+            <span>← weaker</span>
+            <span>stronger →</span>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "strengths",
+      title: "What it does well",
+      state: strengths.length ? "done" : "needed",
+      hint: strengths.length ? "Tick any others that stand out (or press the letter)." : "Needed: tick at least one thing it does well (or press the letter).",
+      body: (
+        <div className="flex flex-wrap gap-1">
+          {DESIGN_STRENGTHS.map((st) => {
+            const on = strengths.includes(st.value);
+            return (
+              <button key={st.value} type="button" aria-pressed={on} onClick={() => toggle(st.value)} className={chip(on)}>
+                <Kbd on={on}>{st.key.toUpperCase()}</Kbd> {st.label}
+              </button>
+            );
+          })}
+        </div>
+      ),
+    },
+    {
+      key: "weak",
+      title: "What it does badly",
+      state: weaknesses.length ? "done" : "needed",
+      hint: weaknesses.length ? "Tick any other weak points (or Shift and the letter)." : "Needed: tick at least one weak point (or Shift and the letter).",
+      body: (
+        <div className="flex flex-wrap gap-1">
+          {DESIGN_STRENGTHS.map((st) => {
+            const on = weaknesses.includes(st.value);
+            return (
+              <button key={st.value} type="button" aria-pressed={on} aria-label={weaknessLabel(st.value)} onClick={() => toggleWeak(st.value)} className={chip(on, true)}>
+                <Kbd on={on}>⇧{st.key.toUpperCase()}</Kbd> {st.label}
+              </button>
+            );
+          })}
+        </div>
+      ),
+    },
+    {
+      key: "why",
+      title: "Why, in a line",
+      state: note.trim() ? "done" : "optional",
+      hint: "Optional. E jumps here.",
+      body: (
+        <textarea
+          ref={noteRef}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          rows={2}
+          maxLength={500}
+          aria-label="Why, in a line"
+          placeholder="Optional"
+          className={cn(
+            "min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
+          )}
+        />
+      ),
+    },
+  ];
+  // What it does well, what it does badly and why come first; the score is the last step, given once the store is looked at.
+  const steps: GuideStep[] = [...lookSteps, scoreStep];
   return (
     <div className="grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_400px]">
       <div className={cn("max-h-[55dvh] overflow-auto bg-muted/40 [scrollbar-width:thin] lg:h-full lg:max-h-none lg:min-h-0", !RATE_BLOCKS_HERE && "flex flex-col lg:overflow-hidden")}>
@@ -550,6 +709,7 @@ function Rater({
       </div>
 
       <aside aria-label="Rating" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
+        {taskId && <DayTimer id={taskId} decided={Boolean(entry.result)} />}
         <div className="flex h-14 shrink-0 items-center gap-2 border-b px-4 pr-14">
           <Button size="icon-sm" variant="outline" aria-label="Previous store" disabled={ends.first} onClick={() => onMove(-1)}>
             <ArrowLeft />
@@ -593,111 +753,36 @@ function Rater({
               </span>
               <span className="min-w-0 flex-1 text-pretty">{entry.result.text} in {entry.result.seconds} s.</span>
             </p>
+          ) : locked ? (
+            <RatedCard entry={entry} onRateAgain={waits ? undefined : rateAgain} busy={busy} />
           ) : (
             <>
-              <fieldset>
-                <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Strengths, if any</legend>
-                <div className="flex flex-wrap gap-1">
-                  {DESIGN_STRENGTHS.map((st) => {
-                    const on = strengths.includes(st.value);
-                    return (
-                      <button
-                        key={st.value}
-                        type="button"
-                        aria-pressed={on}
-                        onClick={() => toggle(st.value)}
-                        className={cn(
-                          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-                          on ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted",
-                        )}
-                      >
-                        <Kbd on={on}>{st.key.toUpperCase()}</Kbd> {st.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </fieldset>
-              <fieldset>
-                <legend className="mb-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">Weak points, if any · Shift and the letter</legend>
-                <div className="flex flex-wrap gap-1">
-                  {DESIGN_STRENGTHS.map((st) => {
-                    const on = weaknesses.includes(st.value);
-                    return (
-                      <button
-                        key={st.value}
-                        type="button"
-                        aria-pressed={on}
-                        aria-label={weaknessLabel(st.value)}
-                        onClick={() => toggleWeak(st.value)}
-                        className={cn(
-                          "inline-flex h-7 items-center gap-1.5 rounded-full border px-2 text-[12px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-                          on ? "border-destructive bg-destructive text-white" : "bg-background hover:bg-muted",
-                        )}
-                      >
-                        <Kbd on={on}>⇧{st.key.toUpperCase()}</Kbd> {st.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </fieldset>
-              <label className="flex shrink-0 flex-col gap-1.5">
-                <span className="flex items-center gap-1.5 font-mono text-[10px] tracking-wider text-muted-foreground uppercase">
-                  Why, in a line <Kbd>E</Kbd>
-                </span>
-                <textarea
-                  ref={noteRef}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  rows={2}
-                  maxLength={500}
-                  placeholder={pending ? `Needed for ${tierChip(pending)}: Enter saves` : "Optional, except for 4 and 1"}
-                  className={cn(
-                    "min-h-14 w-full shrink-0 resize-none rounded-lg border bg-background px-2.5 py-1.5 leading-snug outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30",
-                    pending && "border-primary",
-                  )}
-                />
-              </label>
+              {again && (
+                <p className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-400/15 px-2.5 py-1.5 text-pretty">
+                  <span className="min-w-0 flex-1">Changing {entry.mine ? "your" : "the"} score. The old one stands until you submit.</span>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={keepScore}>Keep the old score</Button>
+                </p>
+              )}
+              <StepGuide steps={steps} label="Rate this design, step by step" />
             </>
           )}
 
           <Guide tier={guideTier} anchors={anchors} host={s.host} />
         </div>
 
+        {/* The last step, pinned: grey until the store has a strength, a weak point and a score. */}
         <div className="flex shrink-0 flex-col gap-2 border-t p-3">
           {(hint ?? notice) && (
             <p role="status" className="text-[12px] text-pretty text-muted-foreground">
               {hint ?? notice}
             </p>
           )}
-          {!entry.result && (
-            <>
-              <span className="font-mono text-[10px] tracking-wider text-muted-foreground uppercase">{settling ? "Settle it: your rating decides" : "Its design is"}</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {DESIGN_TIERS.map((t) => (
-                  <Button
-                    key={t.tier}
-                    size="sm"
-                    variant={pending === t.tier ? "default" : "outline"}
-                    disabled={busy}
-                    title={t.meaning}
-                    onPointerEnter={() => setShownTier(t.tier)}
-                    onPointerLeave={() => setShownTier(null)}
-                    onFocus={() => setShownTier(t.tier)}
-                    onBlur={() => setShownTier(null)}
-                    onClick={() => rate(t.tier)}
-                    className="justify-start"
-                  >
-                    <Kbd on={pending === t.tier}>{t.tier}</Kbd> {t.label}
-                  </Button>
-                ))}
-              </div>
-            </>
-          )}
+          {!entry.result && !locked && <SubmitStep step={steps.length + 1} label={pending ? `${settling ? "Settle at" : "Submit score"} ${tierChip(pending)}` : "Submit score"} missing={missing} busy={busy} onSubmit={submit} />}
           <div className="flex flex-wrap gap-1.5">
             <Button size="sm" variant="ghost" disabled={busy || !canUndo} onClick={onUndo}>
               <Undo2 /> Undo last <Kbd>Z</Kbd>
             </Button>
-            {entry.state.tier !== null && (entry.mine || entry.othersHidden === 0) && (
+            {mayAnchor && (
               <Button size="sm" variant="ghost" disabled={busy} onClick={anchor} title="Show it in the pile as what its tier looks like">
                 <Anchor /> {entry.state.anchor ? "Not an anchor" : "Anchor"} <Kbd>A</Kbd>
               </Button>
@@ -714,10 +799,39 @@ function Rater({
   );
 }
 
+/** A store already rated, opened again: its score, locked, and a way to change it. */
+function RatedCard({ entry, onRateAgain, busy }: { entry: Entry; /** Left out while raters disagree on it: someone else settles it. */ onRateAgain?: () => void; busy: boolean }) {
+  const mine = entry.mine?.tier != null ? entry.mine : null;
+  const tier = mine?.tier ?? entry.state.tier;
+  if (tier == null) return null;
+  const t = DESIGN_TIERS.find((d) => d.tier === tier)!;
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border p-3">
+      <div className="flex items-center gap-3">
+        <span className="grid size-12 shrink-0 place-items-center rounded-lg bg-primary font-heading text-[26px] leading-none font-extrabold text-primary-foreground tabular-nums">{tier}</span>
+        <div className="min-w-0">
+          <p className="font-semibold">{mine ? "Your score" : "Its score"}: {tierChip(tier)}</p>
+          <p className="text-[12px] text-muted-foreground">
+            {mine ? `Rated by you on ${new Date(mine.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}` : "Rated by the team. You have not rated it."}
+          </p>
+        </div>
+      </div>
+      <p className="text-pretty text-muted-foreground">{t.meaning}</p>
+      {mine && mine.strengths.length > 0 && <p className="text-pretty"><span className="text-muted-foreground">Does well:</span> {mine.strengths.map(strengthLabel).join(", ")}</p>}
+      {mine && mine.weaknesses.length > 0 && <p className="text-pretty"><span className="text-muted-foreground">Does badly:</span> {mine.weaknesses.map(strengthLabel).join(", ")}</p>}
+      {mine?.note && <p className="text-pretty"><span className="text-muted-foreground">Why:</span> “{mine.note}”</p>}
+      {onRateAgain && <Button variant="outline" className="self-start" disabled={busy} onClick={onRateAgain}>
+        <Pencil /> {mine ? "Change my score" : "Add my score"} <Kbd>R</Kbd>
+      </Button>}
+    </div>
+  );
+}
+
 /** How the store stands: its verdict, tier, other ratings (or that they are kept apart), and a redesign. */
 function Standing({ entry, settling }: { entry: Entry; settling: boolean }) {
   const st = entry.state;
   const visible = entry.othersHidden === 0 || Boolean(entry.mine);
+  const waits = st.settle && !settling;
   return (
     <div className="flex flex-col gap-1.5">
       <p className="flex flex-wrap gap-1">
@@ -730,7 +844,8 @@ function Standing({ entry, settling }: { entry: Entry; settling: boolean }) {
         {st.checkAgainAt && <span className="rounded-full bg-amber-400/25 px-2 py-0.5 text-[11px] font-medium">Redesigned since it was rated</span>}
         {st.anchor && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Anchor</span>}
       </p>
-      {settling && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">Two raters were two tiers or more apart. Read their notes, look again, and rate it: your rating decides its tier until someone rates it again.</p>}
+      {settling && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">{entry.result ? "You and another rater are two tiers or more apart. You settle disagreements, so it is in your Settle pile now." : `${entry.mine ? "You and another rater are" : "Two raters were"} two tiers or more apart. Read the notes, look again, and rate it: your rating decides its tier until someone rates it again.`}</p>}
+      {waits && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">{entry.mine ? "You and another rater are two tiers or more apart. Someone else settles it: there is nothing more for you to do." : WAITS}</p>}
       {entry.othersHidden > 0 && !entry.mine && (
         <p className="text-[12px] text-pretty text-muted-foreground">
           {entry.othersHidden} other {entry.othersHidden === 1 ? "person has" : "people have"} rated it. Kept apart until you rate, so the two ratings can be compared.

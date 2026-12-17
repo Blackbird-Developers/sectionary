@@ -11,6 +11,8 @@ export const dynamic = "force-dynamic";
  * `{ items, total }`. `?source=open | retakes | hidden | unreviewed | ai-unsure`, and the filters
  * `host`, `page` (page type), `block` (section type), `issue`, `vp`, `by` (`agent` or `person`:
  * whose review; `source=hidden&by=agent` is what an AI review hid); `limit` (20) and `offset`.
+ * `?id=<block id>` answers that one block alone, whatever pile it is in, with its waiting flag if it
+ * has one: a block opened from a site's review (components/site-review-queue.tsx).
  *
  * `?counts=1` answers `{ counts, ages }` instead: how many blocks each pile holds, and for the piles
  * that wait for someone, how old their oldest review is, how many are overdue, and how many flags
@@ -29,7 +31,7 @@ export async function GET(request: Request) {
     const source = (QUEUE_SOURCES as readonly string[]).includes(q.get("source") ?? "") ? (q.get("source") as QueueSource) : "open";
     const text = (key: string) => q.get(key)?.trim().slice(0, 200) || undefined;
     // Its reads stop when the reviewer moves on before they finish (db.ts forRequest).
-    const body = await forRequest(request, () => reviewQueue({ source, host: text("host"), page: text("page"), block: text("block"), issue: text("issue"), vp: text("vp"), by: text("by"),
+    const body = await forRequest(request, () => reviewQueue({ source, host: text("host"), page: text("page"), block: text("block"), issue: text("issue"), vp: text("vp"), by: text("by"), id: text("id"),
       limit: Number(q.get("limit")) || undefined, offset: Number(q.get("offset")) || undefined }));
     return Response.json(body, { headers: { "cache-control": "no-store" } });
   } catch (error) { return apiError(error); }

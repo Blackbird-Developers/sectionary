@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Check, CircleAlert, LoaderCircle, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { fractionDone, isActive, pageKey, progressLine, sameSite, shortPage, siteRetakes, type RetakeJob, type RetakeStatus } from "@/lib/retake-progress";
+import { aboutNewPages, fractionDone, isActive, newPagesOf, pageKey, progressLine, sameSite, shortPage, siteRetakes, waitingLine, type RetakeJob, type RetakeStatus } from "@/lib/retake-progress";
 
 /**
  * Instant retakes (migration 0035), as the review screens show them. Pressing Retake opens a retake review; the
@@ -15,7 +15,8 @@ import { fractionDone, isActive, pageKey, progressLine, sameSite, shortPage, sit
  * while the tab is in front.
  *
  *   - <RetakeWatcher /> keeps the asking going while it is on the page, and draws the toasts: one when a retake
- *     this tab saw on its way is done (the new capture waits in Incoming) or failed (with Try again).
+ *     this tab saw on its way is done (the new capture, and any new pages it found, wait in Incoming) or failed
+ *     (with Try again).
  *   - <RetakeProgress host url /> is a page's line: the step, the time left and a bar while its retake is on its
  *     way, then done or failed. Compact for a card (nothing in it can be clicked: cards are buttons).
  *   - <SiteRetakeProgress host /> is the same for a whole site in the Sites pile: how many of its pages are on
@@ -29,8 +30,8 @@ type Snapshot = { status: RetakeStatus | null; byPage: ReadonlyMap<string, Retak
 const FAST_MS = 4_000;
 const SLOW_MS = 30_000;
 const DONE_TOAST_MS = 12_000;
-/** A failed one stays longer, and still goes: over the open review card a toast can be seen but maybe not clicked. */
-const FAILED_TOAST_MS = 45_000;
+/** A failed one, and one that says why it found few new pages, stays longer, and still goes: over the open review card a toast can be seen but maybe not clicked. */
+const LONG_TOAST_MS = 45_000;
 const MAX_TOASTS = 4;
 
 let snapshot: Snapshot = { status: null, byPage: new Map(), toasts: [], skew: 0 };
@@ -77,7 +78,7 @@ async function ask() {
           active = true;
         } else if (seenActive.delete(job.id)) {
           toasts.unshift({ job });
-          window.setTimeout(() => dismiss(job.id), job.state === "done" ? DONE_TOAST_MS : FAILED_TOAST_MS);
+          window.setTimeout(() => dismiss(job.id), job.state === "done" && !aboutNewPages(job) ? DONE_TOAST_MS : LONG_TOAST_MS);
         }
       }
       publish({ status, byPage, toasts: toasts.slice(0, MAX_TOASTS), skew: Date.parse(status.now) - Date.now() });
@@ -138,10 +139,17 @@ function useRetakes() {
 
 /**
  * The retakes as the watcher last heard them: the jobs on their way and those that ended in the last 20 minutes,
- * newest first (null before the first answer). Asked only while a <RetakeWatcher /> is on the screen.
+ * and the failed ones a person can try again (`again`), newest first (null before the first answer). Asked only while
+ * a <RetakeWatcher /> is on the screen.
  */
 export function useRetakeStatus(): RetakeStatus | null {
   return useRetakes().status;
+}
+
+/** Whether a page's retake failed and nothing tries it again by itself: it is still open, and waits for Try again. */
+export function useRetakeFailed(host: string, url: string): boolean {
+  const job = useRetakes().byPage.get(pageKey(host, url));
+  return job?.state === "failed" && job.again === true;
 }
 
 /** The time on the database's clock (its estimates are written by it), ticking every second while `on`. */
@@ -232,7 +240,7 @@ function ToastCard({ toast }: { toast: Toast }) {
         <p className="truncate font-mono text-[12px] text-muted-foreground" title={job.url}>
           {shortPage(job.host, job.url)}
         </p>
-        <p className="text-pretty text-muted-foreground">{done ? "The new capture waits in Incoming." : (job.note ?? "The crawler could not capture the page.")}</p>
+        <p className="text-pretty text-muted-foreground first-letter:uppercase">{done ? [waitingLine(1, newPagesOf(job)), aboutNewPages(job)].filter(Boolean).join(" ") : (job.note ?? "The crawler could not capture the page.")}</p>
         {toast.error && <p className="text-pretty text-destructive">{toast.error}</p>}
         <div className="mt-1 flex gap-1.5">
           {done ? (
@@ -240,9 +248,11 @@ function ToastCard({ toast }: { toast: Toast }) {
               Open Incoming
             </Link>
           ) : (
-            <Button size="sm" variant="outline" disabled={toast.busy} onClick={() => void retry()}>
-              <RotateCcw /> {toast.busy ? "Starting…" : "Try again"}
-            </Button>
+            job.again !== false && (
+              <Button size="sm" variant="outline" disabled={toast.busy} onClick={() => void retry()}>
+                <RotateCcw /> {toast.busy ? "Starting…" : "Try again"}
+              </Button>
+            )
           )}
         </div>
       </div>
@@ -284,7 +294,7 @@ export function RetakeProgress({ host, url, compact = false, className }: { host
       <span className={cn("flex min-w-0 flex-col gap-1", className)}>
         <span className={cn("flex min-w-0 items-center gap-1 text-[12px]", job.state === "failed" ? "text-destructive" : "text-foreground")}>
           {icon}
-          <span className="truncate">{line}</span>
+          <span className="truncate" title={line}>{line}</span>
         </span>
         {bar}
       </span>
@@ -312,9 +322,12 @@ export function RetakeProgress({ host, url, compact = false, className }: { host
       {job.state === "failed" && (
         <>
           {retry.error && <p className="text-pretty text-destructive">{retry.error}</p>}
-          <Button size="sm" variant="outline" className="self-start" disabled={retry.busy} onClick={() => void tryAgain()}>
-            <RotateCcw /> {retry.busy ? "Starting…" : "Try again"}
-          </Button>
+          {/* Not for one whose tries ran out, or that was closed meanwhile: no retake is open to try again. */}
+          {job.again !== false && (
+            <Button size="sm" variant="outline" className="self-start" disabled={retry.busy} onClick={() => void tryAgain()}>
+              <RotateCcw /> {retry.busy ? "Starting…" : "Try again"}
+            </Button>
+          )}
         </>
       )}
     </div>
@@ -335,6 +348,7 @@ export function SiteRetakeProgress({ host, compact = false, className }: { host:
   const site = siteRetakes(jobs, host, status?.typicalSeconds ?? null, now);
   if (!site) return null;
   const allFailed = !site.active && site.failed.length === site.total;
+  const canRetry = site.failed.filter((job) => job.again !== false);
   const icon = site.active ? (
     <LoaderCircle className="size-3.5 shrink-0 animate-spin text-primary motion-reduce:animate-none" aria-hidden />
   ) : site.failed.length ? (
@@ -353,7 +367,7 @@ export function SiteRetakeProgress({ host, compact = false, className }: { host:
       <span className={cn("flex min-w-0 flex-col gap-1", className)}>
         <span className={cn("flex min-w-0 items-center gap-1 text-[12px]", allFailed ? "text-destructive" : "text-foreground")}>
           {icon}
-          <span className="truncate">{site.line}</span>
+          <span className="truncate" title={site.line}>{site.line}</span>
         </span>
         {bar}
       </span>
@@ -362,7 +376,7 @@ export function SiteRetakeProgress({ host, compact = false, className }: { host:
 
   const tryAgain = async () => {
     setRetry({ busy: true });
-    const errors = (await Promise.all(site.failed.map((job) => retryRetake(job).catch((e: Error) => e.message)))).filter(Boolean);
+    const errors = (await Promise.all(canRetry.map((job) => retryRetake(job).catch((e: Error) => e.message)))).filter(Boolean);
     setRetry({ busy: false, error: errors[0] ?? undefined });
   };
   return (
@@ -388,11 +402,11 @@ export function SiteRetakeProgress({ host, compact = false, className }: { host:
           Open Incoming
         </Link>
       )}
-      {site.failed.length > 0 && (
+      {canRetry.length > 0 && (
         <>
           {retry.error && <p className="text-pretty text-destructive">{retry.error}</p>}
           <Button size="sm" variant="outline" className="self-start" disabled={retry.busy} onClick={() => void tryAgain()}>
-            <RotateCcw /> {retry.busy ? "Starting…" : site.failed.length === 1 ? "Try again" : `Try the ${site.failed.length} again`}
+            <RotateCcw /> {retry.busy ? "Starting…" : canRetry.length === 1 ? "Try again" : `Try the ${canRetry.length} again`}
           </Button>
         </>
       )}

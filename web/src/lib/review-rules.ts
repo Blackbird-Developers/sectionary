@@ -44,10 +44,22 @@ export type ReviewAction = "keep" | "hide" | "retake" | "retag";
 export type ReviewStatus = "open" | "applied" | "rejected" | "needs_person";
 /** "site": one hide that took every block of a store off the wall (migration 0025). */
 export type ReviewScope = "block" | "section" | "page" | "site";
+/**
+ * What a review is about (block_reviews.about, migration 0050), told to the reviewer on every panel and to the LLMs
+ * that read the reviews. Not the same as the scope: a retake is always scope "page", because the crawler captures
+ * pages, and one asked for because of a single block is about that block.
+ */
+export type ReviewAbout = "block" | "page" | "site";
+export const isReviewAbout = (value: unknown): value is ReviewAbout => value === "block" || value === "page" || value === "site";
+export const ABOUT_LABEL: Record<ReviewAbout, string> = { block: "Block", page: "Full page", site: "Whole site" };
+/** The same inside a sentence: "a retake of this block". */
+export const ABOUT_WORDS: Record<ReviewAbout, string> = { block: "this block", page: "the full page", site: "the whole site" };
 /** What a site-wide hide or retake records as the block review's issue: not one a person picks for a block. */
 export const WHOLE_SITE = "whole-site";
 /** What a hide of blocks chosen in a site review records as each block review's issue. */
 export const SITE_PICK = "site-review";
+/** The issue in words, or null when there is none to say: those two only mark where the review was made, which `about` says. */
+export const saidIssue = (issue: string | null | undefined) => (issue && issue !== WHOLE_SITE && issue !== SITE_PICK ? issueLabel(issue) : null);
 
 /** Where a reviewed block sat: enough to find the matching block of a later capture. */
 export type CaptureKey = { host: string; url: string; viewport: string; index: number; top: number; height: number; type: string };
@@ -89,10 +101,10 @@ export function hideChecks(f: HideFacts): ReviewCheck[] {
   const checks: ReviewCheck[] = [];
   if (f.issue && PAGE_ISSUES.includes(f.issue)) {
     checks.push({ code: "page-fault", confirm: false, opensRetake: true,
-      message: `"${issueLabel(f.issue)}" usually means the page was captured wrongly. The block is hidden for now and a page retake is opened.` });
+      message: `"${issueLabel(f.issue)}" usually means the page was captured wrongly. The block is hidden for now and a retake of it is opened.` });
   } else if (f.pageHeight && f.pageHeight > 0 && f.blockHeight / f.pageHeight > PAGE_SHARE) {
     checks.push({ code: "covers-page", confirm: false, opensRetake: true,
-      message: `This block is ${Math.round((f.blockHeight / f.pageHeight) * 100)}% of its page, so the page was probably cut wrongly. The block is hidden for now and a page retake is opened.` });
+      message: `This block is ${Math.round((f.blockHeight / f.pageHeight) * 100)}% of its page, so the page was probably cut wrongly. The block is hidden for now and a retake of it is opened.` });
   }
   if (!f.storeKeepsOthers) {
     checks.push({ code: "empties-store", confirm: true, opensRetake: false, message: `This would leave ${f.host} with no blocks on the wall.` });
@@ -308,6 +320,19 @@ export const RULE_LIMITS = {
 };
 /** Who a rule's flag is from. One name, so the queue, the importer and the measurement find them. */
 export const RULES_REVIEWER = "capture rules";
+/**
+ * Who Blimp's own model flags and hides as, version by version: "Blimp 1.0" (npm run ai -- check, docs/AI.md).
+ * Like the rules' work, what it did to a capture is withdrawn when the page is captured again (recapture.ts), and
+ * feedback_log counts its decisions as an AI's: they teach it nothing until a person decides on them.
+ */
+export const modelReviewer = (version: string) => `Blimp ${version}`;
+/** Any version's name as a reviewer, as a Postgres regular expression: reviewer_label ~ MODEL_REVIEWER_PATTERN. */
+export const MODEL_REVIEWER_PATTERN = "^Blimp [0-9]+(\\.[0-9]+)*$";
+const MODEL_REVIEWER = new RegExp(MODEL_REVIEWER_PATTERN);
+/** A version of Blimp's model as a reviewer (modelReviewer). An agent on the MCP is never named like one. */
+export const isModelReviewer = (reviewer: string | null | undefined) => typeof reviewer === "string" && MODEL_REVIEWER.test(reviewer);
+/** A machine that flags what it measured or predicted, with no person behind it: the capture rules, or Blimp's model. */
+export const isMachineReviewer = (reviewer: string | null | undefined) => reviewer === RULES_REVIEWER || isModelReviewer(reviewer);
 export type RuleIssue = "blank" | "whole-page" | "sliver";
 /**
  * The rules that may hide what they find, when the run that applies them asks for it (the importer's
@@ -317,13 +342,13 @@ export type RuleIssue = "blank" | "whole-page" | "sliver";
  */
 export const RULES_MAY_HIDE: readonly RuleIssue[] = ["blank", "sliver"];
 /**
- * A flag a capture rule made is decided by a person: an agent may keep it, send it for a retake or
- * hand it on, but not hide it, even as blank or sliver. Otherwise a rule's suspicion and an agent's
- * agreement would take a block off the wall with nobody having looked: hiding by rule under
- * another name. Flag-only (owner, 1 Dec 2026) means a person hides.
+ * A flag a capture rule or Blimp's model made is decided by a person: an agent may keep it, send it
+ * for a retake or hand it on, but not hide it, even as blank or sliver. Otherwise a machine's
+ * suspicion and an agent's agreement would take a block off the wall with nobody having looked:
+ * hiding by rule, or by model, under another name. Flag-only (owner, 1 Dec 2026) means a person hides.
  */
 export const agentMayHide = (review: { issue: string | null; reviewer: string }) =>
-  Boolean(review.issue && AGENT_MAY_HIDE.includes(review.issue)) && review.reviewer !== RULES_REVIEWER;
+  Boolean(review.issue && AGENT_MAY_HIDE.includes(review.issue)) && !isMachineReviewer(review.reviewer);
 
 export type RuleFacts = {
   viewport: string;
@@ -439,6 +464,8 @@ export type ReviewRecord = {
   blockId: string | null;
   key: CaptureKey;
   scope: ReviewScope;
+  /** One block, a full page or a whole site. Page and site: `blockId` and `key` name a stand-in block of the page. */
+  about: ReviewAbout;
   parentId: string | null;
   reviewer: { kind: "person" | "agent"; label: string };
   action: ReviewAction;
@@ -457,6 +484,8 @@ export type ReviewRecord = {
   hid: number;
   /** The parts of the block the reviewer marked; empty when the review is of the whole block. */
   regions: ReviewRegion[];
+  /** A page retake that waits to be started: by Start all in Retakes, or at 02:00 UTC (migration 0047). */
+  later: boolean;
   /** A page retake's try at its page (migration 0030): 1, then 2 after one that did not work; null until it is planned. */
   attempt: number | null;
   /** What that try tells the crawler to do differently, in words (lib/recipes.ts, recipeLine); null until it is planned. */
@@ -538,10 +567,17 @@ export function placeAfterRecapture(was: Placed[], now: Placed[]): Map<string, {
 }
 
 export const STATUS_LABEL: Record<ReviewStatus, string> = { open: "Open", applied: "Done", rejected: "Not done", needs_person: "Needs a person" };
-export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake page", retag: "Correct type" };
-/** What opening a page retake did, in a sentence: one whose page's tries ran out waits for a person, not the crawler (lib/recipes.ts). */
-export const retakeOpened = (retake: Pick<ReviewRecord, "status">) =>
-  retake.status === "needs_person" ? "A page retake was opened. It waits for a person: this page's earlier retakes did not fix it." : "A page retake was opened.";
+export const ACTION_LABEL: Record<ReviewAction, string> = { keep: "Keep", hide: "Hide", retake: "Retake", retag: "Correct type" };
+/** A review's action with what it is about: "Retake block", "Retake full page", "Hide full page". */
+export const actionLabel = (r: Pick<ReviewRecord, "action" | "about" | "scope">) =>
+  r.action === "retag" ? ACTION_LABEL.retag : `${ACTION_LABEL[r.action]} ${r.scope === "section" ? "section" : ABOUT_LABEL[r.about].toLowerCase()}`;
+/** What opening a retake did, in a sentence: one whose page's tries ran out waits for a person, not the crawler (lib/recipes.ts). */
+export const retakeOpened = (retake: Pick<ReviewRecord, "status"> & { later?: boolean; about?: ReviewAbout }) => {
+  const of = `A retake of ${ABOUT_WORDS[retake.about ?? "page"]}`;
+  return retake.status === "needs_person" ? `${of} was opened. It waits for a person: this page's earlier retakes did not fix it.`
+    // 02:00 UTC is LATER_HOUR_UTC (lib/retake-progress.ts); this file has no imports.
+    : retake.later ? `${of} was added to Retakes on Review. It starts with Start all there, or by itself at 02:00 UTC.` : `${of} was opened.`;
+};
 
 // ---------------------------------------------------------------- reviews of a whole site
 //
@@ -579,7 +615,31 @@ export const siteVerdictLabel = (key: string | null | undefined) => SITE_VERDICT
 /** What can be done to a whole site, beside judging it. */
 export type SiteAction = "hide" | "retake";
 export const isSiteAction = (value: unknown): value is SiteAction => value === "hide" || value === "retake";
-export const SITE_ACTION_LABEL: Record<SiteAction, string> = { hide: "Hide from wall", retake: "Retake site" };
+export const SITE_ACTION_LABEL: Record<SiteAction, string> = { hide: "Hide from wall", retake: "Retake whole site" };
+
+/**
+ * How far a site retake reaches. Stores like nike.com came through with only their home and cart page, as the
+ * crawler did not recognise their other pages' addresses. "pages" captures the pages the site has again; the others
+ * retake its home page and have the crawler find pages the site does not have yet, from the home page's links, the
+ * store's sitemap and, on Shopify, its catalogue, each checked before it is captured (src/discover.ts): shop pages
+ * (collections and products, none on a template it has), landing pages (campaigns, about, lookbooks…), or both. The choice rides
+ * on the home page's retake (block_reviews.capture_key.explore) and reaches the crawler in the retake plan
+ * (RetakePlanPage.explore, contracts/manifest.ts).
+ */
+export const RETAKE_REACH = [
+  { key: "pages", label: "Pages it has", hint: "Captures every page it already has again" },
+  { key: "more", label: "More pages", hint: "Finds collection and product pages it does not have yet, none on a template it has" },
+  { key: "landing", label: "Landing pages", hint: "Finds campaign, about and other landing pages it does not have yet, from the home page and the sitemap" },
+  { key: "whole", label: "Whole site", hint: "The whole site was not captured: finds more shop pages and landing pages" },
+] as const;
+export type RetakeReach = (typeof RETAKE_REACH)[number]["key"];
+/** A reach that looks for new pages. */
+export type RetakeExplore = Exclude<RetakeReach, "pages">;
+export const isRetakeExplore = (value: unknown): value is RetakeExplore => value === "more" || value === "landing" || value === "whole";
+/** Two asks for new pages of one site, as one: shop and landing pages together are the whole site. */
+export const joinExplore = (a: RetakeExplore | null | undefined, b: RetakeExplore): RetakeExplore => (!a || a === b ? b : "whole");
+/** What a reach looks for, in words: "more shop pages". */
+export const EXPLORE_WORDS: Record<RetakeExplore, string> = { more: "more shop pages", landing: "landing pages", whole: "more shop pages and landing pages" };
 
 export type CleanSiteReview = { verdict: SiteVerdict | null; issue: SiteIssue | null; comment: string | null };
 

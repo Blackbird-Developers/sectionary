@@ -15,7 +15,8 @@
 // Shared with the platform's scripts: relative imports with their extension only, no "@/".
 
 import type postgres from "postgres";
-import type { CaptureRecipe } from "../contracts/manifest.ts";
+import type { CaptureRecipe, RetakePlanPage } from "../contracts/manifest.ts";
+import { isRetakeExplore, joinExplore, type RetakeExplore } from "../lib/review-rules.ts";
 import {
   cleanRecipe, COOLING, escalationNote, isEmptyRecipe, recipeFor, RETAKE_RULES,
   type PageToPlan, type RetakePlanResult, type StoreFailures,
@@ -88,7 +89,7 @@ export async function pagesToPlan(q: Q, hosts?: readonly string[]): Promise<Page
   const wanted = hosts ? new Set(hosts) : null;
   const pages = new Map<string, PageToPlan>();
   for (const r of rows) {
-    const key = r.capture_key as { host?: string; url?: string; viewport?: unknown; top?: unknown; height?: unknown };
+    const key = r.capture_key as { host?: string; url?: string; viewport?: unknown; top?: unknown; height?: unknown; explore?: unknown };
     if (!key?.host || !key.url || (wanted && !wanted.has(key.host))) continue;
     const id = `${key.host}\n${key.url}`;
     const page = pages.get(id) ?? { host: key.host, url: key.url, pageType: "other", platform: null, retakes: [], failed: [], strategies: [], store: null };
@@ -136,4 +137,37 @@ export async function recordPlan(sql: postgres.Sql, plan: RetakePlanResult): Pro
     }
     return { planned, escalated };
   }) as Promise<{ planned: number; escalated: number }>;
+}
+
+/**
+ * The planned pages whose retakes also look for new pages (a site retake's reach, lib/review-rules.ts RETAKE_REACH):
+ * each gets what to look for, the store's pages it has already, so the crawler captures only new ones, and the
+ * templates of its collection and product pages, so it takes no new one built the same way. A template is the number
+ * Shopify's newer themes put in every section's id (shopify-section-template--27844559667294__main), which the blocks
+ * keep (blocks.element_id); other stores' pages name none, and the crawler compares how the pages are built instead,
+ * reading a few of the store's own again for it (src/discover.ts, buildOf).
+ * `pages` is what pagesToPlan read; the planned pages are changed in place.
+ */
+export async function addExplore(q: Q, pages: readonly PageToPlan[], planned: RetakePlanPage[]): Promise<number> {
+  const asked = new Map<string, RetakeExplore>();
+  for (const p of pages) {
+    let explore: RetakeExplore | null = null;
+    for (const r of p.retakes) if (isRetakeExplore(r.key?.explore)) explore = joinExplore(explore, r.key.explore);
+    if (explore) asked.set(`${p.host}\n${p.url}`, explore);
+  }
+  let n = 0;
+  for (const page of planned) {
+    const explore = asked.get(`${page.host}\n${page.url}`);
+    if (!explore) continue;
+    const known = await q`SELECT p.url FROM pages p JOIN sites s ON s.id = p.site_id WHERE s.host = ${page.host} ORDER BY p.url`;
+    const templates = await q`SELECT DISTINCT substring(b.element_id from 'template--([0-9]+)__') AS id
+      FROM pages p JOIN sites s ON s.id = p.site_id JOIN captures c ON c.page_id = p.id JOIN blocks b ON b.capture_id = c.id
+      WHERE s.host = ${page.host} AND p.type IN ('product', 'collection', 'collection-list') AND b.element_id ~ 'template--[0-9]+__'
+      ORDER BY 1`;
+    page.explore = explore;
+    page.known = known.map((r) => r.url as string);
+    page.knownTemplates = templates.map((r) => `shopify:${r.id as string}`);
+    n += 1;
+  }
+  return n;
 }

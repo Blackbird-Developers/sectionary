@@ -8,11 +8,12 @@ import path from "node:path";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
 import { look } from "./retake-dispatch.js";
-import { capturedAtIn, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
+import { capturedAtIn, exploreNote, failureNote, planFor, readLog, roundFolder, runLabel } from "./retake-run.js";
 import {
-  captureAt, claimQueued, finishJob, finishRun, heartbeat, liveRun, openRun, queuedCount, requestRetake, retakeStatus, setJobs,
+  captureAt, claimQueued, failedRetakes, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, retryFailed, setJobs,
+  startLater,
 } from "../../web/src/server/retake-jobs.ts";
-import { pageKey } from "../../web/src/lib/retake-progress.ts";
+import { aboutNewPages, newPagesOf, pageKey, progressLine } from "../../web/src/lib/retake-progress.ts";
 
 let local: LocalDb;
 let sql: postgres.Sql;
@@ -59,6 +60,34 @@ test("try again queues a job only while the page's retake is open, and keeps an 
   const again = await requestRetake(sql, HOST, URL1, null);
   assert.ok(again && again !== job.id);
   assert.equal(await requestRetake(sql, HOST, URL1, null), again, "the unfinished job is kept");
+});
+
+test("a failed retake keeps showing, however old, until it is tried again or its retake closes; asking again tries it again", async () => {
+  const [r] = await retake(URL1);
+  const [job] = await sql`SELECT id FROM retake_jobs`;
+  await finishJob(sql, job.id, { state: "failed", note: "The capture did not work: desktop: http-403" });
+  await sql`UPDATE retake_jobs SET requested_at = now() - interval '3 days', updated_at = now() - interval '3 days'`;
+  const shown = async () => (await retakeStatus(sql)).jobs.map((j) => [j.url, j.state, j.again]);
+  assert.deepEqual(await shown(), [[URL1, "failed", true]], "nothing tries it again by itself, so it must be seen");
+  assert.deepEqual(await failedRetakes(sql, HOST), [URL1]);
+  assert.deepEqual(await failedRetakes(sql, HOST, URL2), []);
+
+  // Left for later: it starts with the others, so it is not a failure to look at.
+  await sql`UPDATE block_reviews SET retake_later = true WHERE id = ${r.id}`;
+  assert.deepEqual(await shown(), []);
+  await sql`UPDATE block_reviews SET retake_later = false WHERE id = ${r.id}`;
+  await sql`DELETE FROM retake_jobs WHERE state = 'queued'`;
+
+  // Asked again: one new job, and the old failure is not shown any more.
+  assert.equal(await retryFailed(sql, HOST, URL1, null), 1);
+  assert.equal(await retryFailed(sql, HOST, undefined, null), 0, "it is on its way");
+  assert.deepEqual(await shown(), [[URL1, "queued", false]]);
+
+  // Failed once more, then closed by a person: gone once its 20 minutes are over.
+  await sql`UPDATE retake_jobs SET state = 'failed', updated_at = now() - interval '1 hour' WHERE state = 'queued'`;
+  assert.deepEqual(await shown(), [[URL1, "failed", true]]);
+  await sql`UPDATE block_reviews SET status = 'rejected' WHERE id = ${r.id}`;
+  assert.deepEqual(await shown(), []);
 });
 
 test("a run claims the queued jobs, moves them on and ends them; the status lists them with a typical time", async () => {
@@ -131,11 +160,70 @@ test("a task that stops before it starts closes its run, saying why; a start tha
   assert.match(job.note, /AccessDenied/);
 });
 
+test("a retake left for later queues nothing until Start all, which queues every one (migration 47)", async () => {
+  await sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later)
+    VALUES (${sql.json({ host: HOST, url: URL1, viewport: "desktop" })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true),
+           (${sql.json({ host: HOST, url: URL2, viewport: "desktop" })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true)`;
+  assert.equal(await queuedCount(sql), 0);
+  assert.deepEqual((await laterRetakes(sql)).map((r) => r.url).sort(), [URL1, URL2].sort());
+  assert.equal(await startLater(sql), 2);
+  assert.equal(await queuedCount(sql), 2);
+  assert.equal((await laterRetakes(sql)).length, 0);
+  assert.equal(await startLater(sql), 0, "nothing left to start");
+});
+
+test("the night starts the retakes left for later before 02:00 UTC, in the dispatcher's look; later ones wait", async () => {
+  assert.equal(lastNightly(new Date("2026-12-14T09:30:00Z"), 2).toISOString(), "2026-12-14T02:00:00.000Z");
+  assert.equal(lastNightly(new Date("2026-12-14T01:59:00Z"), 2).toISOString(), "2026-12-13T02:00:00.000Z");
+  await sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later, created_at)
+    VALUES (${sql.json({ host: HOST, url: URL1 })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true, '2026-12-13T22:00:00Z'),
+           (${sql.json({ host: HOST, url: URL2 })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true, '2026-12-14T03:00:00Z')`;
+  const started: string[] = [];
+  const start = async (id: string) => { started.push(id); return `arn:task/${id}`; };
+  const state = async () => ({ stopped: false, reason: null });
+  // Before the night: nothing starts.
+  assert.equal(await look(sql, start, state, Date.parse("2026-12-14T01:00:00Z")), "idle");
+  // Past 02:00 UTC: the one opened before then starts, in a run; the one opened after waits for the next night.
+  assert.equal(await look(sql, start, state, Date.parse("2026-12-14T04:00:00Z")), "started");
+  const jobs = await sql`SELECT url FROM retake_jobs`;
+  assert.deepEqual(jobs.map((j) => j.url), [URL1]);
+  assert.deepEqual((await laterRetakes(sql)).map((r) => r.url), [URL2]);
+});
+
+test("asking for a page's retake now starts the one already waiting for later", async () => {
+  const [r] = await sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later)
+    VALUES (${sql.json({ host: HOST, url: URL1 })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', true) RETURNING id`;
+  assert.equal(await queuedCount(sql), 0);
+  await sql`UPDATE block_reviews SET retake_later = false WHERE id = ${r.id}`;
+  assert.equal(await queuedCount(sql), 1);
+});
+
+test("the app reads the number of new pages from the note a run leaves", () => {
+  const done = (found: number, captured: number) => ({ state: "done" as const, note: exploreNote({ found, captured }, false) });
+  for (const [found, captured] of [[7, 7], [1, 1], [10, 3], [4, 0], [0, 0]]) {
+    assert.equal(newPagesOf(done(found, captured)), captured, done(found, captured).note);
+  }
+  // What the note adds to the number reaches the app too.
+  const said = (e: Parameters<typeof exploreNote>[0]) => aboutNewPages({ state: "done", note: exploreNote(e, false) });
+  const looked = { pages: 81, known: 12, skipped: 32, sameTemplate: 2, gone: 1 };
+  assert.equal(said({ found: 0, captured: 0, looked }), "Found no new page. Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out, 2 built like a page it has, 1 gone.");
+  assert.equal(said({ found: 0, captured: 0, looked: { pages: 1, known: 1, skipped: 0, sameTemplate: 0, gone: 0 } }), "Found no new page. Looked at 1 page: 1 the site has already.");
+  assert.equal(said({ found: 0, captured: 0 }), "Found no new page.");
+  assert.equal(said({ found: 6, captured: 0, failed: ["desktop: http-403", "desktop: http-403", "page-timeout"], looked }), "Found 6 new pages but captured none: the store refused the crawler (desktop: http-403).");
+  assert.equal(said({ found: 7, captured: 6, failed: ["no block could be captured"], looked }), "1 could not be captured: no block could be captured.");
+  assert.equal(said({ found: 1, captured: 1, looked }), "Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out, 2 built like a page it has, 1 gone.");
+  assert.equal(said({ found: 8, captured: 8, looked }), null);
+  assert.equal(newPagesOf({ state: "capturing", note: exploreNote({ found: 7, captured: 2 }, true) }), 0, "not while it goes");
+  const job = { id: "j", host: HOST, url: URL2, attempt: 1, recipe: null, captureId: "c", requestedAt: "2026-12-15T14:00:00.000Z", startedAt: null, etaAt: null, finishedAt: null, updatedAt: "2026-12-15T14:00:00.000Z" };
+  assert.equal(progressLine({ ...job, ...done(7, 7) }, null, 0), "Retake done: the new capture and 7 new pages wait in Incoming.");
+});
+
 test("the run's helpers: its folder and label, a page's log lines, its manifest and its part of a plan", () => {
   const now = new Date("2026-12-07T20:01:02.345Z");
   assert.equal(runLabel(now), "Retakes 2026-12-07");
   assert.equal(roundFolder(now, "abcdef12-3456", 2), path.join("data", "retakes", "2026-12-07T20-01-02-abcdef12-2"));
-  assert.equal(failureNote({ action: "failed", reason: "desktop: http-403" }), "The capture did not work: desktop: http-403");
+  assert.equal(failureNote({ action: "failed", reason: "desktop: http-403" }), "The capture did not work: the store refused the crawler (desktop: http-403)");
+  assert.equal(failureNote({ action: "failed", reason: "no block could be captured" }), "The capture did not work: no block could be captured");
   assert.equal(failureNote({ action: "skipped", reason: null }), "The crawler skipped the page");
 
   const dir = mkdtempSync(path.join(tmpdir(), "retake-run-"));

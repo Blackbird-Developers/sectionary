@@ -21,6 +21,9 @@
 // The split is by store (ai_split): a test store is never trained on, so the test says how the model
 // does on a store it has never seen, as every new store is.
 //
+// The daily check (ai-check.ts) asks a version about new blocks nobody has decided on, as examples without a label
+// (newBlocks).
+//
 // A snapshot is three files kept in S3 under its id (ai-store.ts): train.jsonl and test.jsonl, one example
 // per line, and manifest.json with the counts. The id is the start of a hash of the examples, so the same
 // decisions always make the same snapshot. The screenshots stay where they are (image, thumb): a training
@@ -29,6 +32,7 @@
 import { createHash } from "node:crypto";
 import type postgres from "postgres";
 import { ISSUES, SITE_PICK, WHOLE_SITE } from "../../web/src/lib/review-rules.ts";
+import { uuidArray } from "./hide-blocks.js";
 import { SAME_FAULT } from "./rule-flags.js";
 
 export type Split = "train" | "test";
@@ -204,6 +208,65 @@ const parseLines = (text: string): Example[] => text.split("\n").filter((line) =
 /** A snapshot from the files it is kept as. */
 export function parseSnapshot(files: SnapshotFiles): Snapshot {
   return { manifest: JSON.parse(files["manifest.json"]) as Manifest, train: parseLines(files["train.jsonl"]), test: parseLines(files["test.jsonl"]) };
+}
+
+/** A new block a version is asked about (ai-check.ts): an example without what was said of it, and its capture. */
+export type CheckItem = Pick<Example, "id" | "image" | "thumb" | "block" | "page" | "at"> & { split: "test"; capture: string };
+
+type ItemRow = Pick<Row, "id" | "at" | "host" | "url" | "page_type" | "platform" | "cut" | "block_id" | "image_key" | "thumbnail_key" | "type" | "viewport"
+  | "block_index" | "top" | "height" | "width" | "images" | "videos" | "text" | "page_height"> & { capture_id: string };
+
+/** How many block ids newBlocks reads from the app's database at a time. */
+export const ID_PAGE = 5000;
+
+/**
+ * The blocks a version has not looked at yet: those with a screenshot, of the captures made since `from` that are
+ * live or wait in Incoming, but the ones `seen` says it has looked at; the oldest captures first, at most `limit`.
+ * Blocks hidden, flagged or decided already are asked about too: what the version says of them is set beside what
+ * people said.
+ *
+ * The app's database is never sent what a version has looked at, a list that would grow every day. It is read a page
+ * of ids at a time (`page`, ID_PAGE), each page is passed to `seen`, which asks the model's database, and only the
+ * blocks chosen, at most `limit`, are read whole.
+ */
+export async function newBlocks(sql: postgres.ISql, o: {
+  from: Date; limit: number; seen: (ids: string[]) => Promise<ReadonlySet<string>>; page?: number;
+}): Promise<CheckItem[]> {
+  const size = o.page ?? ID_PAGE;
+  const chosen: string[] = [];
+  // Where the last page ended, in the order the pages are read: the capture's time as Postgres writes it, to the
+  // microsecond (a JavaScript Date keeps milliseconds), then the block's id.
+  let after: { at: string; id: string } | null = null;
+  while (chosen.length < o.limit) {
+    const page: { id: string; at: string }[] = await sql<{ id: string; at: string }[]>`
+      SELECT b.id, c.created_at::text AS at
+      FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id
+      WHERE c.created_at >= ${o.from} AND (c.id = p.live_capture_id OR c.review_status = 'pending') AND b.image_key IS NOT NULL
+        ${after ? sql`AND (c.created_at, b.id) > (${after.at}::timestamptz, ${after.id}::uuid)` : sql``}
+      ORDER BY c.created_at, b.id
+      LIMIT ${size}`;
+    if (!page.length) break;
+    const seen = await o.seen(page.map((r) => r.id));
+    for (const r of page) {
+      if (chosen.length === o.limit) break;
+      if (!seen.has(r.id)) chosen.push(r.id);
+    }
+    if (page.length < size) break;
+    after = page[page.length - 1];
+  }
+  const rows: ItemRow[] = [];
+  for (let i = 0; i < chosen.length; i += ID_PAGE) {
+    rows.push(...await sql<ItemRow[]>`
+      SELECT 'b:' || b.id AS id, c.created_at AS at, s.host, p.url, p.type AS page_type, s.platform, b.capture_id,
+        replace(CASE WHEN b.viewport = 'mobile' THEN c.mobile->>'strategy' ELSE c.desktop->>'strategy' END, '+refine', '') AS cut, ${BLOCK(sql)}
+      FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
+      WHERE b.id = ANY(${uuidArray(chosen.slice(i, i + ID_PAGE))}::uuid[])
+      ORDER BY c.created_at, b.capture_id, b.viewport, b.block_index`);
+  }
+  return rows.map((r) => {
+    const { block, page, image, thumb } = toExample({ ...r, split: "test", label: "fine", issue: null, action: null, raised_by: null, comment: null, regions: null, outcome: null }, 0);
+    return { id: r.id, split: "test", image, thumb, block, page, capture: r.capture_id, at: new Date(r.at).toISOString() };
+  });
 }
 
 export type FailureWeek = { week: string; failure_key: string; n: number; by_people: number };

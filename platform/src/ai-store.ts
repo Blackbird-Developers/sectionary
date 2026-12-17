@@ -7,7 +7,10 @@
 //   jobs/<job>/code.tar.gz            the trainer as it was when the job started
 //   jobs/<job>/job.json               what `train` was asked: the version, the snapshot, the options, who and why
 //   jobs/<job>/output/model.tar.gz    what the job made: the adapter, blimp-run.json and predictions.jsonl
-//   jobs/<job>/output/output.tar.gz   blimp-run.json and predictions.jsonl alone, which `bench` reads
+//   jobs/<job>/output/output.tar.gz   blimp-run.json and predictions.jsonl alone, which `bench` reads; a job that
+//                                     only answers (`check`, and the round scoring a trained live version) leaves
+//                                     predictions.jsonl alone here
+//   checks/<job>/                     test.jsonl and manifest.json: the new blocks a check job answers (`check`)
 //
 // Environment: AI_BUCKET, AWS_REGION (eu-west-1), and AWS credentials the usual way. In AWS the blimp-ai task
 // has them, and its role is what lets it into the bucket (docs/AI.md).
@@ -57,6 +60,10 @@ export const jobsUri = (s: Bucket) => `s3://${s.bucket}/${PREFIX}/jobs/`;
 export const modelUri = (s: Bucket, job: string) => `${jobsUri(s)}${job}/output/model.tar.gz`;
 /** blimp-run.json and predictions.jsonl alone, without the adapter. */
 export const resultsUri = (s: Bucket, job: string) => `${jobsUri(s)}${job}/output/output.tar.gz`;
+
+/** The new blocks a check job answers, in a folder of their own named as the job: test.jsonl, then manifest.json. */
+export const checkKey = (job: string, file = "") => `${PREFIX}/checks/${job}/${file}`;
+export const checkUri = (s: Bucket, job: string) => `s3://${s.bucket}/${checkKey(job)}`;
 
 /** s3://<bucket>/<key> as its bucket and key. */
 export function parseS3Uri(uri: string): { bucket: string; key: string } | undefined {
