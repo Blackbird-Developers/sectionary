@@ -158,7 +158,8 @@ function routes(dir: string): string[] {
 }
 
 test("every design rating route answers non-staff (an API key included) with a 404 before any work", () => {
-  const dir = new URL("../app/api/reviews/design", import.meta.url).pathname;
+  // A path, not a URL's pathname: on Windows that is "/C:/...", which Node reads as C:\C:\...
+  const dir = join(import.meta.dirname, "../app/api/reviews/design");
   const found = routes(dir);
   assert.ok(found.length >= 3, `found ${found.length} routes`);
   for (const path of found) {
