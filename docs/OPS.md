@@ -127,3 +127,22 @@ What sending needs, in order:
 5. **The privacy page.** It still describes the waitlist ("we email you once,
    when your invite is ready"). Before the first email goes out, it says what
    following stores keeps and sends, and how to stop it.
+
+## My day
+
+The review team's daily list (`/review/day`, migration 0056), off unless
+`REVIEW_DAY` is `on`.
+
+- **Turning it on.** Apply migration 0056 before the deploy, add the people to
+  `review_people`, then set `REVIEW_DAY=on` on the web task. There is no
+  schedule to set up: the web servers make the list themselves
+  (`web/src/server/review-day-daily.ts`).
+- **When it runs.** Every half hour on weekdays from 06:00 to 20:00, Belgrade
+  time. The first run makes the day's list, the others only fill gaps. The log
+  says `[review day]` with how many tasks were given out.
+- **Leave.** A row in `review_leave` with the person and the first and last day;
+  with no person it is a day off for everyone, such as a public holiday. Work
+  the person had not started goes to others at the next run.
+- **Times.** Review times are deleted after 12 months, the decisions stay. This
+  runs only while `REVIEW_DAY` is `on`: after turning it off for good, delete
+  what is left in `review_time` by hand.

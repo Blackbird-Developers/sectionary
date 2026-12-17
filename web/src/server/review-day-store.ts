@@ -19,6 +19,8 @@ const boardOn = () => process.env.REVIEW_DAY_BOARD === "on";
 
 /** The team's working day. Times are kept in UTC; only the date is local. */
 const TODAY = (sql: Sql) => sql`(now() AT TIME ZONE 'Europe/Belgrade')::date`;
+/** Whether a person is on leave today. */
+const AWAY = (sql: Sql, who: postgres.PendingQuery<postgres.Row[]>) => sql`EXISTS (SELECT 1 FROM review_leave l WHERE l.user_id=${who} AND ${TODAY(sql)} BETWEEN l.first_day AND l.last_day)`;
 const OPEN = (sql: Sql) => sql`t.status IN ('open', 'blocked')`;
 /** Seconds over `review_time x`: a running stretch counts up to now, or to where its page was last heard from if it went quiet. */
 export const SECONDS = (sql: Sql) => sql`coalesce(round(extract(epoch FROM sum(coalesce(x.ended_at, CASE WHEN now() - x.seen_at <= make_interval(secs => ${LEASE_SECONDS}) THEN now() ELSE x.seen_at END) - x.started_at))), 0)::int`;
@@ -58,7 +60,7 @@ async function stopClock(tx: Sql, userId: string, taskId?: string): Promise<void
  */
 async function personFor(tx: Sql, siteId: string, kind: "design" | "second" | "settle", first: string | null): Promise<string | null> {
   const [p] = await tx`SELECT p.user_id FROM review_people p JOIN users u ON u.id=p.user_id
-    WHERE p.active AND u.is_staff AND ${kind === "settle" ? tx`p.can_settle` : tx`p.can_design`}
+    WHERE p.active AND u.is_staff AND NOT ${AWAY(tx, tx`p.user_id`)} AND ${kind === "settle" ? tx`p.can_settle` : tx`p.can_design`}
       AND NOT EXISTS (SELECT 1 FROM design_ratings r WHERE r.site_id=${siteId} AND r.kind='rating' AND r.status='active' AND r.reviewer_id=p.user_id)
     ORDER BY (p.user_id IS NOT DISTINCT FROM ${first}::uuid) DESC, (SELECT count(*) FROM review_tasks t WHERE t.user_id=p.user_id AND ${OPEN(tx)}), u.email LIMIT 1`;
   return (p?.user_id as string | undefined) ?? null;
@@ -157,11 +159,21 @@ export async function afterUndo(tx: Sql, by: string, siteId: string, decisionId:
 /**
  * Today's list: what is unfinished comes first, then second opinions and settlements, then new stores up to each
  * person's number, best ranked first. Run again it only fills gaps. Answers how many tasks it gave out.
+ *
+ * Someone on leave is given nothing. What they had not started goes to others; what they had waits for them, on the day
+ * it was for. Someone who no longer takes part keeps nothing.
  */
 export async function planDay(tx: Sql): Promise<{ date: string; given: number; carried: number }> {
   await tx`SELECT pg_advisory_xact_lock(hashtext('review-day'))`;
   const [{ date }] = await tx`SELECT ${TODAY(tx)}::text AS date`;
-  const before = await tx`SELECT t.id, t.user_id, t.work_date::text AS day FROM review_tasks t WHERE ${OPEN(tx)} AND t.work_date < ${date} AND t.user_id IS NOT NULL FOR UPDATE`;
+  // Every store this may touch, then every task, held from the start and in one order: a decision saved meanwhile waits its turn.
+  const stores = await tx`SELECT s.id FROM sites s WHERE s.design_settle OR s.design_raters=1 OR EXISTS (SELECT 1 FROM review_tasks t WHERE t.site_id=s.id AND ${OPEN(tx)}) ORDER BY s.id FOR NO KEY UPDATE`;
+  await tx`SELECT 1 FROM review_tasks t WHERE ${OPEN(tx)} ORDER BY t.id FOR UPDATE`;
+  const left = await tx`SELECT t.site_id, t.kind FROM review_tasks t JOIN users u ON u.id=t.user_id LEFT JOIN review_people p ON p.user_id=t.user_id
+    WHERE ${OPEN(tx)} AND (p.active IS NOT TRUE OR NOT u.is_staff
+      OR (t.status='open' AND ${AWAY(tx, tx`t.user_id`)} AND NOT EXISTS (SELECT 1 FROM review_time x WHERE x.task_id=t.id)))`;
+  for (const t of left) await replace(tx, t.site_id as string, [t.kind as DayTaskKind], "Its reviewer is away");
+  const before = await tx`SELECT t.id, t.user_id, t.work_date::text AS day FROM review_tasks t WHERE ${OPEN(tx)} AND t.work_date < ${date} AND t.user_id IS NOT NULL AND NOT ${AWAY(tx, tx`t.user_id`)} ORDER BY t.id`;
   for (const t of before) {
     await tx`UPDATE review_tasks SET work_date=${date} WHERE id=${t.id}`;
     await log(tx, t.id as string, t.user_id as string, "carried", `From ${dateOf(t)}`);
@@ -170,13 +182,11 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
   }
   const given = async () => (await tx`SELECT count(*)::int AS n FROM review_task_events WHERE event='given'`)[0].n as number;
   const start = await given();
-  // Stores part way through: one rating so far, or a disagreement. nextFor gives out what nobody has.
-  for (const s of await tx`SELECT s.id FROM sites s WHERE s.design_settle OR s.design_raters=1 ORDER BY s.design_rated_at, s.host`) {
-    await tx`SELECT 1 FROM sites WHERE id=${s.id} FOR UPDATE`;
-    await nextFor(tx, s.id as string, null);
-  }
+  // Stores part way through, longest waiting first. nextFor gives out what nobody has.
+  const partWay = stores.length ? await tx`SELECT s.id FROM sites s WHERE s.id IN ${tx(stores.map((s) => s.id as string))} ORDER BY s.design_rated_at, s.host` : [];
+  for (const s of partWay) await nextFor(tx, s.id as string, null);
   const people = await tx`SELECT p.user_id, p.stores_a_day - (SELECT count(*)::int FROM review_tasks t WHERE t.user_id=p.user_id AND t.kind='site' AND t.work_date=${date} AND t.status<>'replaced') AS room
-    FROM review_people p JOIN users u ON u.id=p.user_id WHERE p.active AND p.can_sites AND u.is_staff ORDER BY u.email`;
+    FROM review_people p JOIN users u ON u.id=p.user_id WHERE p.active AND p.can_sites AND u.is_staff AND NOT ${AWAY(tx, tx`p.user_id`)} ORDER BY u.email`;
   for (let round = 0; people.some((p) => (p.room as number) > round); round++) {
     for (const p of people.filter((x) => (x.room as number) > round)) {
       const [t] = await tx`INSERT INTO review_tasks (user_id, kind, site_id, work_date, first_date)
@@ -191,6 +201,21 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
     }
   }
   return { date: date as string, given: (await given()) - start, carried: before.length };
+}
+
+/** Whether the team is at work: a weekday that is not a day off for everyone, between 06:00 and 20:00. */
+export async function atWork(sql: Sql, at = new Date()): Promise<boolean> {
+  const [r] = await sql`SELECT extract(isodow FROM d.t) < 6 AND extract(hour FROM d.t) BETWEEN 6 AND 19
+      AND NOT EXISTS (SELECT 1 FROM review_leave l WHERE l.user_id IS NULL AND d.t::date BETWEEN l.first_day AND l.last_day) AS yes
+    FROM (SELECT ${at.toISOString()}::timestamptz AT TIME ZONE 'Europe/Belgrade' AS t) d`;
+  return r.yes as boolean;
+}
+
+/** Deletes times older than 12 months, and the events that would tell them. The decisions stay. The database refuses anything newer. */
+export async function forgetTimes(sql: Sql): Promise<number> {
+  const times = await sql`DELETE FROM review_time WHERE started_at < now() - interval '12 months'`;
+  await sql`DELETE FROM review_task_events WHERE event IN ('started', 'paused') AND at < now() - interval '12 months'`;
+  return times.count;
 }
 
 /** Start, keep going, pause, or say it cannot be done. Only on one's own open task; the clock is the server's. */
@@ -256,7 +281,7 @@ export async function myDay(sql: Sql, me: string, seesTeam: boolean): Promise<My
 
 export async function teamDay(sql: Sql): Promise<TeamDay> {
   const [people, [all], [{ date }]] = [
-    await sql`SELECT coalesce(u.name, u.email) AS name, count(t.id) FILTER (WHERE t.status<>'replaced')::int AS total, count(t.id) FILTER (WHERE t.status='done')::int AS done,
+    await sql`SELECT coalesce(u.name, u.email) AS name, ${AWAY(sql, sql`u.id`)} AS away, count(t.id) FILTER (WHERE t.status<>'replaced')::int AS total, count(t.id) FILTER (WHERE t.status='done')::int AS done,
         count(t.id) FILTER (WHERE t.status='blocked')::int AS blocked, count(t.id) FILTER (WHERE t.status<>'replaced' AND t.first_date < t.work_date)::int AS carried,
         ${DAY_SECONDS(sql, sql`u.id`, TODAY(sql))} AS seconds,
         count(t.id) FILTER (WHERE t.status='done' AND NOT EXISTS (SELECT 1 FROM review_time x WHERE x.task_id=t.id))::int AS untimed,
@@ -273,7 +298,7 @@ export async function teamDay(sql: Sql): Promise<TeamDay> {
   ];
   return {
     date: date as string,
-    people: people.map((p) => ({ name: p.name as string, done: p.done as number, total: p.total as number, blocked: p.blocked as number, carried: p.carried as number, seconds: p.seconds as number, untimed: p.untimed as number, sync: syncOf(p.version == null ? undefined : p) })),
+    people: people.map((p) => ({ name: p.name as string, away: p.away as boolean, done: p.done as number, total: p.total as number, blocked: p.blocked as number, carried: p.carried as number, seconds: p.seconds as number, untimed: p.untimed as number, sync: syncOf(p.version == null ? undefined : p) })),
     stores: all.stores as number, verdicts: all.verdicts as number, firstRatings: all.first as number, secondRatings: all.second as number, settled: all.settled as number, unassigned: all.unassigned as number,
   };
 }

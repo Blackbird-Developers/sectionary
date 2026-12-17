@@ -380,6 +380,9 @@ export const reviewPeople = pgTable("review_people", {
   canSites: boolean("can_sites").notNull().default(false), canDesign: boolean("can_design").notNull().default(false), canSettle: boolean("can_settle").notNull().default(false),
   seesTeam: boolean("sees_team").notNull().default(false), storesADay: smallint("stores_a_day").notNull().default(2), boardMember: text("board_member"),
 }, (t) => [check("review_people_check", sql`NOT (${t.canSettle} AND ${t.canDesign})`)]);
+export const reviewLeave = pgTable("review_leave", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }), firstDay: date("first_day").notNull(), lastDay: date("last_day").notNull(),
+}, (t) => [check("review_leave_check", sql`${t.lastDay} >= ${t.firstDay}`), index("review_leave_days_idx").on(t.lastDay, t.firstDay)]);
 export const reviewTasks = pgTable("review_tasks", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
   // 'site' | 'design' | 'second' | 'settle'; status 'open' | 'blocked' | 'done' | 'replaced'.
@@ -398,7 +401,7 @@ export const reviewTime = pgTable("review_time", {
   id: uuid("id").primaryKey().defaultRandom(), taskId: uuid("task_id").notNull().references(() => reviewTasks.id, { onDelete: "cascade" }),
   userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(), endedAt: timestamp("ended_at", { withTimezone: true }),
-}, (t) => [uniqueIndex("review_time_one_running_idx").on(t.userId).where(sql`ended_at IS NULL`), index("review_time_task_idx").on(t.taskId)]);
+}, (t) => [uniqueIndex("review_time_one_running_idx").on(t.userId).where(sql`ended_at IS NULL`), index("review_time_task_idx").on(t.taskId), index("review_time_started_idx").on(t.startedAt)]);
 export const reviewDaySync = pgTable("review_day_sync", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), workDate: date("work_date").notNull(),
   version: integer("version").notNull().default(1), sentVersion: integer("sent_version").notNull().default(0), boardRef: text("board_ref"),

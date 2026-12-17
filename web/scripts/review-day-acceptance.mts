@@ -20,7 +20,8 @@ try {
   const sites = await import("@/app/api/reviews/sites/route");
   const site = await import("@/app/api/reviews/sites/[id]/route");
   const { database } = await import("@/server/db");
-  const { planDay } = await import("@/server/review-day-store");
+  const { atWork, forgetTimes, planDay } = await import("@/server/review-day-store");
+  const { runReviewDay } = await import("@/server/review-day-daily");
   const { sendDays } = await import("@/server/review-day-board");
   const sql = database();
   const req = (who: Who | null, path: string, json?: unknown, method = json ? "POST" : "GET") =>
@@ -198,6 +199,65 @@ try {
   await plan();
   check("and it is given out once someone is", (await team()).unassigned === 0 && open(await mine(jo), free.host).length === 1);
 
+  // ---------------------------------------------------------------- leave
+  const byHand = async (text: string, params: unknown[] = []) => { await q("RESET ROLE"); const rows = await q<Record<string, unknown>>(text, params); await q("SET ROLE sectionary_app"); return rows; };
+  const today = "(now() AT TIME ZONE 'Europe/Belgrade')::date";
+  const leave = (who: Who | null) => byHand(`INSERT INTO review_leave (user_id, first_day, last_day) VALUES ($1, ${today}, ${today})`, [who?.id ?? null]);
+  const back = () => byHand("DELETE FROM review_leave");
+  const atNine = new Date("2026-12-17T08:00:00Z"); // a Thursday, 09:00 in Belgrade
+  const [begun, fresh] = open(await mine(alex)).filter((x) => x.label === "Is this store worth having?");
+  await act(alex, begun.id, "start");
+  await act(alex, begun.id, "pause");
+  await leave(alex);
+  await leave(jo);
+  await byHand("UPDATE review_people SET can_sites=true, stores_a_day=1 WHERE user_id=$1", [sam.id]);
+  await runReviewDay(atNine);
+  const away = open(await mine(alex));
+  check("on leave, Alex keeps only what was started", away.some((x) => x.id === begun.id) && away.every((x) => x.seconds > 0 || x.id === begun.id) && !away.some((x) => x.id === fresh.id), away);
+  check("what Alex had not started goes to Sam", open(await mine(sam), fresh.host).some((x) => x.label === "Is this store worth having?"), { fresh, sam: (await mine(sam)).tasks });
+  check("with the settler away a disagreement waits for nobody else", open(await mine(jo)).length === 0 && (await team()).unassigned === 1 && (await team()).people.filter((p) => p.away).length === 2, await team());
+  await runReviewDay(atNine);
+  check("run again while they are away, nothing more is made", (await team()).unassigned === 1 && (await q("SELECT 1 FROM review_tasks WHERE kind='settle' AND status='open'")).length === 1);
+  await q(`UPDATE review_tasks SET work_date=work_date-1, first_date=first_date-1 WHERE id=$1`, [begun.id]);
+  await plan();
+  check("an unfinished task is not carried through leave", (await q<{ late: boolean }>(`SELECT work_date < ${today} AS late FROM review_tasks WHERE id=$1`, [begun.id]))[0].late);
+  await back();
+  await runReviewDay(atNine);
+  check("back at work, Alex finds it waiting and Jo gets the disagreement", open(await mine(alex)).some((x) => x.id === begun.id && x.since !== null) && open(await mine(jo), free.host).length === 1);
+
+  // ---------------------------------------------------------------- when it runs
+  const works = async (...at: string[]) => Promise.all(at.map((x) => atWork(sql, new Date(x))));
+  check("winter: from 06:00 to 20:00 in Belgrade", same(await works("2026-12-17T04:59:00Z", "2026-12-17T05:00:00Z", "2026-12-17T18:59:00Z", "2026-12-17T19:00:00Z"), [false, true, true, false]));
+  check("summer: the same hours there", same(await works("2026-07-16T03:59:00Z", "2026-07-16T04:00:00Z", "2026-07-16T17:59:00Z", "2026-07-16T18:00:00Z"), [false, true, true, false]));
+  check("not at the weekend", same(await works("2026-12-19T09:00:00Z", "2026-12-20T09:00:00Z", "2026-12-21T09:00:00Z"), [false, false, true]));
+  await byHand("INSERT INTO review_leave (user_id, first_day, last_day) VALUES (NULL, '2026-12-17', '2026-12-17')");
+  const events = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM review_task_events"))[0].n;
+  await byHand("UPDATE review_people SET stores_a_day=3 WHERE user_id=$1", [sam.id]);
+  const quietDay = await events();
+  await runReviewDay(atNine);
+  check("nor on a day off for everyone", !(await atWork(sql, atNine)) && (await events()) === quietDay);
+  await back();
+  await runReviewDay(atNine);
+  check("the next look at work fills the gap", (await events()) > quietDay);
+
+  // ---------------------------------------------------------------- times past 12 months
+  const times = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM review_time"))[0].n;
+  const decisions = async () => (await q<{ n: string }>("SELECT (SELECT count(*) FROM design_ratings) || ':' || (SELECT count(*) FROM site_reviews) || ':' || (SELECT count(*) FROM review_tasks) AS n"))[0].n;
+  const [kept, all] = [await decisions(), await times()];
+  check("nothing newer than 12 months goes", (await forgetTimes(sql)) === 0 && (await times()) === all);
+  const [old] = await q<{ id: string; task_id: string }>("SELECT id, task_id FROM review_time WHERE ended_at IS NOT NULL LIMIT 1");
+  await q("UPDATE review_time SET started_at=started_at - interval '12 months 1 day', seen_at=seen_at - interval '12 months 1 day', ended_at=ended_at - interval '12 months 1 day' WHERE id=$1", [old.id]);
+  await byHand("UPDATE review_task_events SET at=at - interval '12 months 1 day' WHERE task_id=$1", [old.task_id]);
+  const steps = async () => (await q<{ event: string }>("SELECT DISTINCT event FROM review_task_events WHERE task_id=$1", [old.task_id])).map((e) => e.event);
+  const had = await steps();
+  await runReviewDay(new Date("2026-12-20T09:00:00Z"));
+  const has = await steps();
+  check("a time past 12 months goes, at the weekend too, with the events that tell it", had.includes("started") && !has.includes("started") && !has.includes("paused") && has.includes("given") && (await times()) === all - 1, { had, has });
+  check("and no decision goes with it", (await decisions()) === kept);
+  await q("DELETE FROM review_time");
+  await q("DELETE FROM review_task_events");
+  check("the database itself refuses to delete anything newer", (await times()) === all - 1 && (await events()) > 0);
+
   // ---------------------------------------------------------------- off
   process.env.REVIEW_DAY = "yes";
   const count = async () => (await q<{ n: string }>("SELECT (SELECT count(*) FROM review_tasks) || ':' || (SELECT count(*) FROM review_task_events) AS n"))[0].n;
@@ -205,6 +265,8 @@ try {
   const [last] = await q<{ host: string }>("SELECT s.host FROM sites s WHERE EXISTS (SELECT 1 FROM pages p WHERE p.site_id=s.id AND p.live_capture_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id) ORDER BY s.host DESC LIMIT 1");
   await judge(alex, last.host);
   check("anything but \"on\" is off: no page, no answer, nothing written, and reviews work as before", (await day.GET(req(alex, "/api/reviews/day"))).status === 404 && (await rate(alex, last.host, 2)).status === 201 && (await report.GET(req(alex, "/api/reviews/design/report"))).status === 200 && (await count()) === was);
+  await runReviewDay(atNine);
+  check("off, the morning run does nothing", (await count()) === was);
 } catch (error) {
   console.error(error);
   failed++;
