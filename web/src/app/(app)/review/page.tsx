@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { currentUser } from "@/server/auth";
+import { database } from "@/server/db";
+import { dayOn, personOf } from "@/server/review-day-store";
 import { ReviewHome } from "@/components/review-home";
 import { oldTabHref } from "@/lib/review-steps";
 
@@ -20,5 +22,5 @@ export default async function ReviewPage({ searchParams }: { searchParams: Promi
   const { tab } = await searchParams;
   const moved = oldTabHref(tab);
   if (moved) redirect(moved);
-  return <ReviewHome />;
+  return <ReviewHome day={dayOn() && (await personOf(database(), user.id)) !== null} />;
 }

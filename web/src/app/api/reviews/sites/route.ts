@@ -1,4 +1,5 @@
 import { apiError } from "@/server/db";
+import { designErrorResponse } from "@/server/design-store";
 import { reviewErrorResponse } from "@/server/reviews";
 import { createSiteReview, listSiteReviews, siteBlockList, siteState } from "@/server/site-reviews";
 import { fromAnotherSite, notStaff, staffFor } from "@/server/staff";
@@ -52,5 +53,5 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     const outcome = await createSiteReview({ kind: "person", id: staff.id, label: staff.email }, body && typeof body === "object" ? body : {});
     return Response.json(outcome, { status: 201, headers: NO_STORE });
-  } catch (error) { return reviewErrorResponse(error) ?? apiError(error); }
+  } catch (error) { return reviewErrorResponse(error) ?? designErrorResponse(error) ?? apiError(error); }
 }

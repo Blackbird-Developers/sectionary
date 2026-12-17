@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
+import { MyDayCard } from "@/components/review-day";
 import { RetakeWatcher } from "@/components/retake-watcher";
 import { stepCards, useReviewNumbers } from "@/components/review-frame";
 import { cn } from "@/lib/utils";
@@ -12,7 +13,7 @@ import { abTile, AREA_ORDER, AREAS, blocksTile, designTile, incomingTile, mineTi
  * what to do next; each opens its own screen, with a way back here. Blocks has no tile: a block is reviewed from
  * inside its site's review, or in Fix blocks, a tab of Sites. Incoming (new captures to approve) and Retakes have their own.
  */
-export function ReviewHome() {
+export function ReviewHome({ day = false }: { day?: boolean }) {
   const numbers = useReviewNumbers(true);
   const steps = stepCards(numbers);
   const failedTile = (key: string, card: StepCard): StepCard => (card.loading && numbers.failed.has(key) ? { count: null, sub: "", next: "The number could not be loaded.", act: false } : card);
@@ -31,6 +32,7 @@ export function ReviewHome() {
         <h1 className="font-heading text-[22px] font-extrabold tracking-[-0.03em]">Review</h1>
         <p className="text-[13px] text-muted-foreground">Pick what to review. Each one has its own steps and a way back here.</p>
       </header>
+      {day && <MyDayCard />}
       <ul className="grid gap-3 sm:grid-cols-2">
         {AREA_ORDER.map((area) => (
           <li key={area} className="flex">
