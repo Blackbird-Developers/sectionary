@@ -59,7 +59,7 @@ async function stopClock(tx: Sql, userId: string, taskId?: string): Promise<void
 /**
  * Who takes a design task on this store: someone who may, has no say on it yet, and has the least open. `first` goes
  * to them when they can. Null: nobody can, and it waits. A disagreement goes to a person chosen to settle them even when
- * they rated the store before they were chosen, if there is no other: it would wait for good.
+ * they are one of the two who disagree, if there is no other: it would wait for good.
  */
 async function personFor(tx: Sql, siteId: string, kind: "design" | "second" | "settle", first: string | null): Promise<string | null> {
   const rated = tx`EXISTS (SELECT 1 FROM design_ratings r WHERE r.site_id=${siteId} AND r.kind='rating' AND r.status='active' AND NOT r.settles AND r.reviewer_id=p.user_id)`;
@@ -82,7 +82,7 @@ async function replace(tx: Sql, siteId: string, kinds: readonly DayTaskKind[], w
 
 /**
  * The one design task a store needs now, from how it stands, given to someone if nobody has it. A store judged of value is
- * rated; one of the calibration, or a 4, is rated again by someone else; two people two tiers apart are settled by a third.
+ * rated; one of the calibration, or a 4, is rated again by someone else; two people two tiers apart are settled by whoever was chosen for it.
  * Answers the settlement it just gave someone, for them to be told (review-day-notice.ts).
  */
 async function nextFor(tx: Sql, siteId: string, first: string | null): Promise<string | null> {

@@ -13,6 +13,8 @@ import { minutes } from "../src/lib/review-day.ts";
 
 const PORT = Number(process.env.PORT) || 3220;
 const seed = await seedDay();
+// Here Jo reviews like everyone else and settles on top, as the team has it.
+await seed.q("UPDATE review_people SET can_sites=true, can_design=true WHERE user_id=$1", [seed.jo.id]);
 const { planDay } = await import("@/server/review-day-store");
 const { sendDays } = await import("@/server/review-day-board");
 const { database } = await import("@/server/db");
