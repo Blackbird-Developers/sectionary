@@ -2,8 +2,8 @@ import type { StoreDesignProfile } from "@/contracts/design";
 import { database, pgArray } from "@/server/db";
 import { latestPages, shotOf, toStore } from "@/server/sites";
 import { refreshWallSoon } from "@/server/wall";
-import { anchorIn, dismissIn, hostOf, pickIn, RATEABLE, rateIn, suggestIn, toDesignRating, toDesignState, undoIn, VERDICT } from "@/server/design-store";
-import { afterRating, afterUndo, dayOn } from "@/server/review-day-store";
+import { anchorIn, DesignError, dismissIn, hostOf, pickIn, RATEABLE, rateIn, suggestIn, toDesignRating, toDesignState, undoIn, VERDICT } from "@/server/design-store";
+import { afterRating, afterUndo, dayOn, MAY_SETTLE } from "@/server/review-day-store";
 import { agreement, ANCHORS_PER_TIER, CALIBRATION_STORES, DESIGN_TIERS, reviewerAgreement, type DesignTier } from "@/lib/design-rating";
 import { isSiteVerdict } from "@/lib/review-rules";
 import type {
@@ -35,6 +35,10 @@ const withoutTier = (state: DesignState): DesignState => ({ ...state, tier: null
 export async function rateSite(by: Person, input: Record<string, unknown>): Promise<RateOutcome> {
   const sql = database();
   const out = await sql.begin(async (tx) => {
+    // With My day on, a disagreement is settled only by someone chosen for it, from whichever pile they come.
+    if (dayOn() && input.settle === true && !(await tx`SELECT ${MAY_SETTLE(tx, by.id)} AS may`)[0].may) {
+      throw new DesignError("Only the person chosen to settle disagreements can settle this store.", 403, "NOT_SETTLER");
+    }
     const rated = await rateIn(tx, by, input);
     if (dayOn()) {
       const [row] = await tx`SELECT site_id FROM design_ratings WHERE id=${rated.rating.id}`;
@@ -97,7 +101,7 @@ function pileOf(sql: Sql, source: DesignQueueSource, me: string) {
       order: sql`s.design_rated_at ASC, s.host`,
     };
     // Two people disagreed: a third one settles it, never either of them (rateIn refuses it too).
-    case "settle": return { where: sql`s.design_settle AND NOT ${RATED_BY(sql, me)}`, order: sql`s.design_rated_at ASC, s.host` };
+    case "settle": return { where: sql`s.design_settle AND NOT ${RATED_BY(sql, me)} AND ${dayOn() ? MAY_SETTLE(sql, me) : sql`true`}`, order: sql`s.design_rated_at ASC, s.host` };
     case "check": return { where: sql`s.design_check_again_at IS NOT NULL AND ${RATEABLE(sql)}`, order: sql`s.design_check_again_at ASC, s.host` };
     case "suggested": return {
       where: sql`EXISTS (SELECT 1 FROM design_ratings g WHERE g.site_id=s.id AND g.kind='suggestion' AND g.status='active') AND ${RATEABLE(sql)}`,

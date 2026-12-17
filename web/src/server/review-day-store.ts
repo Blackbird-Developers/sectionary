@@ -223,6 +223,9 @@ export async function actOn(tx: Sql, me: string, id: string, action: unknown, no
   await touch(tx, me, dateOf(t));
 }
 
+/** Whether this person is one of those chosen to settle disagreements. */
+export const MAY_SETTLE = (sql: Sql, userId: string) => sql`EXISTS (SELECT 1 FROM review_people sp WHERE sp.user_id=${userId} AND sp.can_settle AND sp.active)`;
+
 /** Who takes part, and whether they may see the whole team's day. Null: not in the team. */
 export async function personOf(sql: Sql, userId: string): Promise<{ seesTeam: boolean } | null> {
   const [p] = await sql`SELECT sees_team FROM review_people WHERE user_id=${userId} AND (active OR sees_team)`;

@@ -106,6 +106,8 @@ try {
     const pile = await read(await queue.GET(req(who, `/api/reviews/design/queue?source=settle&host=${host}`)));
     check(`${name} cannot settle their own disagreement`, (await rate(who, host, 3, { settle: true })).status === 403 && (await rate(who, host, 3)).status === 403 && pile.body.items.length === 0);
   }
+  const leadPile = await read(await queue.GET(req(lead, `/api/reviews/design/queue?source=settle&host=${host}`)));
+  check("a third person not chosen to settle cannot, and is not shown it", (await rate(lead, host, 3, { settle: true })).status === 403 && leadPile.body.items.length === 0);
   const settled = await rate(jo, host, 3, { settle: true });
   check("Jo settles it at 3", settled.status === 201 && settled.body.state.tier === 3 && settled.body.state.settle === false, settled.body);
   const t = await team();
@@ -181,6 +183,15 @@ try {
   const carried = (await mine(alex)).tasks.filter((x) => x.since);
   check("what was left comes first the next day, with the day it is from, and does not add to the day's stores", unfinished > 0 && carried.length === unfinished && next.carried >= unfinished
     && (await mine(alex)).tasks.filter((x) => x.label === "Is this store worth having?").length === 2, { unfinished, next, carried });
+
+  // ---------------------------------------------------------------- nobody free to settle
+  const active = async (on: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET active=$2 WHERE user_id=$1", [jo.id, on]); await q("SET ROLE sectionary_app"); };
+  await active(false);
+  await rate(alex, free.host, 1);
+  check("with nobody free to settle, the disagreement waits and the team view says so", (await team()).unassigned === 1);
+  await active(true);
+  await plan();
+  check("and it is given out once someone is", (await team()).unassigned === 0 && open(await mine(jo), free.host).length === 1);
 
   // ---------------------------------------------------------------- off
   process.env.REVIEW_DAY = "yes";
