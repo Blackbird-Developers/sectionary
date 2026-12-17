@@ -2,6 +2,7 @@ import type { Store } from "@/contracts/store";
 import type { SiteProfile } from "@/contracts/api";
 import { database, limited, pgArray } from "@/server/db";
 import { contentVersion } from "@/server/response-cache";
+import { NAMED, rowName } from "@/server/page-named";
 import { versioned } from "@/lib/image-version";
 import { flowOrder, type FlowOrder } from "@/lib/flows";
 import { publicTier } from "@/lib/design-rating";
@@ -113,7 +114,7 @@ export function siteFlowOrder(sql: Sql): Promise<FlowOrder> {
 /** Every page of these sites at its live capture (the newest approved one), with full-page shots and block counts, keyed by site id. A page with nothing approved is left out. */
 export async function latestPages(sql: Sql, siteIds: string[]): Promise<Map<string, SiteProfile["pages"]>> {
   const rows = siteIds.length
-    ? await limited(sql`SELECT p.site_id,p.url,p.type,p.title,c.id AS capture_id,c.captured_at,c.desktop,c.mobile,
+    ? await limited(sql`SELECT p.site_id,p.url,p.type,p.title,${NAMED(sql)} AS named,c.id AS capture_id,c.captured_at,c.desktop,c.mobile,
         (SELECT count(*)::int FROM blocks b WHERE b.capture_id=c.id) AS blocks
         FROM pages p JOIN captures c ON c.id=p.live_capture_id
         WHERE p.site_id=ANY(${pgArray(siteIds)}::uuid[]) ORDER BY p.type,p.url`)
@@ -121,7 +122,8 @@ export async function latestPages(sql: Sql, siteIds: string[]): Promise<Map<stri
   const bySite = new Map<string, SiteProfile["pages"]>();
   for (const p of rows) {
     const list = bySite.get(p.site_id) ?? [];
-    list.push({ url: p.url, type: p.type, title: p.title, capturedAt: p.captured_at.toISOString(),
+    const named = rowName({ url: p.url, type: p.type, title: p.title, named: p.named });
+    list.push({ url: p.url, type: p.type, ...(named && { name: named.name }), title: p.title, capturedAt: p.captured_at.toISOString(),
       desktop: shotOf(p.desktop, p.capture_id), mobile: shotOf(p.mobile, p.capture_id), blocks: p.blocks });
     bySite.set(p.site_id, list);
   }

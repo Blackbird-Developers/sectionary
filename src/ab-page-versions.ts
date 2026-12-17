@@ -13,8 +13,9 @@
 // only where a store allows them. The people on the page are blurred before its picture, as in the capture's own
 // (src/people-blur.ts). Each visit counts against the store's visits for the day, as a pinned visit does (PinRun).
 //
-// A template test is pictured only where the page it runs on can be told: the home page for the home page's template.
-// A page or product template runs on the pages that use it, which nothing read so far names (left for later).
+// A template test is pictured only where the page it runs on can be told: the home page for the home page's template;
+// a page or product template on the page its rules name, such as one of the chosen products whose pages the tests pass
+// finds (src/ab-products.ts, cocofloss's product template, 14 Dec 2026).
 import type { BrowserContext, Page } from 'playwright';
 import { mkdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -88,6 +89,64 @@ export const samePageAddress = (a: string, b: string): boolean => {
 };
 
 /**
+ * The site a store has moved to, when the page asked for opened there: the same path and query on another host
+ * (cocofloss.com's pages open on cocolab.com, 16 Dec 2026). Null where the page opened as asked, and where it opened
+ * another page: that is not the store's move but a redirect of that page.
+ */
+export function movedTo(asked: string, landed: string): string | null {
+  try {
+    const from = new URL(asked);
+    const to = new URL(landed);
+    if (!/^https?:$/.test(to.protocol) || plain(from.hostname) === plain(to.hostname)) return null;
+    const there = new URL(from.href);
+    there.protocol = to.protocol;
+    there.host = to.host;
+    return samePageAddress(there.href, to.href) ? to.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A plan at the site its store has moved to (movedTo): every address on the old host is asked for on the new one, so
+ * the new site's robots.txt is the one read. An address on another host of the store's (get.<store>) stays.
+ */
+export function planAt(plan: PagePlan, from: string, site: string): PagePlan {
+  const to = new URL(site);
+  const here = (address: string) => {
+    const u = new URL(address);
+    if (plain(u.hostname) !== plain(from)) return address;
+    u.protocol = to.protocol;
+    u.host = to.host;
+    return u.href;
+  };
+  return { ...plan, page: here(plan.page), versions: plan.versions.map((v) => ({ ...v, url: here(v.url) })) };
+}
+
+/** Where each kind of template lives in a Shopify store's addresses: a product template on /products/<handle>. */
+const TEMPLATE_HOME: Record<string, string> = { product: 'products', collection: 'collections', page: 'pages', blog: 'blogs', article: 'blogs' };
+
+/** The first page a test's rules name exactly that a template of this kind can show on, or null. */
+export function templatePage(rules: AbExperiment['pages'], type: string, host: string, origin = `https://${host}`): string | null {
+  const under = TEMPLATE_HOME[type];
+  for (const r of rules) {
+    if ((r.on !== 'path' && r.on !== 'url') || r.match !== 'equals') continue;
+    const url = addressOf(r.value, host, origin);
+    if (!url) continue;
+    const path = new URL(url).pathname.toLowerCase();
+    if (under ? path.startsWith(`/${under}/`) : path !== '/') return url;
+  }
+  return null;
+}
+
+/** The page with Shopify's ?view=<template>. */
+const withView = (page: string, view: string) => {
+  const u = new URL(page);
+  u.searchParams.set('view', view);
+  return u.href;
+};
+
+/**
  * Whether a test's versions are other pages, and which: the page it runs on and each version's address; or a few
  * words on why not. Two to four versions, one kind of page change, none of prices, shipping or an offer (never shown).
  */
@@ -135,14 +194,17 @@ function planOf(e: AbExperiment, host: string, origin: string): PagePlan | { not
     const shows = (v: AbExperiment['variations'][number]) => v.changes.find((c): c is Extract<AbChange, { kind: 'template' }> => c.kind === 'template');
     const types = new Set(e.variations.map((v) => shows(v)?.template ?? null).filter(Boolean));
     if (e.variations.some((v) => shows(v) && shows(v)!.view === undefined)) return { note: 'a template test read before the template\'s name was kept: left for the next pass' };
-    // Only the home page's template has one page to show it on.
-    if (types.size !== 1 || !types.has('index')) return { note: `a ${[...types].join(', ') || 'page'} template runs on the pages that use it, which cannot be told yet` };
+    if (types.size !== 1) return { note: `a test of ${[...types].join(' and ') || 'no'} templates at once is left alone` };
+    const type = [...types][0] as string;
+    // The home page's template shows on the home page; any other on the pages that use it, where the test's rules name one.
+    const page = type === 'index' ? home : templatePage(e.pages, type, host, origin);
+    if (!page) return { note: `a ${type} template runs on the pages that use it, and the test names none of them` };
     return {
       kind,
-      page: home,
+      page,
       versions: e.variations.map((v) => {
         const view = shows(v)?.view ?? null;
-        return { id: v.id, url: view ? `${home}?view=${encodeURIComponent(view)}` : home, original: !view };
+        return { id: v.id, url: view ? withView(page, view) : page, original: !view };
       }),
     };
   }
@@ -204,7 +266,8 @@ async function visitPage(input: PageInput, k: number, file: string): Promise<{ v
     // The page itself, never where it sent the browser on (another redirect, a country's store).
     if (!samePageAddress(page.url(), url)) {
       let where = page.url();
-      try { where = new URL(page.url()).pathname; } catch { /* as it is */ }
+      // With its site when that is what differs: the path alone reads as the page asked for.
+      try { const u = new URL(page.url()); where = `${plain(u.hostname) === plain(new URL(url).hostname) ? '' : u.hostname}${u.pathname}`; } catch { /* as it is */ }
       return { visited: true, width: 0, height: 0, title: '', error: `the page opened another address (${where.slice(0, 120)})` };
     }
     await input.hooks.people(page);

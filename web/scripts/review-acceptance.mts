@@ -93,6 +93,7 @@ try {
   const reviewsRoute = await import("@/app/api/reviews/route");
   const reviewRoute = await import("@/app/api/reviews/[id]/route");
   const queueRoute = await import("@/app/api/reviews/queue/route");
+  const retakesRoute = await import("@/app/api/reviews/retakes/route");
   const flagsRoute = await import("@/app/api/reviews/flags/route");
   const accountRoute = await import("@/app/api/account/route");
   const blockRoute = await import("@/app/api/blocks/[id]/route");
@@ -126,6 +127,8 @@ try {
   const sitePageRoute = await import("@/app/api/sites/[host]/page/route");
   const incomingRoute = await import("@/app/api/reviews/incoming/route");
   const incomingOneRoute = await import("@/app/api/reviews/incoming/[id]/route");
+  const pageNamesRoute = await import("@/app/api/reviews/page-names/route");
+  const storeRoute = await import("@/app/api/sites/[host]/route");
   const mcpData = await import("@/server/mcp/data");
   const design = await import("@/server/design");
   // Public answers are kept by URL (server/response-cache.ts) and the Flows order for five minutes: every look below asks afresh.
@@ -190,11 +193,12 @@ try {
   const refused: number[] = [];
   for (const cookie of [undefined, customer]) {
     refused.push((await incomingRoute.GET(req("/api/reviews/incoming", { cookie }))).status, (await incomingRoute.GET(req("/api/reviews/incoming?summary=1", { cookie }))).status,
-      (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision: "approve-clean", run: gate.run } }))).status,
+      (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision: "approve-pages", ids: [waitingId] } }))).status,
+      (await pageNamesRoute.POST(req("/api/reviews/page-names", { method: "POST", cookie, json: { host: probe.host, url: probe.url, name: "landing" } }))).status,
       (await incomingOneRoute.GET(req(`/api/reviews/incoming/${waitingId}`, { cookie }), ctx({ id: waitingId }))).status,
       (await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${waitingId}`, { method: "PATCH", cookie, json: { decision: "approve" } }), ctx({ id: waitingId }))).status);
   }
-  check("signed out, and signed in without is_staff, every incoming route answers 404 and approves nothing", refused.length === 10 && refused.every((code) => code === 404) && (await statuses()) === statusesBefore, refused.join(" "));
+  check("signed out, and signed in without is_staff, every incoming route answers 404 and approves nothing", refused.length === 12 && refused.every((code) => code === 404) && (await statuses()) === statusesBefore, refused.join(" "));
   res23 = await incomingOneRoute.PATCH(req(`/api/reviews/incoming/${waitingId}`, { method: "PATCH", cookie: staff, json: { decision: "approve" }, headers: { "sec-fetch-site": "cross-site" } }), ctx({ id: waitingId }));
   check("an approval sent from another site is refused", res23.status === 404 && (await statuses()) === statusesBefore, String(res23.status));
 
@@ -272,12 +276,56 @@ try {
   // The clean pile in one go, a store or a run at a time; a page with a finding is left for a person.
   listed23 = await incoming("?pile=clean&limit=50");
   const cleanStore = (listed23.items as Listed[]).find((i) => i.host !== probe.host);
-  let bulk = await (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie: staff, json: { decision: "approve-clean", host: cleanStore?.host } }))).json();
-  check("the clean pages of one store are approved in one go", Boolean(cleanStore) && bulk.approved === cleanStore!.pages.length && bulk.left === 0, JSON.stringify(bulk));
-  bulk = await (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie: staff, json: { decision: "approve-clean", run: gate.run } }))).json();
+  type Bulk = { done: string[]; live: number; retired: number; skipped: { id: string; why: string }[]; code?: string };
+  const bulkOf = async (decision: string, ids: unknown, cookie = staff): Promise<Bulk> =>
+    (await incomingRoute.POST(req("/api/reviews/incoming", { method: "POST", cookie, json: { decision, ids } }))).json();
+  const captureStatus = async (id: string) => (await one<{ s: string }>("SELECT review_status AS s FROM captures WHERE id=$1", [id]))!.s;
+  // The approve window: only the ticked pages, each checked again; what is not clean, or was decided meanwhile, is left and said.
+  const ofStore = cleanStore!.pages.map((p) => p.id);
+  const withFinding = (await incoming("?pile=problems&limit=50")).items[0].pages[0].id as string;
+  let bulk = await bulkOf("approve-pages", [ofStore[0], withFinding, waitingId]);
+  check("the approve window approves the ticked pages only: the store's others wait, a page with a finding and one already approved are left and said",
+    same(bulk.done, [ofStore[0]]) && bulk.live === 1 && bulk.skipped.length === 2 && bulk.skipped.every((x) => x.why.length > 10) && (await captureStatus(withFinding)) === "pending"
+    && (await Promise.all(ofStore.slice(1).map(captureStatus))).every((x) => x === "pending"), JSON.stringify(bulk));
+  const refusedBulk = [await bulkOf("approve-pages", []), await bulkOf("approve-pages", "all"), await bulkOf("approve-pages", Array.from({ length: 41 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`)), await bulkOf("approve-clean", ofStore)];
+  check("no pages, too many at once, and the old approve-all are refused", refusedBulk.every((x) => x.code === "BAD_REQUEST"), JSON.stringify(refusedBulk));
+  // Undo: the caller's own approvals of the last hour, back in Incoming and off the site.
+  const homesSeen = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE live_capture_id IS NOT NULL"))!.n;
+  const liveBefore = await homesSeen();
+  await local.db.query("UPDATE captures SET reviewed_at = now() - interval '2 hours' WHERE id=$1", [waitingId]);
+  let undo = await bulkOf("undo-approve", [ofStore[0], waitingId, withFinding]);
+  check("Undo takes back this person's approval: the page waits again and users do not see it; an older approval and a page never approved are left and said",
+    same(undo.done, [ofStore[0]]) && undo.skipped.length === 2 && (await captureStatus(ofStore[0])) === "pending" && (await captureStatus(waitingId)) === "approved" && (await homesSeen()) === liveBefore - 1, JSON.stringify(undo));
+  bulk = await bulkOf("approve-pages", ofStore);
+  await local.db.query("UPDATE captures SET reviewed_by_id = NULL, reviewed_by = 'someone.else@blimp.test' WHERE id=$1", [ofStore[0]]);
+  undo = await bulkOf("undo-approve", [ofStore[0]]);
+  check("and never someone else's", bulk.done.length === ofStore.length && bulk.skipped.length === 0 && undo.done.length === 0 && undo.skipped.length === 1 && (await captureStatus(ofStore[0])) === "approved", JSON.stringify({ bulk, undo }));
+  const rest = ((await incoming(`?pile=clean&limit=50&run=${encodeURIComponent(gate.run)}`)).items as Listed[]).flatMap((i) => i.pages.map((p) => p.id));
+  let approvedHere = 0;
+  for (let i = 0; i < rest.length; i += 40) approvedHere += (await bulkOf("approve-pages", rest.slice(i, i + 40))).done.length;
   summary23 = await incoming("?summary=1");
-  check("then the clean pages of the whole run; the pages with findings still wait for a person", bulk.approved > 0 && bulk.left === 0 && summary23.clean === 0 && summary23.waiting === summary23.problems
-    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM captures WHERE review_status='approved' AND review_note LIKE 'Approved with the clean pages of %'"))!.n === bulk.approved + cleanStore!.pages.length, JSON.stringify({ bulk, summary23 }));
+  check("then the clean pages of the whole run; the pages with findings still wait for a person", rest.length > 0 && approvedHere === rest.length && summary23.clean === 0 && summary23.waiting === summary23.problems, JSON.stringify({ rest: rest.length, approvedHere, summary23 }));
+
+  // What a page is called (migration 0052): set in Incoming, seen on the store's page and its blocks, kept for the next capture, and given back.
+  const nameIt = async (name: unknown) => pageNamesRoute.POST(req("/api/reviews/page-names", { method: "POST", cookie: staff, json: { host: probe.host, url: probe.url, name } }));
+  const contentVersion = await import("@/server/content-version");
+  const named = async () => {
+    // The store's page is answered from memory until the change is counted: every server reads the count within seconds, this one now.
+    await contentVersion.checkContent((await import("@/server/db")).database());
+    const pages = ((await (await storeRoute.GET(req(`/api/sites/${probe.host}`), ctx({ host: probe.host }))).json()).pages as { url: string; name?: string }[]);
+    const block = await (await blockRoute.GET(req(`/api/blocks/${probe.id}`), ctx({ id: probe.id }))).json();
+    return [pages.find((p) => p.url === probe.url)?.name ?? null, block.pageName ?? null];
+  };
+  const typeOf = (await one<{ type: string }>("SELECT p.type FROM pages p JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2", [probe.host, probe.url]))!.type;
+  const unnamed = await named();
+  const gave = await (await nameIt("landing")).json();
+  const whileNamed = await named();
+  const kept = await one<{ name: string; source: string; was: string | null; set_by: string }>("SELECT n.name, n.source, n.was, n.set_by FROM page_names n JOIN sites s ON s.id=n.site_id WHERE s.host=$1", [probe.host]);
+  const back = await (await nameIt(null)).json();
+  check("a name given in Incoming shows on the store's page and its blocks, is kept with who gave it and what Blimp had said, and can be given back",
+    gave.name === "landing" && gave.source === "person" && same(whileNamed, ["landing", "landing"]) && kept?.source === "person" && kept.was === typeOf && back.source === null && same(await named(), unnamed)
+    && (await one<{ n: number }>("SELECT count(*)::int AS n FROM page_names"))!.n === 0, JSON.stringify({ unnamed, gave, whileNamed, kept, back }));
+  check("a name that is not one of the list is refused", (await nameIt("Landing Page!")).status === 400 && (await nameIt(7)).status === 400);
   check("a bulk approval names no page with a finding", (await one<{ n: number }>(
     "SELECT count(*)::int AS n FROM captures c WHERE c.review_status='approved' AND EXISTS (SELECT 1 FROM blocks b JOIN block_reviews r ON r.block_id=b.id WHERE b.capture_id=c.id AND r.status='open') AND c.id<>$1", [waitingId]))!.n === 0);
   // A person approves the rest page by page (the flags on their blocks stay in the review queue).
@@ -666,6 +714,17 @@ try {
     const learned = async (id: string) => (await learner.loadDecisions(database())).find((d) => d.id === id);
     let retakesNow = await answeredRetakes();
     check("a retake the import answered has no outcome until someone decides the new capture", retakesNow.length > 0 && retakesNow.every((r) => r.outcome === null && r.answer_capture_id === null), JSON.stringify(retakesNow));
+    // "Back from a retake" says how many there are in the harvest run that is picked, like the piles beside it.
+    // A page of another run, waiting too, for as long as this is looked at.
+    const other = (await one<{ id: string; was: string; run: string | null }>("SELECT c.id, c.review_status AS was, c.import_run AS run FROM captures c WHERE c.page_id<>(SELECT page_id FROM captures WHERE id=$1) AND c.review_status='approved' ORDER BY c.id LIMIT 1", [newCapture]))!;
+    await rows("UPDATE captures SET review_status='pending', import_run='another run' WHERE id=$1", [other.id]);
+    const backBy = await incoming("?summary=1");
+    const backLists = await Promise.all(backBy.runs.map(async (r: { run: string }) => (await incoming(`?back=1&run=${encodeURIComponent(r.run)}`)).pages));
+    await rows("UPDATE captures SET review_status=$2, import_run=$3 WHERE id=$1", [other.id, other.was, other.run]);
+    const ofRun = (await one<{ run: string }>("SELECT coalesce(import_run, '') AS run FROM captures WHERE id=$1", [newCapture]))!.run;
+    check("pages back from a retake are counted run by run: each run's count is what its list holds", backBy.runs.length > 1 && JSON.stringify(backLists) === JSON.stringify(backBy.runs.map((r: { retaken: number }) => r.retaken))
+      && backBy.runs.find((r: { run: string }) => r.run === ofRun)?.retaken > 0 && backBy.runs.some((r: { retaken: number }) => r.retaken === 0)
+      && backBy.retaken === backBy.runs.reduce((n: number, r: { retaken: number }) => n + r.retaken, 0), JSON.stringify({ lists: backLists, runs: backBy.runs, ofRun }));
     const turn = await decideCapture(newCapture, { decision: "reject", note: "Not better than what is live" });
     check("rejecting the recapture changes nothing at all", turn.status === "rejected" && /Nothing changed for users/.test(turn.note) && (await liveCapture()) === liveWas && (await pageShows()) === (await blocksOf(liveWas))
       && (await decisions()) === decisionsWas, JSON.stringify(turn));
@@ -1108,17 +1167,37 @@ try {
 
   const pagesOf = (await one<{ n: number }>("SELECT count(*)::int AS n FROM pages WHERE site_id=$1", [otherId]))!.n;
   const waitingRetakes = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1", [other]))!.n;
+  // A block of one page waits for a retake already: the page's own ask is kept beside it (migration 0050).
+  const oneBlock = (await one<{ id: string }>(
+    `SELECT b.id FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
+     WHERE p.site_id=$1 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status IN ('open', 'needs_person') AND r.capture_key->>'host'=$2 AND r.capture_key->>'url'=p.url)
+     ORDER BY p.url, b.block_index LIMIT 1`, [otherId, other]))!;
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: oneBlock.id, action: "retake", issue: "blank" } }));
+  const blockRetake = (await res.json()).review?.id as string;
+  check("a retake of one block is about that block", res.status === 201 && (await one<{ about: string }>("SELECT about FROM block_reviews WHERE id=$1", [blockRetake]))?.about === "block", `${res.status}`);
   const retakesBefore = await waitingRetakes();
+  const pagesAsked = async () => (await one<{ n: number }>("SELECT count(DISTINCT capture_key->>'url')::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND about<>'block' AND capture_key->>'host'=$1", [other]))!.n;
+  const askedBefore = await pagesAsked();
   res = await sitePost({ host: other, action: "retake", issue: "broken-capture", comment: "Half the pages are blank" });
   out = await res.json();
   const siteRetake = out.review?.id as string;
   const asked = await rows<{ scope: string; issue: string; comment: string; block_id: string | null }>("SELECT scope, issue, comment, block_id FROM block_reviews WHERE action='retake' AND status='open' AND issue='whole-site' AND capture_key->>'host'=$1", [other]);
-  check("a site retake asks for every page that is not already waiting, a page retake each", res.status === 201 && out.review.action === "retake" && out.review.status === "applied"
-    && asked.length === pagesOf - retakesBefore && asked.length > 0 && asked.every((r) => r.scope === "page" && /Broken capture: Half the pages are blank/.test(r.comment))
-    && (await waitingRetakes()) === pagesOf && (await siteBlocks(true)) === visibleBefore, `${res.status} ${asked.length} of ${pagesOf}, ${retakesBefore} before`);
+  check("a site retake asks for every page not already asked for, a page retake each, beside a block's own retake", res.status === 201 && out.review.action === "retake" && out.review.status === "applied"
+    && asked.length === pagesOf - askedBefore && asked.length > 0 && asked.every((r) => r.scope === "page" && /Broken capture: Half the pages are blank/.test(r.comment))
+    && (await waitingRetakes()) === retakesBefore + asked.length && (await pagesAsked()) === pagesOf && (await siteBlocks(true)) === visibleBefore, `${res.status} ${asked.length} of ${pagesOf}, ${askedBefore} before`);
   check("asked twice is refused: every page already waits", (await sitePost({ host: other, action: "retake" })).status === 409);
+  // One of them fails in the crawler: no run looks at it again by itself, so asking again must (15 Dec 2026, farfetch.com).
+  const failedPage = (await one<{ url: string }>("UPDATE retake_jobs SET state='failed', note='The capture did not work', finished_at=now() - interval '2 days', updated_at=now() - interval '2 days' WHERE id=(SELECT id FROM retake_jobs WHERE host=$1 AND state='queued' ORDER BY url LIMIT 1) RETURNING url", [other]))!.url;
+  const jobsOf = () => rows<{ state: string }>("SELECT state FROM retake_jobs WHERE host=$1 AND url=$2 ORDER BY requested_at", [other, failedPage]);
+  const standing = (await (await retakesRoute.GET(req("/api/reviews/retakes", { cookie: staff }))).json()) as { jobs: { url: string; state: string; again?: boolean }[] } | null;
+  check("a failed retake is still shown two days later, as one to try again", Boolean(standing?.jobs.some((j) => j.url === failedPage && j.state === "failed" && j.again)), JSON.stringify(standing).slice(0, 200));
+  res = await sitePost({ host: other, action: "retake" });
+  out = await res.json();
+  check("asked again, only the failed page goes back to the crawler, and the answer says so", res.status === 201 && /tries again 1 page whose last retake failed/.test(out.review?.resolutionNote ?? "")
+    && (await jobsOf()).map((j) => j.state).join() === "failed,queued" && (await waitingRetakes()) === retakesBefore + asked.length, `${res.status} ${JSON.stringify(out).slice(0, 300)} ${JSON.stringify(await jobsOf())}`);
   const retakeList = (await run("npm", ["run", "-s", "retakes"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 })).stdout;
-  check("the crawler's list has the site, and the site is in Retakes waiting", retakeList.includes(other) && (await siteCounts()).retakes === 1
+  check("the crawler's list has the site, and the site is in Retakes waiting, each page counted once", retakeList.includes(other) && (await siteCounts()).retakes === 1
     && (await sitePile("retakes")).items.some((i) => i.store.host === other && (i as unknown as { retakes: number }).retakes === pagesOf), retakeList.slice(0, 200));
   res = await sitePatch(siteRetake, { decision: "undo", to: "rejected" });
   check("undo withdraws the retakes it asked for and no others", res.status === 200 && (await waitingRetakes()) === retakesBefore && (await siteCounts()).retakes === 0);
@@ -1163,7 +1242,7 @@ try {
   out = await res.json();
   check("a retake from a page's flag asks for that page alone", res.status === 200 && out.review.action === "retake" && (await waitingRetakes()) === before + 1
     && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'url'=$1", [onePage.url]))!.n === 1
-    && (await siteCounts()).retakes === 0 && /retake of the page/.test(out.review.resolutionNote), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
+    && (await siteCounts()).retakes === 0 && /retake of the full page/.test(out.review.resolutionNote), `${res.status} ${JSON.stringify(out).slice(0, 200)}`);
   check("the same page cannot be asked for twice", (await sitePost({ host: other, page: onePage.url, action: "retake" })).status === 409);
   res = await sitePatch(pageFlag, { decision: "undo", to: "rejected" });
   check("undo withdraws that one retake", res.status === 200 && (await waitingRetakes()) === before);
@@ -1443,7 +1522,7 @@ try {
       && (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n === 0 && !(gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host)
       // A retake waits for the page: this one, or one that was already waiting (then the answer says so).
       && (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE action='retake' AND status='open' AND capture_key->>'host'=$1 AND capture_key->>'url'=$2", [down.host, last.url]))!.n >= 1
-      && /on the crawler's list with your note|a retake of this page was already waiting/.test(take.note),
+      && /on the crawler's list with your note|already waiting for a retake: your note was added to it/.test(take.note),
       JSON.stringify({ status: take.status, note: take.note, live: await liveOf(), wall: (await one<{ n: number }>("SELECT count(*)::int AS n FROM wall_shown WHERE host=$1", [down.host]))!.n,
         inFlows: (gone.items as { store: { host: string } }[]).some((i) => i.store.host === down.host),
         retakes: await rows("SELECT status, comment, reviewer_label FROM block_reviews WHERE action='retake' AND capture_key->>'host'=$1", [down.host]) }));

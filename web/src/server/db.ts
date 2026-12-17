@@ -196,14 +196,17 @@ export function pgArray(values: readonly string[]): string {
  * first page. The server keeps it in memory for ten minutes and drops it at
  * once when an approval, a takedown or a hide changes what visitors see
  * (server/response-cache.ts, server/content-version.ts), since /api/blocks
- * takes the database two seconds or more to build. CloudFront keeps it for a
- * minute, then serves the old copy while it fetches a fresh one from the
- * server, which answers from memory; it had ten minutes, and nothing tells it
- * of a decision, so an approval took that long more to show. The browser keeps
- * it for a minute, so a reload, Back, or switching Web / Mobile and back does
- * not ask again.
+ * takes the database two seconds or more to build. CloudFront and the browser
+ * keep it for a minute between them (the browser counts the age CloudFront
+ * sends), so a reload, Back, or switching Web / Mobile and back does not ask
+ * again, and a decision shows about a minute after it is made.
+ *
+ * No stale-while-revalidate: with a day of it, whoever came back to a page they
+ * had open that day saw the old copy first and the new one only on the load
+ * after. On 15 Dec 2026 a store showed 1 page, right after 12 were approved.
+ * The server answers from memory, so asking it again costs a visitor little.
  */
-export const PUBLIC_CACHE = { "Cache-Control": "public, max-age=60, s-maxage=60, stale-while-revalidate=86400" };
+export const PUBLIC_CACHE = { "Cache-Control": "public, max-age=60, s-maxage=60" };
 
 export function apiError(error: unknown) {
   // Nobody is waiting for this answer, and leaving a tab is no fault worth a log line.

@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 /**
  * PATCH /api/reviews/sites/[id] · staff only. A decision on a waiting site review:
  * `{ decision: "valuable" | "problem" | "not-valuable" | "hide" | "retake" | "dismiss" | "needs_person" | "detail", issue?, note?, comment?, blocks? }`
- * (`blocks`, with "hide": only those blocks of the site, not all of them),
+ * (`blocks`, with "hide": only those blocks of the site, not all of them; `explore`, with "retake": as in POST /api/reviews/sites),
  * or `{ decision: "undo", to: "open" | "rejected" }` to take back the last one.
  */
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {

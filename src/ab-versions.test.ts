@@ -85,6 +85,13 @@ test('a version is pictured only on a page the test certainly runs on', () => {
   assert.equal(runsHere([rule('path', 'equals', '/a'), rule('path', 'equals', '/')], 'https://shop.test/'), true);
   assert.equal(runsHere([rule('path', 'not-contains', 'sale')], 'https://shop.test/collections/sale'), false);
   assert.equal(runsHere([rule('path', 'not-contains', 'sale')], 'https://shop.test/'), true);
+  // Gruns' menu test, 16 Dec 2026: everywhere but under /a/ and on a few pages.
+  const gruns = [rule('path', 'not-starts-with', '/a/'), rule('path', 'not-equals', '/pages/member-homepage'), rule('other', 'equals', '')];
+  assert.equal(runsHere(gruns, 'https://gruns.test/'), true);
+  assert.equal(runsHere(gruns, 'https://gruns.test/a/account/login'), false);
+  assert.equal(runsHere(gruns, 'https://gruns.test/pages/member-homepage'), false);
+  assert.equal(runsHere([rule('path', 'not-ends-with', '-bundle')], 'https://shop.test/products/tea-bundle'), false);
+  assert.equal(runsHere([rule('path', 'not-ends-with', '-bundle')], 'https://shop.test/products/tea'), true);
   // What the address cannot tell is not certain: chosen products, links, patterns.
   assert.equal(runsHere([rule('product', 'equals', 'sock')], 'https://shop.test/products/sock'), false);
   assert.equal(runsHere([rule('query', 'contains', 'utm')], 'https://shop.test/?utm=1'), false);

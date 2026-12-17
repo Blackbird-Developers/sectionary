@@ -37,7 +37,8 @@ export type StoresResponse = Page<Store>;
 /** GET /api/sites/[host] */
 export type SiteProfile = {
   store: Store;
-  pages: { url: string; type: string; title: string | null; capturedAt: string; desktop: string | null; mobile: string | null; blocks: number }[];
+  /** `name`: what the page is when its type does not say ("about", "landing": lib/page-names.ts PAGE_NAMES). Absent when nobody knows more than its type. */
+  pages: { url: string; type: string; name?: string; title: string | null; capturedAt: string; desktop: string | null; mobile: string | null; blocks: number }[];
   captures: { capturedAt: string; pages: number }[];
 };
 
@@ -98,8 +99,12 @@ export type BlockHistory = {
   page: { host: string; url: string; type: string; title: string | null };
   captures: {
     capturedAt: string;
-    /** Full-page screenshot for the block's viewport, when known. */
+    /** Full-page screenshot for the block's viewport, when known: the top slice when the page is stored in slices (see fullPageParts). */
     fullPage: { src: string; w: number; h: number } | null;
+    /** Additive: every slice of the full page, top to bottom, when a tall page is stored as several files. */
+    fullPageParts?: { src: string; w: number; h: number }[];
+    /** Additive: the capture's blocks that move (each with its `clip`), with `top`, where each starts on the page in CSS pixels. */
+    clips?: (Block & { top: number })[];
     block: Block | null;
     /** Block counts that changed against the previous capture (both viewports), when the importer recorded a diff. */
     diff: { added: number; removed: number; changed: number } | null;

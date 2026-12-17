@@ -1,23 +1,27 @@
 "use client";
 
 import Link from "next/link";
+import { LaterRetakes } from "@/components/later-retakes";
 import { BlockQueue } from "@/components/review-queue";
 import { RetakeProgress, useRetakeStatus } from "@/components/retake-watcher";
 import { isActive, shortPage, type RetakeJob } from "@/lib/retake-progress";
 
 /**
- * /review/retakes · step 3 of Blocks (lib/review-steps.ts): every page retake in one place, wherever it was
- * pressed. First the ones on their way in AWS (each with its step, the time left and a bar), then the ones that
- * ended in the last 20 minutes (done ones wait in step 1, failed ones can be tried again), then the retakes that
- * wait in the block queue: those whose tries ran out come first, for a person to give one more try or close.
+ * /review/retakes · the Retakes tile on Review (lib/review-steps.ts): every page retake in one place, wherever it was
+ * pressed. First the ones left for later, with Start all, then the ones on their way in AWS (each with its step, the time left and a bar), then the ones that
+ * failed and wait for Try again, however long ago, then the ones that ended in the last 20 minutes (done ones wait in
+ * Incoming), then the retakes that wait in the block queue: those whose tries ran out come first, for a person to give
+ * one more try or close.
  */
 export function RetakesStep() {
   const status = useRetakeStatus();
   const jobs = status?.jobs ?? [];
   const going = jobs.filter((j) => isActive(j.state));
-  const ended = jobs.filter((j) => !isActive(j.state));
+  const failed = jobs.filter((j) => j.again);
+  const ended = jobs.filter((j) => !isActive(j.state) && !j.again);
   return (
     <div className="flex flex-col gap-6">
+      <LaterRetakes />
       <Section title="On its way in AWS" about="Each runs by itself: queued, captured, uploaded and imported in a few minutes. Nothing to do here.">
         {!status ? (
           <div className="shimmer h-16 rounded-xl border bg-muted" aria-busy />
@@ -27,6 +31,11 @@ export function RetakesStep() {
           <JobList jobs={going} />
         )}
       </Section>
+      {failed.length > 0 && (
+        <Section title="Failed" about="The crawler could not capture these, and nothing tries them again by itself. Press Try again, or open the page’s retake below and press K to close it: a store that refuses the crawler will refuse it again.">
+          <JobList jobs={failed} />
+        </Section>
+      )}
       {ended.length > 0 && (
         <Section
           title="Done lately"
@@ -34,16 +43,16 @@ export function RetakesStep() {
             <>
               Ended in the last 20 minutes. A done one waits in{" "}
               <Link href="/review/incoming" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-                step 1, Incoming
+                Incoming
               </Link>
-              ; a failed one can be tried again.
+              .
             </>
           }
         >
           <JobList jobs={ended} />
         </Section>
       )}
-      <Section title="Retakes waiting" about="Pages whose 2 tries did not fix them come first: R gives one more try, K closes it. The rest are waiting for the crawler.">
+      <Section title="Retakes waiting" about="Pages whose 2 tries did not fix them come first: R gives one more try, K closes it. The rest are with the crawler, or failed: those say so.">
         <BlockQueue screen="retakes" />
       </Section>
     </div>

@@ -6,6 +6,7 @@
 //   5. the A/B tests pass: no request it makes is one these rules would refuse
 import { BOT_NAME, BOT_TOKEN, Politeness, botUserAgent, DESKTOP_BASE_UA, robotsParser, type Lane, type Verdict } from './polite.js';
 import { observeStore } from './ab-observe.js';
+import { AB_PRODUCT_LIMITS } from './ab-products.js';
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = '') {
@@ -88,7 +89,9 @@ const livePass = new Watched();
 const zoo = await observeStore(livePass, { host: 'myzoobox.com', platform: 'shopify' });
 const verdicts = await Promise.all(livePass.asked.map((u) => livePass.allowed(u)));
 console.log(`live tests pass on myzoobox.com: ${zoo?.status}${zoo?.reason ? ` (${zoo.reason})` : ''}, asked ${livePass.asked.join(' then ')}`);
-check('tests pass: at most two requests for one store', livePass.asked.length >= 1 && livePass.asked.length <= 2, `${livePass.asked.length}`);
+// Plus, only when a test runs on chosen products, up to two pages of the store's product list (src/ab-products.ts).
+const lists = livePass.asked.filter((u) => /\/products\.json\?/.test(u)).length;
+check('tests pass: at most two requests for one store, and its product list only as far as the limit', livePass.asked.length - lists >= 1 && livePass.asked.length - lists <= 2 && lists <= AB_PRODUCT_LIMITS.lists, `${livePass.asked.length - lists} + ${lists}`);
 check('tests pass: every request it made is one the rules allow', verdicts.every((v) => v.ok));
 check('tests pass: the record keeps no storefront token', !/storefrontToken/i.test(JSON.stringify(zoo)));
 

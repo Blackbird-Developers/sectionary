@@ -41,6 +41,9 @@ export async function GET(request: Request) {
  * already waiting when there is one). A verdict is the judgement, and only a record. `action`:
  * "hide" takes the site's blocks off the wall (all of them, or only the ids in `blocks`), "retake"
  * sends every page to the crawler, "show" brings a hidden site back. Either closes the waiting flag.
+ * `explore` with "retake" (not with `page`): "more" | "landing" | "whole" retakes the home page and has the crawler
+ * capture the shop pages, landing pages or both that it links to and the site does not have yet; "pages" (or none)
+ * is the ordinary retake of every page it has.
  */
 export async function POST(request: Request) {
   try {
