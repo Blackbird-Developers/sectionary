@@ -216,6 +216,11 @@ async function proxy(): Promise<http.Server> {
       return;
     }
     asked.push({ method: req.method ?? '', url: u.href, mobile: /Mobile/.test(String(req.headers['user-agent'] ?? '')), page: /text\/html/.test(String(req.headers.accept ?? '')) });
+    // A store that moved: every page of its old address opens on the new one.
+    if (u.hostname === 'old.test') {
+      res.writeHead(301, { location: `${ORIGIN}${u.pathname}${u.search}` }).end();
+      return;
+    }
     if (u.hostname === 'shop.test') {
       res.writeHead(u.pathname === '/favicon.ico' ? 404 : 200, { 'content-type': 'text/html; charset=utf-8' }).end(u.pathname === '/favicon.ico' ? '' : site.html);
       return;
@@ -239,18 +244,18 @@ async function proxy(): Promise<http.Server> {
 
 // ---- One capture ----
 
-const polite = new Politeness({ ownSites: ['shop.test'] });
+const polite = new Politeness({ ownSites: ['shop.test', 'old.test'] });
 /** A pinned page the crawler asked for: one that names a version. A page the store's script opens afterwards does not (the tool takes igTg out first). */
 const pinned = (a: Asked) => a.page && a.url.includes('igTg=');
 
-async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[] }) {
+async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[]; host?: string }) {
   site = { html: opts.html ?? STORE, script: toolScript(opts.exps, opts.variant) };
   const out = path.join(DIR, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60));
   const run = opts.run ?? new PinRun(8);
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: opts.host ?? 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
   const from = asked.length;
   const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin, pages: opts.pages });
-  const dir = path.join(out, 'shop.test', r.slug);
+  const dir = path.join(out, opts.host ?? 'shop.test', r.slug);
   const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => 'null')) as Manifest | null;
   const mine = asked.slice(from);
   return { r, run, dir, manifest, versions: manifest?.abVersions ?? [], navigations: mine.filter(pinned), asked: mine, said: r.lines.filter((l) => /A\/B/.test(l)).map((l) => l.trim()).join(' | ') };
@@ -548,6 +553,24 @@ async function main(): Promise<void> {
         && files.every((n) => n > 1000) && a.width === 1440 && a.kind === 'redirect' && tool === 1 && c.r.pinnedVisits === 2 && /2 page\(s\) of 2 versions \(redirect\)/.test(c.said)
         && t.manifest?.abPages?.filter((p) => p.file).length === 2 && views === 1 && !c.run.stopped;
       note(name, ok, `${(c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`).join(', ')} · the tool's script asked for ${tool} time(s) · ${c.said} · template: ${t.said}`);
+    }
+    {
+      // Cocofloss, 16 Dec 2026: the store moved, and every page of the address Blimp knows opens on the new one.
+      const name = 'a store that moved to another address: each version page pictured there';
+      const base = { name: 'Test', toolType: 'theme', preview: false, audience: { countries: [], excludedCountries: [], devices: [], rules: [] } };
+      const floss: AbExperiment = {
+        ...base, id: 'exp-floss', type: 'theme', pages: [{ on: 'path', match: 'equals', value: '/products/floss' }],
+        variations: [
+          { id: 'exp-floss-a', name: 'Control', control: true, share: 50, changes: [{ kind: 'template', template: 'product', view: null }] },
+          { id: 'exp-floss-b', name: 'Refresh', control: false, share: 50, changes: [{ kind: 'template', template: 'product', view: 'refresh' }] },
+        ],
+      };
+      const c = await capture(browser, name, { url: 'http://old.test/products/floss', host: 'old.test', exps: [TEXT_TEST()], variant: { widget: 'none' }, pin: [], pages: [floss] });
+      const shown = (c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`);
+      const ok = c.manifest?.abPages?.length === 2 && c.manifest.abPages.every((p) => p.file && !p.error)
+        && c.manifest.abPages[0].url === `${ORIGIN}/products/floss` && c.manifest.abPages[1].url === `${ORIGIN}/products/floss?view=refresh`
+        && c.asked.filter((x) => x.page && x.url.startsWith('http://old.test/')).length === 1 && !c.run.stopped;
+      note(name, ok, `${shown.join(', ')} · ${c.said}`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them

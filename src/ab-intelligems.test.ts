@@ -165,12 +165,16 @@ test('what a variation changes: classes, edits, redirects, and code that is not 
         { priority: 2, action: 'assignVariation', variationId: 'v4', expression: [{ query: { type: 'landingPage', key: '', value: '/sale', filter: 'contains' } }] },
       ] },
     ],
-    experiencePageTargeting: [{ experienceId: 'e2', expression: [{ query: { type: 'urlPath', value: '/products/', filter: 'startsWith' } }] }],
+    experiencePageTargeting: [
+      { experienceId: 'e1', expression: [{ query: { type: 'urlPath', value: '/a/', filter: 'doesNotStartWith' } }] }, // Gruns, 16 Dec 2026
+      { experienceId: 'e2', expression: [{ query: { type: 'urlPath', value: '/products/', filter: 'startsWith' } }] },
+    ],
     exclusionGroups: [],
   })}\`);`;
   const r = readIntelligems({ script, scriptUrl: 'https://cdn.intelligems.io/esm/x/bundle.js' });
   assert.ok(r);
   assert.deepEqual(r.experiments.map((e) => [e.id, e.type, e.preview]), [['e1', 'content', true], ['e2', 'redirect', false]], 'the personalization is not a test');
+  assert.deepEqual(r.experiments[0].pages, [{ on: 'path', match: 'not-starts-with', value: '/a/' }]);
   const [e1, e2] = r.experiments;
   assert.deepEqual(e1.audience.countries, [], 'everyone else takes part too, so the country filter limits nobody');
   assert.deepEqual(e1.variations[1].changes, [

@@ -46,7 +46,7 @@ export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
  * board, a share link, a direct link or the MCP, whatever the rest of the query says. An old block id is followed
  * to the block now in its place with replacementFor. Staff screens that work on waiting captures use anyBlockJoins.
  */
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id`;
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id`;
 /**
  * Every approved capture, the replaced ones too. Only for records that are history on purpose and show no block
  * picture of a replaced capture: the pictures Blimp made of A/B test versions (server/ab-tests.ts).

@@ -1,4 +1,4 @@
-// The A/B tests review at /review/ab (migrations 0043, 0049), on the app's database. Staff only: the page and the
+// The A/B tests review at /review/ab (migrations 0043, 0049, 0051), on the app's database. Staff only: the page and the
 // routes check before calling anything here. What it reads and writes is in server/ab-review-store.ts.
 //
 // Reviewers' pictures are kept in their own private bucket (AB_PICTURES_BUCKET, ops/aws/ab-pictures-setup.sh), never
@@ -7,7 +7,7 @@
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { hasDatabase } from "@/server/blocks";
 import { database } from "@/server/db";
-import { abAnswerIn, abPictureFileIn, abPictureIn, abReviewListIn, abUndoIn, type AbReviewer } from "@/server/ab-review-store";
+import { abAgainIn, abAnswerIn, abPictureFileIn, abPictureIn, abReviewListIn, abStartLaterIn, abUndoIn, type AbReviewer } from "@/server/ab-review-store";
 import { AbReviewError, countsOf, type AbReviewCounts, type AbReviewList } from "@/lib/ab-review";
 
 const EMPTY: AbReviewList = { stores: [], counts: countsOf([]) };
@@ -33,6 +33,12 @@ export const abReviewCounts = async (): Promise<AbReviewCounts> => (await abRevi
 export const answerAbTest = (by: AbReviewer, input: Record<string, unknown>) => database().begin((tx) => abAnswerIn(tx, by, input));
 
 export const undoAbAnswer = (by: AbReviewer, id: unknown) => database().begin((tx) => abUndoIn(tx, by, id));
+
+/** Picture an answer again, now or later (migration 0051). */
+export const againAbAnswer = (by: AbReviewer, input: { id: unknown; when: unknown }) => database().begin((tx) => abAgainIn(tx, by, input));
+
+/** Start all: every answer left for later is queued now. */
+export const startLaterAbAnswers = () => database().begin((tx) => abStartLaterIn(tx));
 
 /** Keeps one picture: into the bucket, then written down. */
 export const keepAbPicture = (by: AbReviewer, input: { testId: unknown; versionId: unknown; bytes: Uint8Array }) =>

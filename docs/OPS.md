@@ -127,3 +127,30 @@ What sending needs, in order:
 5. **The privacy page.** It still describes the waitlist ("we email you once,
    when your invite is ready"). Before the first email goes out, it says what
    following stores keeps and sends, and how to stop it.
+
+## My day
+
+The review team's daily list (`/review/day`, migration 0056), off unless
+`REVIEW_DAY` is `on`.
+
+- **Turning it on.** Apply migration 0056 before the deploy, add the people to
+  `review_people`, then set `REVIEW_DAY=on` on the web task. There is no
+  schedule to set up: the web servers make the list themselves
+  (`web/src/server/review-day-daily.ts`).
+- **Who settles disagreements.** One person with `can_settle` in
+  `review_people`. They may have every other permission too (migration 0057),
+  and settle a disagreement they are part of, since nobody else can. When two
+  ratings are two tiers or more apart, the store goes on their My day and they
+  get an email (`web/src/server/review-day-notice.ts`), sent as the app's other
+  emails are, so it needs `EMAIL_SENDING=ses`. Their score decides. With nobody
+  chosen, a disagreement waits and the team's view says so.
+- **When it runs.** Every half hour on weekdays from 06:00 to 20:00, Belgrade
+  time. The first run makes the day's list, the others only fill gaps. The log
+  says `[review day]` with how many tasks were given out.
+- **Days off.** Weekends, 25 to 28 December 2026 and 1 to 4 January 2027, written
+  in `DAYS_OFF` (`web/src/server/review-day-store.ts`). Any other day off is
+  added there. My day does not know about one person's leave: set `active` to
+  false in `review_people` and what they had goes to others.
+- **Times.** Review times are deleted after 12 months, the decisions stay. This
+  runs only while `REVIEW_DAY` is `on`: after turning it off for good, delete
+  what is left in `review_time` by hand.

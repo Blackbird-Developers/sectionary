@@ -8,6 +8,11 @@
 // CSS pixels never asks for that many. (Chrome has a second limit at 16,384 pixels, where some shots start again from
 // the top of the page; parts stay far below that one too.)
 //
+// A shot asked for right after another may come too early as well: the browser is still putting the page back from the
+// last one, and hands over the next part before it has painted it, nearly all in the page's colour. Measured on 16 Dec
+// 2026 in Chromium: 37 of 108 parts with three pages at once, none after a pause of two frames (betweenShots). Chrome,
+// which the crawler uses in AWS, gave none in 288 either way.
+//
 // The parts are cut where a block begins when one begins near enough, so something that moves between two shots (a
 // ticker, a countdown) is whole in one of them.
 //
@@ -63,6 +68,14 @@ export function moved(a: { height: number; places: Record<string, Place> }, b: {
   return Object.entries(a.places).some(([ref, p]) => !b.places[ref] || Math.abs(b.places[ref].top - p.top) > 2);
 }
 
+/** Lets the page draw two frames, so it is back from the last shot before the next. Never waits long: a page may have stopped its own frames. */
+async function betweenShots(page: Page): Promise<void> {
+  const frames = page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))).catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([frames, new Promise<void>((done) => { timer = setTimeout(done, 500); })]);
+  clearTimeout(timer);
+}
+
 let joining: Promise<unknown> = Promise.resolve();
 
 export type PagePicture = {
@@ -90,6 +103,7 @@ export async function takePagePicture(
     const shots: OverlayOptions[] = [];
     try {
       for (const p of partsOf(height, Object.values(at.places).map((b) => b.top))) {
+        await betweenShots(page);
         // Moving parts stand still at their start, as in the blocks' own pictures, so two shots of one ticker meet.
         const input = await page.screenshot({ fullPage: true, type: 'png', animations: 'disabled', clip: { x: 0, y: p.top, width: o.width, height: p.height } });
         shots.push({ input, left: 0, top: Math.round(p.top * o.scale) });

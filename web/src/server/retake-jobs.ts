@@ -28,6 +28,13 @@ export const RECENT_MINUTES = 20;
 /** A run that has not written its heartbeat for this long has stopped. */
 export const STALE_SECONDS = 180;
 
+/**
+ * The tables a run and its jobs are in: page retakes (migration 0035) and A/B pictures (migration 0051,
+ * server/ab-jobs.ts) keep their runs the same way, so what opens, follows and closes a run takes either.
+ */
+export type RunTables = { runs: "retake_runs" | "ab_picture_runs"; jobs: "retake_jobs" | "ab_picture_jobs"; what: string; unfinished: string };
+export const RETAKE_TABLES: RunTables = { runs: "retake_runs", jobs: "retake_jobs", what: "The retake run", unfinished: "The retake run ended before this page was done." };
+
 const COLUMNS = "id, host, url, state, attempt, recipe, note, capture_id, requested_at, started_at, eta_at, finished_at, updated_at";
 
 function jobOf(r: postgres.Row): RetakeJob {
@@ -130,54 +137,54 @@ export async function retryFailed(q: Q, host: string, url: string | undefined, b
 export type RunRow = { id: string; status: string; taskArn: string | null; startedAt: string; heartbeatAt: string };
 
 /** The unfinished run, if there is one. */
-export async function liveRun(q: Q): Promise<RunRow | null> {
-  const [r] = await q`SELECT id, status, task_arn, started_at, heartbeat_at FROM retake_runs WHERE finished_at IS NULL LIMIT 1`;
+export async function liveRun(q: Q, t: RunTables = RETAKE_TABLES): Promise<RunRow | null> {
+  const [r] = await q`SELECT id, status, task_arn, started_at, heartbeat_at FROM ${q(t.runs)} WHERE finished_at IS NULL LIMIT 1`;
   return r ? { id: r.id as string, status: r.status as string, taskArn: (r.task_arn as string | null) ?? null, startedAt: iso(r.started_at)!, heartbeatAt: iso(r.heartbeat_at)! } : null;
 }
 
 /** Opens a run. Null when another is unfinished: there is one at a time. */
-export async function openRun(q: Q, note: string | null = null): Promise<string | null> {
-  const rows = await q`INSERT INTO retake_runs (note) VALUES (${note}) ON CONFLICT DO NOTHING RETURNING id`;
+export async function openRun(q: Q, note: string | null = null, t: RunTables = RETAKE_TABLES): Promise<string | null> {
+  const rows = await q`INSERT INTO ${q(t.runs)} (note) VALUES (${note}) ON CONFLICT DO NOTHING RETURNING id`;
   return (rows[0]?.id as string | undefined) ?? null;
 }
 
 /** The task the run is, once ECS has given it an ARN. */
-export async function setRunTask(q: Q, runId: string, taskArn: string): Promise<void> {
-  await q`UPDATE retake_runs SET task_arn = ${taskArn} WHERE id = ${runId}`;
+export async function setRunTask(q: Q, runId: string, taskArn: string, t: RunTables = RETAKE_TABLES): Promise<void> {
+  await q`UPDATE ${q(t.runs)} SET task_arn = ${taskArn} WHERE id = ${runId}`;
 }
 
 /** The run is alive: its heartbeat, and 'running' once it has started. False when the run was closed meanwhile. */
-export async function heartbeat(q: Q, runId: string, running = true): Promise<boolean> {
-  const rows = await q`UPDATE retake_runs SET heartbeat_at = now(), status = CASE WHEN ${running} THEN 'running' ELSE status END
+export async function heartbeat(q: Q, runId: string, running = true, t: RunTables = RETAKE_TABLES): Promise<boolean> {
+  const rows = await q`UPDATE ${q(t.runs)} SET heartbeat_at = now(), status = CASE WHEN ${running} THEN 'running' ELSE status END
     WHERE id = ${runId} AND finished_at IS NULL RETURNING id`;
   return rows.length > 0;
 }
 
 /** Ends a run, and with it every job of it that has not ended: they fail, saying why. */
-export async function finishRun(q: Q, runId: string, status: "done" | "failed", note: string | null = null): Promise<void> {
-  await q`UPDATE retake_runs SET status = ${status}, note = coalesce(${note}, note), finished_at = now(), heartbeat_at = now()
+export async function finishRun(q: Q, runId: string, status: "done" | "failed", note: string | null = null, t: RunTables = RETAKE_TABLES): Promise<void> {
+  await q`UPDATE ${q(t.runs)} SET status = ${status}, note = coalesce(${note}, note), finished_at = now(), heartbeat_at = now()
     WHERE id = ${runId} AND finished_at IS NULL`;
-  await q`UPDATE retake_jobs SET state = 'failed', note = coalesce(note, ${note ?? "The retake run ended before this page was done."}),
+  await q`UPDATE ${q(t.jobs)} SET state = 'failed', note = coalesce(note, ${note ?? t.unfinished}),
       finished_at = now(), updated_at = now()
     WHERE run_id = ${runId} AND state NOT IN ('done', 'failed')`;
 }
 
 /** Closes the runs that stopped answering (no heartbeat for STALE_SECONDS). Returns how many. */
-export async function closeStaleRuns(q: Q, seconds = STALE_SECONDS): Promise<number> {
-  const stale = await q`SELECT id FROM retake_runs WHERE finished_at IS NULL AND heartbeat_at < now() - make_interval(secs => ${seconds})`;
-  for (const r of stale) await finishRun(q, r.id as string, "failed", "The retake run stopped answering. Press Try again.");
+export async function closeStaleRuns(q: Q, seconds = STALE_SECONDS, t: RunTables = RETAKE_TABLES): Promise<number> {
+  const stale = await q`SELECT id FROM ${q(t.runs)} WHERE finished_at IS NULL AND heartbeat_at < now() - make_interval(secs => ${seconds})`;
+  for (const r of stale) await finishRun(q, r.id as string, "failed", `${t.what} stopped answering. Press Try again.`, t);
   return stale.length;
 }
 
 /** How many jobs wait for a run. */
-export async function queuedCount(q: Q): Promise<number> {
-  const [r] = await q`SELECT count(*)::int AS n FROM retake_jobs WHERE state = 'queued'`;
+export async function queuedCount(q: Q, t: RunTables = RETAKE_TABLES): Promise<number> {
+  const [r] = await q`SELECT count(*)::int AS n FROM ${q(t.jobs)} WHERE state = 'queued'`;
   return (r?.n as number) ?? 0;
 }
 
 /** Says something on every queued job (the crawler could not be started, say), without changing its state. */
-export async function noteQueued(q: Q, note: string | null): Promise<void> {
-  await q`UPDATE retake_jobs SET note = ${note}, updated_at = now() WHERE state = 'queued' AND note IS DISTINCT FROM ${note}`;
+export async function noteQueued(q: Q, note: string | null, t: RunTables = RETAKE_TABLES): Promise<void> {
+  await q`UPDATE ${q(t.jobs)} SET note = ${note}, updated_at = now() WHERE state = 'queued' AND note IS DISTINCT FROM ${note}`;
 }
 
 /** The run takes every queued job: they are starting, with the estimate given. Oldest first. */
