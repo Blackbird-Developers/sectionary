@@ -28,6 +28,10 @@ export const DAY_SECONDS = (sql: Sql, who: postgres.PendingQuery<postgres.Row[]>
 /** The pictures a store is judged on, as one short value. */
 const EVIDENCE = (sql: Sql, siteId: string) => sql`(SELECT md5(coalesce(string_agg(p.live_capture_id::text, ',' ORDER BY p.live_capture_id), '')) FROM pages p WHERE p.site_id=${siteId} AND p.live_capture_id IS NOT NULL)`;
 
+/** A store with a page users see that nobody has reviewed: the Unreviewed pile's own rule (site-reviews.ts). */
+const UNREVIEWED = (sql: Sql, siteId: postgres.PendingQuery<postgres.Row[]>) => sql`(EXISTS (SELECT 1 FROM pages g WHERE g.site_id=${siteId} AND g.live_capture_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=${siteId} AND r.page_url IS NULL AND r.status<>'rejected'))`;
+
 const LABELS: Record<DayTaskKind, string> = { site: "Is this store worth having?", design: "Rate the design", second: "Rate the design", settle: "Settle a disagreement" };
 const SCREENS: Record<DayTaskKind, string> = { site: "/review/sites?source=unreviewed", design: "/review/design?source=rate", second: "/review/design?source=second", settle: "/review/design?source=settle" };
 
@@ -127,11 +131,24 @@ async function decided(tx: Sql, by: string, siteId: string, kind: DayTaskKind, d
   await touch(tx, by, dateOf(done));
 }
 
+/** Holds a store's row. Not FOR UPDATE: saving a review already shares the row, so two people judging one store at once would each wait for the other. */
+const hold = (tx: Sql, siteId: string) => tx`SELECT 1 FROM sites WHERE id=${siteId} FOR NO KEY UPDATE`;
+
 /** A person said what a store is worth, in the transaction that saves it. */
 export async function afterVerdict(tx: Sql, by: string, siteId: string, reviewId: string): Promise<void> {
-  await tx`SELECT 1 FROM sites WHERE id=${siteId} FOR UPDATE`;
+  await hold(tx, siteId);
   await decided(tx, by, siteId, "site", reviewId);
   await nextFor(tx, siteId, by);
+}
+
+/**
+ * A person hid a store or sent it for a retake, in the transaction that saves it. They looked at it and said what it needs,
+ * so a task to judge it is done: the store has left the pile it opens. With no such task there is nothing to count.
+ */
+export async function afterAction(tx: Sql, by: string, siteId: string, reviewId: string): Promise<void> {
+  await hold(tx, siteId);
+  const [task] = await tx`SELECT 1 FROM review_tasks t WHERE t.site_id=${siteId} AND t.kind='site' AND ${OPEN(tx)}`;
+  if (task) await decided(tx, by, siteId, "site", reviewId);
 }
 
 /**
@@ -147,7 +164,7 @@ export async function afterRating(tx: Sql, by: string, siteId: string, rating: {
 
 /** A decision was taken back: its task opens again for the same person today, its time kept, and what followed from it is worked out again. */
 export async function afterUndo(tx: Sql, by: string, siteId: string, decisionId: string): Promise<void> {
-  await tx`SELECT 1 FROM sites WHERE id=${siteId} FOR UPDATE`;
+  await hold(tx, siteId);
   const [task] = await tx`SELECT t.id, t.kind, t.user_id, t.work_date::text AS day FROM review_tasks t WHERE t.decision_id=${decisionId} AND t.status='done' FOR UPDATE`;
   if (task) {
     const [other] = await tx`SELECT 1 FROM review_tasks t WHERE t.site_id=${siteId} AND t.kind=${task.kind} AND ${OPEN(tx)}`;
@@ -176,6 +193,9 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
   const left = await tx`SELECT t.site_id, t.kind FROM review_tasks t JOIN users u ON u.id=t.user_id LEFT JOIN review_people p ON p.user_id=t.user_id
     WHERE ${OPEN(tx)} AND (p.active IS NOT TRUE OR NOT u.is_staff)`;
   for (const t of left) await replace(tx, t.site_id as string, [t.kind as DayTaskKind], "Its reviewer no longer takes part");
+  // A store to judge that has left the unreviewed pile some other way (someone flagged it, its pages went): its link would open nothing.
+  const gone = await tx`SELECT t.site_id FROM review_tasks t WHERE ${OPEN(tx)} AND t.kind='site' AND NOT ${UNREVIEWED(tx, tx`t.site_id`)}`;
+  for (const t of gone) await replace(tx, t.site_id as string, ["site"], "It no longer waits to be judged");
   const before = await tx`SELECT t.id, t.user_id, t.work_date::text AS day FROM review_tasks t WHERE ${OPEN(tx)} AND t.work_date < ${date} AND t.user_id IS NOT NULL ORDER BY t.id`;
   for (const t of before) {
     await tx`UPDATE review_tasks SET work_date=${date} WHERE id=${t.id}`;
@@ -198,8 +218,7 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
     for (const p of people.filter((x) => (x.room as number) > round)) {
       const [t] = await tx`INSERT INTO review_tasks (user_id, kind, site_id, work_date, first_date)
         SELECT ${p.user_id}, 'site', s.id, ${date}, ${date} FROM sites s
-        WHERE EXISTS (SELECT 1 FROM pages g WHERE g.site_id=s.id AND g.live_capture_id IS NOT NULL)
-          AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id AND r.page_url IS NULL AND r.status<>'rejected')
+        WHERE ${UNREVIEWED(tx, tx`s.id`)}
           AND NOT EXISTS (SELECT 1 FROM review_tasks t WHERE t.site_id=s.id AND t.kind='site' AND ${OPEN(tx)})
         ORDER BY s.rank NULLS LAST, s.host LIMIT 1 ON CONFLICT DO NOTHING RETURNING id`;
       if (!t) return { date: date as string, given: (await given()) - start, carried: before.length, settle };

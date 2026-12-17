@@ -6,7 +6,7 @@ import { NAMED, rowName } from "@/server/page-named";
 import { contentChanged } from "@/server/content-version";
 import { failedRetakes, retryFailed } from "@/server/retake-jobs";
 import { ReviewError, type Reviewer } from "@/server/reviews";
-import { afterUndo, afterVerdict, dayOn } from "@/server/review-day-store";
+import { afterAction, afterUndo, afterVerdict, dayOn } from "@/server/review-day-store";
 import {
   cleanSiteReview, EXPLORE_WORDS, hiddenReason, isRetakeExplore, isSiteAction, isSiteIssue, isSiteVerdict, joinExplore, SITE_PICK, siteIssueLabel, siteVerdictLabel, WHOLE_SITE,
   type CaptureKey, type RetakeExplore, type ReviewStatus, type SiteAction, type SiteReviewRecord, type SiteVerdict,
@@ -289,7 +289,7 @@ export async function createSiteReview(by: Reviewer, input: Record<string, unkno
       : await tx`INSERT INTO site_reviews (site_id, host, page_url, reviewer_kind, reviewer_id, reviewer_label, verdict, action, made_reviews, issue, comment, status, resolved_by, resolved_by_id, resolved_at, resolution_note)
           VALUES (${found.id}, ${found.host}, ${page}, ${by.kind}, ${idOf(by)}, ${by.label}, ${clean.verdict}, ${did ? (action as string) : null}, ${pgArray(did?.made ?? [])}::uuid[], ${clean.issue}, ${clean.comment},
             'applied', ${by.label}, ${idOf(by)}, now(), ${note}) RETURNING *`;
-    if (dayOn() && clean.verdict && by.kind === "person") await afterVerdict(tx, by.id, found.id, row.id as string);
+    if (dayOn() && by.kind === "person" && !page) await (clean.verdict ? afterVerdict : afterAction)(tx, by.id, found.id, row.id as string);
     return { review: toSiteReview(row), flagged: false, hidden: await hiddenNow(sql, tx, found.host) };
   });
   if (wall) contentChanged(sql);
@@ -345,7 +345,7 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
       const to: ReviewStatus = input.to === "open" ? "open" : "rejected";
       if (row.status === "applied") wall = await undoMade(tx, row, by);
       const undone = await close(to, to === "open" ? null : `Undone by ${by.label}.`, to === "open" ? sql`, verdict=NULL, action=NULL, made_reviews='{}'` : sql``);
-      if (dayOn() && row.status === "applied" && row.verdict && row.site_id && by.kind === "person") await afterUndo(tx, by.id, row.site_id as string, id);
+      if (dayOn() && row.status === "applied" && (row.verdict || (isSiteAction(row.action) && !row.page_url)) && row.site_id && by.kind === "person") await afterUndo(tx, by.id, row.site_id as string, id);
       return answer(undone);
     }
     if (row.status !== "open" && row.status !== "needs_person") throw new ReviewError("This review has already been decided.", 409, "ALREADY_DECIDED");
@@ -372,7 +372,9 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
       if (explore && row.page_url) await homeOnly(tx, row.site_id as string, row.page_url as string);
       const did = await act(sql, tx, { id: row.site_id as string, host }, by, decision, issue, note ?? ((row.comment as string | null) ?? null), pickedBlocks(input.blocks), (row.page_url as string | null) ?? null, explore, input.retake === "later");
       wall = decision === "hide";
-      return answer(await close("applied", note ? `${did.note} ${note}` : did.note, sql`, action=${decision}, made_reviews=${pgArray(did.made)}::uuid[], issue=${issue}`));
+      const acted = await close("applied", note ? `${did.note} ${note}` : did.note, sql`, action=${decision}, made_reviews=${pgArray(did.made)}::uuid[], issue=${issue}`);
+      if (dayOn() && by.kind === "person" && !row.page_url) await afterAction(tx, by.id, row.site_id as string, id);
+      return answer(acted);
     }
     if (decision === "dismiss") return answer(await close("rejected", note ?? "Flag dismissed."));
     if (decision === "needs_person") {

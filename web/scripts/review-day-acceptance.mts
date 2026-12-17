@@ -200,6 +200,22 @@ try {
   check("what was left comes first the next day, with the day it is from, and does not add to the day's stores", unfinished > 0 && carried.length === unfinished && next.carried >= unfinished
     && (await mine(alex)).tasks.filter((x) => x.label === "Is this store worth having?").length === 2, { unfinished, next, carried });
 
+  // ---------------------------------------------------------------- a store hidden, sent for a retake or flagged
+  const toJudge = async () => open(await mine(alex)).filter((x) => x.label === "Is this store worth having?");
+  const [again1, hide1] = await toJudge();
+  await act(alex, again1.id, "start");
+  const retake = await read(await sites.POST(req(alex, "/api/reviews/sites", { host: again1.host, action: "retake", retake: "later", issue: "broken-capture" })));
+  const retaken = (await mine(alex)).tasks.find((x) => x.id === again1.id);
+  check("a retake finishes the task and stops its clock", retake.status === 201 && retaken?.status === "done" && !retaken.running, retake.body);
+  await read(await site.PATCH(req(alex, `/api/reviews/sites/${retake.body.review.id}`, { decision: "undo" }, "PATCH"), { params: Promise.resolve({ id: retake.body.review.id }) }));
+  check("taken back, the task opens again", (await toJudge()).some((x) => x.id === again1.id));
+  const hidden = await read(await sites.POST(req(alex, "/api/reviews/sites", { host: hide1.host, action: "hide" })));
+  check("so does hiding it", hidden.status === 201 && !(await toJudge()).some((x) => x.id === hide1.id) && (await mine(alex)).tasks.find((x) => x.id === hide1.id)?.status === "done", hidden.body);
+  const flagged = await read(await sites.POST(req(sam, "/api/reviews/sites", { host: again1.host, issue: "broken-capture" })));
+  await plan();
+  const replaced = await toJudge();
+  check("a store someone else flagged leaves the list, and another takes its place", flagged.status === 201 && flagged.body.flagged === true && replaced.length === 1 && replaced[0].host !== again1.host, replaced);
+
   // ---------------------------------------------------------------- nobody free to settle
   const active = async (on: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET active=$2 WHERE user_id=$1", [jo.id, on]); await q("SET ROLE sectionary_app"); };
   await active(false);
