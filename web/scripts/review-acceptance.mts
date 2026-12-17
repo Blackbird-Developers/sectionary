@@ -59,6 +59,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { startLocalDb } from "../../platform/src/local-db.ts";
+import { acceptanceReport } from "./acceptance-report.mts";
 
 const run = promisify(execFile);
 const here = import.meta.dirname;
@@ -69,11 +70,8 @@ const local = await startLocalDb();
 // run by hand where it is checked, never by a timer in the middle of another section.
 Object.assign(process.env, { DATABASE_URL: local.url, DATABASE_POOL_MAX: "1", PLAN_GATES: "off", AUTH_ENCRYPTION_KEY: "acceptance-key", DESIGN_REBUILD_DELAY_MS: "3600000" });
 
-let failed = 0;
-const check = (name: string, ok: boolean, detail = "") => {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail && !ok ? `  (${detail})` : ""}`);
-  if (!ok) failed++;
-};
+// The log names each part as it starts, and its end lists every failed check under its part (scripts/acceptance-report.mts).
+const { startPart, check, crashed, finish } = acceptanceReport("review");
 const rows = async <T,>(text: string, params: unknown[] = []) => (await local.db.query<T>(text, params)).rows;
 const one = async <T,>(text: string, params: unknown[] = []) => (await rows<T>(text, params))[0];
 
@@ -85,6 +83,7 @@ try {
   check("fixtures imported", before!.blocks > 20 && before!.pages > 2, JSON.stringify(before));
 
   // ------------------------------------------------------------ 1. schema
+  startPart("1. schema");
   const cols = await rows<{ table_name: string; column_name: string }>(
     "SELECT table_name, column_name FROM information_schema.columns WHERE (table_name='users' AND column_name='is_staff') OR table_name='block_reviews'");
   check("migration 22: users.is_staff and block_reviews", cols.some((c) => c.column_name === "is_staff") && ["capture_key", "status", "resolution_note", "applied_blocks", "checks"].every((n) => cols.some((c) => c.column_name === n)));
@@ -120,6 +119,7 @@ try {
   await local.db.query("UPDATE users SET is_staff=true WHERE email='reviewer@blimp.test'");
 
   // ------------------------------------------------------------ 23. incoming approval (brief section 8, migration 26)
+  startPart("23. incoming approval (brief section 8, migration 26)");
   // Before anything else: the fixtures were only imported, so nothing of them may be visible anywhere.
   const blocksRoute = await import("@/app/api/blocks/route");
   const sitesRoute23 = await import("@/app/api/sites/route");
@@ -384,6 +384,7 @@ try {
   check("a rule's flag hides nothing and opens no retake", atImport.hidden === 0);
 
   // ------------------------------------------------------------ 2. only staff
+  startPart("2. only staff");
   const hide = { blockId: a.id, action: "hide", issue: "low-value", comment: "A bare line of text" };
   for (const [who, cookie] of [["signed out", undefined], ["a customer", customer]] as const) {
     const answers = [
@@ -403,6 +404,7 @@ try {
   check("a write from another site is refused, staff cookie or not", res.status === 404 && !(await hidden(a.id)), String(res.status));
 
   // ------------------------------------------------------------ 3. a hide
+  startPart("3. a hide");
   const onWall = async (id: string) => {
     await local.db.query("SELECT refresh_wall_shown()");
     return Boolean(await one("SELECT 1 FROM wall_shown WHERE id=$1", [id]));
@@ -417,6 +419,7 @@ try {
   check("the block carries the reason hide-blocks --status reads", reason === "review: low-value: A bare line of text", reason);
 
   // ------------------------------------------------------------ 4. still opens
+  startPart("4. still opens");
   res = await blockRoute.GET(req(`/api/blocks/${wallBlock}`), ctx({ id: wallBlock }));
   check("a hidden block still opens by its link", res.status === 200 && (await res.json()).id === wallBlock, String(res.status));
   const board = await (await boardsRoute.POST(req("/api/boards", { method: "POST", cookie: customer, json: { name: "Saved before the hide" } }))).json();
@@ -426,6 +429,7 @@ try {
   check("a block saved on a board is still on it, with its picture, after it is hidden", (await hidden(b.id)) && saved.items?.length === 1 && saved.items[0].block?.id === b.id && Boolean(saved.items[0].block?.src), JSON.stringify(saved).slice(0, 200));
 
   // ------------------------------------------------------------ 5. a page fault opens a retake
+  startPart("5. a page fault opens a retake");
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: c.id, action: "hide", issue: "blank" } }));
   out = await res.json();
   check("hiding a blank block opens a page retake without being asked", res.status === 201 && out.retake?.action === "retake" && out.retake.status === "open" && out.retake.scope === "page"
@@ -437,6 +441,7 @@ try {
   }
 
   // ------------------------------------------------------------ 6. bring back
+  startPart("6. bring back");
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: wallBlock, action: "keep" } }));
   out = await res.json();
   const closed = await one<{ status: string; resolution_note: string }>("SELECT status, resolution_note FROM block_reviews WHERE action='hide' AND block_id=$1", [wallBlock]);
@@ -445,6 +450,7 @@ try {
   check("the wall shows it again", await onWall(wallBlock));
 
   // ------------------------------------------------------------ 7. flag, decide, undo
+  startPart("7. flag, decide, undo");
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: d.id, action: "hide", issue: "duplicate", apply: false } }));
   const flag = (await res.json()).review;
   check("a flag waits: open, block untouched", res.status === 201 && flag.status === "open" && !(await hidden(d.id)));
@@ -465,6 +471,7 @@ try {
   check("needs_person asks for a reason", res.status === 400);
 
   // ------------------------------------------------------------ 8. bad input
+  startPart("8. bad input");
   const bad = async (json: unknown) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).status;
   check("refused: other without a comment, an unknown issue, no issue, retag, an unknown block",
     (await bad({ blockId: a.id, action: "hide", issue: "other" })) === 400 && (await bad({ blockId: a.id, action: "hide", issue: "ugly" })) === 400
@@ -472,6 +479,7 @@ try {
     && (await bad({ blockId: "00000000-0000-4000-8000-00000000dead", action: "hide", issue: "sliver" })) === 404 && !(await hidden(a.id)));
 
   // ------------------------------------------------------------ 9. a section, once
+  startPart("9. a section, once");
   const repeated = await one<{ id: string; section: string; viewport: string; n: number }>(
     `SELECT (array_agg(b.id ORDER BY b.id))[1] AS id, regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '') AS section, b.viewport, count(*)::int AS n
      FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
@@ -491,6 +499,7 @@ try {
   } else check("a store with a repeated section in the fixtures", false);
 
   // ------------------------------------------------------------ 10. the last block of a store
+  startPart("10. the last block of a store");
   const other = (await one<{ id: string; host: string }>("SELECT id, host FROM sites WHERE id<>$1 ORDER BY host LIMIT 1", [store.id]))!;
   const last = (await one<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 ORDER BY b.id LIMIT 1", [other.id]))!.id;
   await local.db.query("UPDATE blocks SET wall_hidden=true WHERE id<>$1 AND capture_id IN (SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id WHERE p.site_id=$2)", [last, other.id]);
@@ -502,6 +511,7 @@ try {
   check("confirmed, it is done and the override is on the record", res.status === 201 && (await hidden(last)) && out.review.checks.some((k: { code: string; overridden?: boolean }) => k.code === "empties-store" && k.overridden === true));
 
   // ------------------------------------------------------------ 11. the queue and My reviews
+  startPart("11. the queue and My reviews");
   const queue = async (query: string) => (await queueRoute.GET(req(`/api/reviews/queue?${query}`, { cookie: staff }))).json();
   // The numbers on the pills come from their own request.
   const counts = async () => (await queue("counts=1")).counts as Record<string, number>;
@@ -535,6 +545,7 @@ try {
   check("a block's history: hidden, then brought back", history.hidden === false && history.items.length === 2 && history.items[0].review.action === "keep" && history.items[1].review.action === "hide");
 
   // ------------------------------------------------------------ 12. the script, on the same table
+  startPart("12. the script, on the same table");
   const third = (await one<{ id: string }>("SELECT id FROM sites WHERE id NOT IN ($1, $2) ORDER BY host LIMIT 1", [store.id, other.id]))!;
   const [x, y, w] = await rows<{ id: string; url: string }>(
     "SELECT b.id, p.url FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 AND b.viewport='mobile' ORDER BY p.url, b.block_index LIMIT 3", [third.id]);
@@ -577,6 +588,7 @@ try {
     && (await one<{ status: string }>("SELECT status FROM block_reviews WHERE reviewer_label='acceptance-agent' AND block_id=$1 AND action='hide'", [x.id]))?.status === "rejected");
 
   // ------------------------------------------------------------ 13. a type corrected by hand
+  startPart("13. a type corrected by hand");
   const used = new Set([a.id, b.id, c.id, d.id, wallBlock, samePage?.id]);
   const e = blocks.filter((k) => !used.has(k.id)).at(-1)!;
   const tagging = async (id: string) => (await one<{ block_type: string | null; tags: string[]; tag_source: string; locked: boolean }>(
@@ -620,10 +632,12 @@ try {
   check("a customer cannot correct a type", res.status === 404 && (await tagging(e.id)).block_type === "faq");
 
   // ------------------------------------------------------------ 14. nothing leaves its page
+  startPart("14. nothing leaves its page");
   const after = await one<{ blocks: number; pages: number }>("SELECT (SELECT count(*)::int FROM blocks) AS blocks, (SELECT count(*)::int FROM pages) AS pages");
   check("no block was deleted or moved on its page by any of this", after!.blocks === before!.blocks && after!.pages === before!.pages && (await layout()) === pageLayout);
 
   // ------------------------------------------------------------ 15. retakes reach the crawler, and a new capture answers them
+  startPart("15. retakes reach the crawler, and a new capture answers them");
   said = await script2("retakes");
   const waitingFor = await rows<{ host: string; url: string }>("SELECT DISTINCT capture_key->>'host' AS host, capture_key->>'url' AS url FROM block_reviews WHERE action='retake' AND status='open'");
   // Page by page, each with its try and recipe (migration 0030): the plan goes to the crawler as a file, not a list of stores.
@@ -686,6 +700,7 @@ try {
     check("and only that page's: the other retakes still wait", others!.n > 0, String(others?.n));
 
     // ---------------------------------------------------------- 23b. a recapture of a live page waits (brief section 8)
+    startPart("23b. a recapture of a live page waits (brief section 8)");
     const pageKey = [store.host, c.url];
     const review0 = async (id: string) => (await one<{ block_id: string }>("SELECT block_id FROM block_reviews WHERE id=$1", [id]))!;
     const newCapture = (await one<{ id: string }>("SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 AND c.review_status='pending'", pageKey))!.id;
@@ -776,6 +791,7 @@ try {
       && r.resolution_note.endsWith("The new capture was approved: the retake worked.")) && readRetake?.outcome === "worked" && !readRetake.outcomeNote, JSON.stringify({ retakesNow, readRetake }));
 
     // ---------------------------------------------------------- 16. reviews survive the recapture
+    startPart("16. reviews survive the recapture");
     const fresh = await rows<PageBlock>(
       `SELECT b.id, b.viewport, b.block_index FROM blocks b WHERE b.capture_id=(SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
          WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1)`, [store.host, c.url]);
@@ -830,6 +846,7 @@ try {
   } else check("a fixture manifest for the page with a retake", false, c.url);
 
   // ------------------------------------------------------------ 17. an agent, through the MCP (brief section 5)
+  startPart("17. an agent, through the MCP (brief section 5)");
   // The real /api/mcp route, in process, with the official client: its key check, plan gate and rate limits included.
   // Plain JSON-RPC over the route's own handler: what any MCP client sends, with no client library in the way.
   const apiKeys = await import("@/server/api-keys");
@@ -937,9 +954,12 @@ try {
   // In a block of their own: the names below are free to repeat the ones above.
   {
   // ------------------------------------------------------------ 18. one press, what is wrong added later, and marked parts
+  startPart("18. one press, what is wrong added later, and marked parts");
   // One block each from three pages with no retake waiting: a page takes one retake at a time, and two of these ask for one.
+  // Only from the capture each page shows, as on the wall: the MCP hands an agent no block of a replaced capture, and one
+  // picked by chance (the pages come in id order, and ids are random) made the examples check below fail now and then.
   const fresh = await rows<{ id: string; width: number; height: number }>(
-    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
      WHERE NOT b.wall_hidden AND b.viewport='desktop'
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR b.id=ANY(r.applied_blocks))
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=s.host AND r.capture_key->>'url'=p.url)
@@ -1003,9 +1023,14 @@ try {
     && part.box.y === 0.66 && part.pixels.width === fresh[0].width && part.pixels.top === Math.round(0.66 * fresh[0].height) && /part 1:/.test(example.text), example.text.slice(0, 300));
   const examples = await staffAgent.call("blimp_review_examples", { with_regions: true });
   const mine = examples.data?.items?.find((i: { review: { id: string } }) => i.review.id === pressed);
-  check("the examples tool hands an agent what a person decided, with the block and the marked parts", !examples.isError && Boolean(mine) && mine.outcome === "hidden from the wall"
-    && mine.block?.id === fresh[0].id && mine.review.regions[0].note === banner.note
-    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"), examples.text.slice(0, 300));
+  // One check for each thing the agent is handed, so a failure says which one it was.
+  check("the examples tool hands an agent what a person decided", !examples.isError && Boolean(mine), examples.text.slice(0, 600));
+  check("and what came of it: hidden from the wall", mine?.outcome === "hidden from the wall", String(mine?.outcome));
+  check("with the block it was about", mine?.block?.id === fresh[0].id, `${JSON.stringify(mine?.block ?? null).slice(0, 200)}, not ${fresh[0].id}`);
+  check("and the part the person marked", mine?.review.regions[0]?.note === banner.note, JSON.stringify(mine?.review.regions ?? null).slice(0, 300));
+  check("and only reviews a person decided, each with a part marked", Boolean(examples.data?.items?.length)
+    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"),
+    JSON.stringify(examples.data?.items?.map((i: { review: { id: string; status: string; regions: unknown[] } }) => [i.review.id, i.review.status, i.review.regions.length]) ?? null));
   const popups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "overlay" });
   const noBlankPopups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "blank" });
   check("examples can be asked for by the kind of part and its fault, on one part", !popups.isError && popups.data.items.some((i: { review: { id: string } }) => i.review.id === pressed)
@@ -1018,6 +1043,7 @@ try {
   check("nothing in these sections deleted a block or moved one", (await layout()) === (await layout()) && (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE id=ANY($1::uuid[])", [fresh.map((f) => f.id)]))!.n === 3);
 
   // ------------------------------------------------------------ 19. sites
+  startPart("19. sites");
   const sitesRoute = await import("@/app/api/reviews/sites/route");
   const siteRoute = await import("@/app/api/reviews/sites/[id]/route");
   const siteQueueRoute = await import("@/app/api/reviews/sites/queue/route");
@@ -1095,6 +1121,7 @@ try {
     && (await one<{ n: number }>("SELECT count(*)::int AS n FROM sites"))!.n === sitesBefore);
 
   // ------------------------------------------------------------ 20. a whole site: hide from the wall, bring back, retake
+  startPart("20. a whole site: hide from the wall, bring back, retake");
   {
   // The store, other than the one worked on above, with the most blocks still on the wall.
   const { host: other, id: otherId } = (await one<{ host: string; id: string }>(
@@ -1203,6 +1230,7 @@ try {
   check("undo withdraws the retakes it asked for and no others", res.status === 200 && (await waitingRetakes()) === retakesBefore && (await siteCounts()).retakes === 0);
 
   // ------------------------------------------------------------ 21. one page of a site
+  startPart("21. one page of a site");
   const onePage = (await one<{ url: string; n: number }>(
     `SELECT p.url, count(*)::int AS n FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
      WHERE p.site_id=$1 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)
@@ -1249,6 +1277,7 @@ try {
   }
   }
   // ------------------------------------------------------------ 22. the capture rules, and the small gaps
+  startPart("22. the capture rules, and the small gaps");
   {
     const post = async (json: unknown) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).json();
     const patch = async (id: string, json: unknown) => (await reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }))).json();
@@ -1491,6 +1520,7 @@ try {
   }
 
   // ------------------------------------------------------------ 24. taking a live page down (brief sections 8 and 9)
+  startPart("24. taking a live page down (brief sections 8 and 9)");
   // A store with two pages users see, each with one approved capture: nothing to fall back to.
   const down = (await one<{ host: string; site_id: string }>(
     `SELECT s.host, s.id AS site_id FROM sites s JOIN pages p ON p.site_id=s.id AND p.live_capture_id IS NOT NULL
@@ -1534,6 +1564,7 @@ try {
   }
 
   // ------------------------------------------------------------ 25. a hidden block is never recommended as similar (MCP)
+  startPart("25. a hidden block is never recommended as similar (MCP)");
   // A live block whose kind of section is live in at least two other stores, so one of them can be hidden and another still found.
   const SECTION = (b: string) => `regexp_replace(coalesce(${b}.block_type, ${b}.type_hint), '-part$', '')`;
   const likeOf = await one<{ id: string }>(
@@ -1554,6 +1585,7 @@ try {
   }
 
   // ------------------------------------------------------------ 26. tries that did not work go to a person (migration 0030)
+  startPart("26. tries that did not work go to a person (migration 0030)");
   // A page nobody has reviewed: its first two retakes go to the crawler; when the captures that answered both were
   // turned down, the third waits for a person, who sends it back for one more try (undone, it waits again). The plan
   // then hands the crawler that try, with everything that waits or looks again, and records it on the retake.
@@ -1619,6 +1651,7 @@ try {
     }
   }
   // ------------------------------------------------------------ 27. an approval replaces the page everywhere (migration 0045)
+  startPart("27. an approval replaces the page everywhere (migration 0045)");
   // After the blurred Moon Juice recapture was approved, the old capture's review block still opened by its link, from
   // boards and through the MCP. A live page is captured again under another address of the same page (a locale prefix,
   // then a query string as well), and approved: none of the old capture's blocks reach anyone but staff; old links follow
@@ -1761,11 +1794,9 @@ try {
     }
   }
 } catch (error) {
-  console.error(error);
-  failed++;
+  crashed(error);
 } finally {
   await local.stop();
 }
 
-console.log(failed ? `\n${failed} check(s) failed` : "\nAll review checks passed");
-process.exit(failed ? 1 : 0);
+process.exit(finish());
