@@ -956,8 +956,10 @@ try {
   // ------------------------------------------------------------ 18. one press, what is wrong added later, and marked parts
   startPart("18. one press, what is wrong added later, and marked parts");
   // One block each from three pages with no retake waiting: a page takes one retake at a time, and two of these ask for one.
+  // Only from the capture each page shows, as on the wall: the MCP hands an agent no block of a replaced capture, and one
+  // picked by chance (the pages come in id order, and ids are random) made the examples check below fail now and then.
   const fresh = await rows<{ id: string; width: number; height: number }>(
-    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
      WHERE NOT b.wall_hidden AND b.viewport='desktop'
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR b.id=ANY(r.applied_blocks))
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=s.host AND r.capture_key->>'url'=p.url)
@@ -1021,9 +1023,14 @@ try {
     && part.box.y === 0.66 && part.pixels.width === fresh[0].width && part.pixels.top === Math.round(0.66 * fresh[0].height) && /part 1:/.test(example.text), example.text.slice(0, 300));
   const examples = await staffAgent.call("blimp_review_examples", { with_regions: true });
   const mine = examples.data?.items?.find((i: { review: { id: string } }) => i.review.id === pressed);
-  check("the examples tool hands an agent what a person decided, with the block and the marked parts", !examples.isError && Boolean(mine) && mine.outcome === "hidden from the wall"
-    && mine.block?.id === fresh[0].id && mine.review.regions[0].note === banner.note
-    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"), examples.text.slice(0, 300));
+  // One check for each thing the agent is handed, so a failure says which one it was.
+  check("the examples tool hands an agent what a person decided", !examples.isError && Boolean(mine), examples.text.slice(0, 600));
+  check("and what came of it: hidden from the wall", mine?.outcome === "hidden from the wall", String(mine?.outcome));
+  check("with the block it was about", mine?.block?.id === fresh[0].id, `${JSON.stringify(mine?.block ?? null).slice(0, 200)}, not ${fresh[0].id}`);
+  check("and the part the person marked", mine?.review.regions[0]?.note === banner.note, JSON.stringify(mine?.review.regions ?? null).slice(0, 300));
+  check("and only reviews a person decided, each with a part marked", Boolean(examples.data?.items?.length)
+    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"),
+    JSON.stringify(examples.data?.items?.map((i: { review: { id: string; status: string; regions: unknown[] } }) => [i.review.id, i.review.status, i.review.regions.length]) ?? null));
   const popups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "overlay" });
   const noBlankPopups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "blank" });
   check("examples can be asked for by the kind of part and its fault, on one part", !popups.isError && popups.data.items.some((i: { review: { id: string } }) => i.review.id === pressed)
