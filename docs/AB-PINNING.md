@@ -200,7 +200,8 @@ width is captured as usual.
 - **Tests whose versions are other pages.** A redirect, a template or a theme
   test changes no block: each version is another page (`src/ab-page-versions.ts`,
   Ben, 9 December 2026). With `--pin`, such a test is asked for on the page it
-  runs on (a redirect's "from" page, the home page for its template or theme),
+  runs on (a redirect's "from" page, the home page for its theme or the home
+  page's template, the page its rules name for any other template),
   and after each width of that capture every version's page is opened by its
   own address (the page itself, the redirect's destination, the page with
   Shopify's `?view=<template>`, or with Shopify's theme preview), each in a
@@ -215,9 +216,11 @@ width is captured as usual.
   is pictured only where a store allows them. Only the store's own addresses
   (its host, its subdomains, the host its home page lands on); a page that
   answers with an error or sends the browser on is not pictured. A template is
-  pictured only for the home page, the one page its kind names; a page or
-  product template runs on the pages that use it, which nothing read so far
-  says. The visits count against the store's eight a day, and one such test a
+  pictured on the home page for the home page's template, and for a page or
+  product template on the first page of its kind its rules name exactly: for a
+  test on chosen products, the first of them whose page the tests pass found
+  in the store's product list (`src/ab-products.ts`, cocofloss, 14 December
+  2026). Otherwise it is not pictured. The visits count against the store's eight a day, and one such test a
   page, on a page with no pinned test. Never in a survey.
 - **People blurred.** Reviewers' names and photos, faces in testimonial and
   gallery sections and embedded posts are blurred in a pinned page before its
@@ -239,7 +242,11 @@ Review → **A/B tests** (`/review/ab`, staff only) lists every live test of the
 stores we have, store by store. Each test says in short what it changes (the
 version's description, else its changes in our words), where it runs, and links
 to see each version: the tool's preview link on the test's page, a redirect's
-own pages, a theme's preview or the home page's template. Price, shipping and
+own pages or a theme's preview. A template test's links are the tool's preview
+link too, on the home page for its template or on the page its rules name (a
+chosen product's): a plain `?view=` link is undone by the tool's script, which
+keeps the visitor in the version it dealt them, so both links showed one page
+(cocofloss, 14 December 2026). Price, shipping and
 offer tests show greyed out and are never pictured. The reviewer answers **Can
 picture** (the page, and where on it in their own words), **Can't picture** (no
 visible change, only in the cart or checkout, needs a login, something else) or
@@ -270,6 +277,9 @@ pictures only those tests, each on the page its answer gives
   are classes is captured plainly. The answer's words, a few at a time ("95%
   would recommend"), are hints to which block is the test's, beside the test's
   own (holdsHint). Copying a few words that show in the changed part helps most.
+- A test whose versions are other pages (a redirect) is pictured page by page,
+  as with `--pin` (`src/ab-page-versions.ts`), from the page the test runs on,
+  whatever page the answer gave. Its visits count as pinned visits.
 - An answer gets its own tries on its page: two, once a day, counted from when
   it was given, even where guessing had given up. Changing the answer starts
   afresh. A try that a failed safety check cut short is not counted against
@@ -278,10 +288,87 @@ pictures only those tests, each on the page its answer gives
 - A failed safety check still stops pinning for the rest of the run; the tests
   it kept from being visited get their try back (notReallyTried).
 
-In AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json`,
+The review starts this by itself, now or in the night (docs/CRAWLER-AWS.md,
+"A/B pictures"). By hand, in AWS: `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes`,
 then the `image-process` and `import` it prints for the pages it kept.
 
 Next: the learner reads the answers and their words.
+
+#### The card, the part and the pictures (14 Dec 2026)
+
+Ben asked for a review that is clearer and that lets him show the crawler where
+the change is. Each card now has a plain label (Redirect, Whole pages, Page
+change, Nothing visible), and "Can picture" asks three things:
+
+1. **The page.** The test's own page when it names one; otherwise the store's
+   pages Blimp has, product pages first when the test points there, or another
+   page by its address. Never the home page standing in for every page.
+2. **The part (optional).** The page's parts as Blimp captured them, web or
+   mobile, top to bottom: the reviewer clicks the one that changes. The server
+   keeps it by its place (`ab_test_reviews.part`, migration 0049): the section's
+   id when the store gives one, its type, its order and where it starts (never
+   its words), from Blimp's own part, never from the browser. The crawler
+   finds it again by the id, else the same type nearest the same place at the
+   width it was clicked at (`src/ab-pin-visit.ts` placeOfPart), pictures it
+   first on every visit and chooses it, whatever the reading says.
+3. **Pictures (optional).** Up to two screenshots of each version, pasted,
+   dropped or picked. They go through the web app
+   (`POST /api/reviews/ab/pictures`: PNG, JPEG or WebP by their bytes, at most
+   5 MB) to the private bucket `sectionary-ab-pictures-944851228389`, listed in
+   `ab_review_pictures`; staff see them through `/api/reviews/ab/pictures/<id>`.
+   With `ANTHROPIC_API_KEY` (in AWS: `CRAWLER_ANTHROPIC` on) the crawler fetches
+   them and Claude (`src/ab-claude.ts`) finds the part from them when none was
+   clicked and nothing reads as changed, and checks Blimp's pictures of each
+   version show what the reviewer's do. On "no-match" nothing is kept.
+   `--no-claude` turns this off. Claude is asked only about answered tests that
+   have pictures.
+
+Each ledger line of an asked run names the answer (`answer`) and Claude's check
+(`check`). `npm run ab-outcomes` (platform) keeps them in `ab_answer_runs`, once
+each, and the card shows the newest: waiting, pictured, or missed with the
+reason in plain words, **Fix it** and **Try again**. The piles are To answer,
+Waiting, Missed, Pictured, Can't picture, All live and Finished.
+
+Before the first use, once, in CloudShell: `bash ops/aws/ab-pictures-setup.sh --check`,
+then without `--check`. It makes the bucket and lets the web app's task role
+put and read pictures, and the crawler's read them.
+
+#### Tests that cannot show (broken on the store)
+
+A text or image edit names the part of the page it changes by CSS selectors,
+and a text edit names the text it looks for there. When the store changes its
+page after the test was made, the selectors can match nothing, and then the
+test changes nothing: the tool still splits its shoppers, but every one sees
+the same page. A new theme does this, because Shopify gives every section a new
+id. actandacre's three "New - Bullet Points" tests aimed at
+`#ia-block-template--19339902287971__...`, a section id of the store's September
+theme, and its November and December themes renamed it. A person looking for the
+change found none (Ben, 11 Dec 2026).
+
+With `--pin`, the capture looks for those parts on the page it has just
+captured, at each width, before any pinned visit (`src/ab-targets.ts`):
+
+- Where every part of every version is missing, that width gets no pinned
+  visit, and the capture says "the part of the page the test changes is not on
+  it". The ledger line keeps what was found (`target`: a key of what the test
+  aims at, and `gone` when it was missing at every width captured).
+- Only what can be told for sure counts. A test with a script, styles, a
+  redirect, or an edit that hides or removes something is never called broken.
+  A text edit's part counts as there when its old text or its new text is (the
+  capture is dealt a version like any shopper). A selector the browser cannot
+  read leaves the part unknown.
+- A broken test's looks are not tries, so it is never given up for them. It is
+  left alone for 7 days (`AB_TARGET_RECHECK_DAYS`), or until the store edits it
+  (the key changes), then looked for again (`brokenFor`).
+- `npm run ab-broken -- --ledger ../data/ab-captures.jsonl` (platform) turns the
+  newest finding of each live test into Blimp's own answer on /review/ab:
+  "Can't picture", signed Blimp, saying the part could not be found. It never
+  goes over a person's "Can picture". When a later look finds the part, it takes
+  back its own answer.
+
+A part that only appears once something is pressed (a cart drawer, say) is not
+on the captured page either, so the answer says Blimp could not find the part,
+and a person who can see the change presses Change.
 
 ## Our ordinary captures
 

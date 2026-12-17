@@ -18,12 +18,15 @@
     "boards:acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/boards-acceptance.mts",
     "review:acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/review-acceptance.mts",
     "removal:acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/removal-acceptance.mts",
+    "review-day:acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/review-day-acceptance.mts",
+    "review-day:demo": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/review-day-demo.mts",
     "people:acceptance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/people-acceptance.mts",
     "mcp:eval": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/mcp-eval.mts",
     "follow-emails": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/follow-emails.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.127.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-sesv2": "^3.1187.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "class-variance-authority": "^0.7.1",

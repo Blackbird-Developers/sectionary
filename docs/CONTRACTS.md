@@ -211,7 +211,14 @@ The crawler has no database, so recipes reach it in two files, both
   then 2 after one that did not work), `why` in words, the `recipe`, and the
   page retakes (`block_reviews` ids) the try answers. The platform records
   each try and its recipe on those retakes (`block_reviews.attempt` and
-  `.recipe`, migration 0030).
+  `.recipe`, migration 0030). A home page's try that also looks for new pages
+  (a site retake's reach) carries `explore` (`more`, `landing` or `whole`),
+  `known` (the store's page addresses, never captured again) and
+  `knownTemplates` (its collection and product pages' templates, as
+  `shopify:<id>` from the section ids its blocks keep), so the crawler takes
+  no new collection or product built on one of them (src/discover.ts). On a
+  store whose pages name no template the crawler compares how the new pages are
+  built, with each other and with a few of the `known` ones, read again as HTML.
 - A recipe book (`RecipeBook`), written by `npm run recipes -- --out FILE` and
   read by `npm run crawl -- --recipes FILE`: each store's recipe for every page
   (`pageType` null) and per page type, the page type's on top. It never holds
@@ -239,6 +246,16 @@ present: the wall reserves the block's aspect ratio before the image loads.
 - `GET /api/blocks` with `BlocksQuery` returns `BlocksResponse`.
 - `GET /api/stores` with `StoresQuery` returns `StoresResponse`.
 - `GET /api/sites/[host]` returns `SiteProfile`.
+
+A page's optional `name` (`SiteProfile.pages`) and a block's optional
+`pageName` say what the page is when its type is only `page` or `other`, or
+when a person has named it: `about`, `how-it-works`, `faq`, `legal` and so on.
+The list is `PAGE_NAMES` in `web/src/lib/page-names.ts`. Both are absent when
+nobody knows more than the type. `type` and `pageType` are unchanged, and the
+`page` filter goes by them.
+
+Public lists are cached for a minute (`max-age=60, s-maxage=60`) and never
+served older than that.
 
 Cursor pagination everywhere (`Page<T>`): an opaque `cursor` in, `nextCursor`
 or null out, plus `total`. Multi-value filters are comma-separated
@@ -395,7 +412,11 @@ These come later, with the work that needs them:
 From the A/B test tracking brief (AB-01 to AB-05). The tests pass
 (`src/ab-pass.ts`) reads each store's home page and, when that page loads a
 testing tool we can read, the tool's configuration file: two requests through
-`src/polite.ts`, nothing else. It writes one `AbObservation` per store per
+`src/polite.ts`, and, only when a test runs on chosen products, up to two pages
+of the store's public product list (`src/ab-products.ts`), nothing else. Such a
+test's `product` page rule then becomes a `path` rule equal to each chosen
+product's page (`/products/<handle>`); a test none of whose products the list
+names keeps its `product` rule. It writes one `AbObservation` per store per
 day, as a line of `data/ab-tests/<YYYY-MM-DD>.jsonl` (UTC day). The importer
 (`platform/src/ab-import.ts`) turns the lines into the `ab_observations`,
 `ab_experiments` and `ab_variations` tables (migration 0033). A new file and

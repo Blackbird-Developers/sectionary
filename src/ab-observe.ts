@@ -1,11 +1,14 @@
 // One store, read once (A/B test tracking brief, AB-03): its home page and, when that page
 // loads a testing tool we read, the tool's script. Two plain requests, both through
-// src/polite.ts (robots.txt, pacing, the block list), and nothing else. No browser: nothing
+// src/polite.ts (robots.txt, pacing, the block list), and, only when a test runs on chosen
+// products, the store's public product list to find their pages (src/ab-products.ts, at most
+// two more). Nothing else. No browser: nothing
 // on the page runs and nothing is pressed, so the visit is never put into the store's
 // experiment (Intelligems assigns visitors in their own browser) and cannot skew it.
-// The bot page says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 0.9).
+// The bot page says the crawler does this (docs/bot-page.md; released together, BOT_VERSION 0.9; the product list, 1.1).
 import type { AbObservation } from '../web/src/contracts/ab-tests.js';
 import { findIntelligemsScript, readIntelligems } from './ab-intelligems.js';
+import { chosenProductPages } from './ab-products.js';
 import { testingToolsIn } from './ab-tools.js';
 import { hostOf, laneFor, PoliteError, type Politeness } from './polite.js';
 
@@ -79,5 +82,6 @@ export async function observeStore(polite: Politeness, store: Store, now: () => 
   const reading = readIntelligems({ script: body, scriptUrl, html });
   // A tool that stops publishing its configuration (brief, risks: "Tools can close the door") shows up here.
   if (!reading) return { ...base, status: 'unreadable', reason: 'no configuration in the Intelligems script', pageUrl, toolsSeen };
-  return { ...base, status: 'ok', pageUrl, toolsSeen, reading };
+  // A test on chosen products: their pages, from the product list of the site the home page landed on.
+  return { ...base, status: 'ok', pageUrl, toolsSeen, reading: await chosenProductPages(polite, new URL(pageUrl).origin, reading, laneFor(store.platform)) };
 }

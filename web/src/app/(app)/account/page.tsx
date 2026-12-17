@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { currentUser, safeNext } from "@/server/auth";
+import { currentUser, safeNext, sessionsOf } from "@/server/auth";
+import { NAME_MAX, onboardingAnswers, type SessionUser } from "@/server/accounts";
 import { authConfigured } from "@/server/supabase-auth";
 import { accessOf, can, freeDailyViews, inTrial, priceIds, viewLimit } from "@/server/plans";
 import { listApiKeys, MAX_KEYS } from "@/server/api-keys";
@@ -11,12 +12,17 @@ import { pendingSetupSecret, recoveryCodesLeft } from "@/server/two-step";
 import { TwoStepCard } from "@/components/two-step-card";
 import { FollowEmailCard } from "@/components/following-tests";
 import { viewsToday } from "@/server/views";
-import { openBillingPortal, signOutAction, signOutEverywhereAction } from "./actions";
+import { openBillingPortal, signOutAction } from "./actions";
 import { SignInForm, TermsNote } from "@/components/sign-in-form";
 import { PlanPicker } from "@/components/plan-picker";
 import { DeleteAccountCard } from "@/components/delete-account-card";
 import { liveSubscription } from "@/server/account-deletion";
 import { Button } from "@/components/ui/button";
+import { AccountTabs } from "@/components/account-tabs";
+import { InterestsCard, ProfileCard } from "@/components/profile-card";
+import { SessionsCard } from "@/components/sessions-card";
+import { accountTabFor } from "@/lib/account-tabs";
+import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Account" };
 export const dynamic = "force-dynamic";
@@ -35,7 +41,21 @@ const SIGN_IN_NOTE: Record<string, string> = {
   failed: "Google sign-in didn't finish. Try again, or use your email.",
 };
 
-/** SEC-27 sign-in and the account; SEC-28 plan and billing. */
+const row = "flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-baseline sm:gap-4";
+const term = "text-[13px] font-medium sm:w-32 sm:shrink-0";
+
+/** A read that must not take the page down with it (a table from a migration not run yet): logs and answers null. */
+const soft = <T,>(what: string, read: Promise<T>): Promise<T | null> =>
+  read.catch((error) => {
+    console.error(`[account] ${what}`, error instanceof Error ? error.message : error);
+    return null;
+  });
+
+/**
+ * SEC-27 sign-in and the account; SEC-28 plan and billing. Signed in, the
+ * page is five sections, one per address (/account?tab=…, lib/account-tabs.ts),
+ * and only the one asked for is read and drawn.
+ */
 export default async function AccountPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const params = await searchParams;
   const user = await currentUser();
@@ -64,20 +84,8 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
   }
 
   const access = accessOf(user);
-  const trial = user.plan === "free" && inTrial(user);
-  const limit = viewLimit(access);
-  const used = limit === null ? 0 : await viewsToday(`u:${user.id}`);
-  let setup: { qrSvg: string; secret: string } | null = null;
-  if (!user.twoStepSince && params.two_step === "setup" && twoStepConfigured()) {
-    const secret = await pendingSetupSecret(user.id).catch(() => null);
-    if (secret) setup = { secret, qrSvg: await QRCode.toString(otpauthUrl(secret, user.email), { type: "svg", margin: 0, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } }) };
-  }
-  const billingNote = typeof params.billing === "string" ? BILLING_NOTE[params.billing] : undefined;
-  // Null hides the card: before migration 13 (api_keys) runs, the page still works.
-  const apiKeys = await listApiKeys(user.id).catch((error) => {
-    console.error("[account] api keys", error instanceof Error ? error.message : error);
-    return null;
-  });
+  const tab = accountTabFor(params);
+  const pastDue = user.planStatus === "past_due";
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 py-2 sm:py-6">
@@ -86,67 +94,147 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
           <h1 className="font-heading text-[22px] font-extrabold tracking-[-0.03em]">Account</h1>
           <p className="mt-1 truncate text-[14px] text-muted-foreground">{user.email}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <form action={signOutEverywhereAction}>
-            <Button type="submit" variant="ghost">Sign out everywhere</Button>
-          </form>
-          <form action={signOutAction}>
-            <Button type="submit" variant="outline">Sign out</Button>
-          </form>
-        </div>
+        <form action={signOutAction}>
+          <Button type="submit" variant="outline">Sign out</Button>
+        </form>
       </div>
 
-      <section id="plan" aria-label="Your plan" className="scroll-mt-20 flex flex-col gap-3 rounded-xl border bg-card p-4">
-        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <p className="font-heading text-[15px] font-semibold">{trial ? "Pro trial" : PLAN_NAME[user.plan]}{user.plan === "team" && ` · ${user.seats} seats`}</p>
-          {trial && user.trialEndsAt && <p className="text-[13px] text-muted-foreground">Everything in Pro until {day(user.trialEndsAt)}, then Free. No card needed.</p>}
-          {!trial && user.plan === "free" && user.trialEndsAt && <p className="text-[13px] text-muted-foreground">Your Pro trial ended {day(user.trialEndsAt)}. Free opens {freeDailyViews()} blocks a day, with the Store and Block type filters; your boards stay readable.</p>}
-          {user.planStatus === "past_due" && <p className="text-[13px] text-destructive">The last payment failed. Update your card in Manage billing.</p>}
-          {user.cancelAt && user.plan !== "free" && <p className="text-[13px] text-muted-foreground">Ends {day(user.cancelAt)}, then Free.</p>}
-          {!user.cancelAt && user.renewsAt && user.plan !== "free" && <p className="text-[13px] text-muted-foreground">Renews {day(user.renewsAt)}.</p>}
-        </div>
-        {limit !== null && (
-          <p className="text-[13px] text-muted-foreground">
-            <span className="font-mono tabular-nums text-foreground">{used} of {limit}</span> blocks opened today. The count starts again at midnight UTC.
-          </p>
-        )}
-        {user.paddleCustomerId && (
-          <div className="flex flex-wrap gap-2">
+      {pastDue && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/5 p-4">
+          <div className="min-w-0">
+            <p className="text-[14px] font-medium">The last payment failed</p>
+            <p className="mt-0.5 text-[13px] text-muted-foreground">Update your card to keep {PLAN_NAME[user.plan]}.</p>
+          </div>
+          {user.paddleCustomerId && (
             <form action={openBillingPortal}>
               <input type="hidden" name="target" value="overview" />
-              <Button type="submit" variant="outline">Manage billing</Button>
+              <Button type="submit">Update card</Button>
             </form>
-            {user.plan !== "free" && !user.cancelAt && (
+          )}
+        </div>
+      )}
+
+      <AccountTabs active={tab} />
+
+      {tab === "profile" && <ProfileSection user={user} />}
+      {tab === "plan" && <PlanSection user={user} billingNote={typeof params.billing === "string" ? BILLING_NOTE[params.billing] : undefined} />}
+      {tab === "security" && <SecuritySection user={user} twoStep={typeof params.two_step === "string" ? params.two_step : undefined} />}
+      {tab === "emails" && (
+        <>
+          {/* The email about the stores the account follows (A/B tests, Following). Draws nothing before migration 34 runs. */}
+          <FollowEmailCard />
+          <p className="text-[13px] text-muted-foreground">Sign-in codes and messages about your plan always come by email.</p>
+        </>
+      )}
+      {tab === "api-keys" && <ApiSection user={user} full={can(access, "mcp")} />}
+    </div>
+  );
+}
+
+async function ProfileSection({ user }: { user: SessionUser }) {
+  const answers = await soft("interests", onboardingAnswers(user.id));
+  return (
+    <>
+      <ProfileCard name={user.name} email={user.email} avatarUrl={user.avatarUrl} nameMax={NAME_MAX} />
+      {answers && <InterestsCard answers={answers} />}
+      {/* Deleting the account (migration 40). Last in Profile, away from everyday settings. */}
+      <div id="delete" className="scroll-mt-20">
+        <DeleteAccountCard email={user.email} twoStep={Boolean(user.twoStepSince)} paidPlan={liveSubscription(user)} />
+      </div>
+    </>
+  );
+}
+
+async function PlanSection({ user, billingNote }: { user: SessionUser; billingNote?: string }) {
+  const access = accessOf(user);
+  const trial = user.plan === "free" && inTrial(user);
+  const limit = viewLimit(access);
+  const used = limit === null ? 0 : await viewsToday(`u:${user.id}`);
+  const paid = user.plan !== "free";
+  const status = user.planStatus === "past_due" ? "Payment failed" : trial ? "On trial" : paid && user.cancelAt ? "Cancelled" : paid ? "Active" : null;
+
+  return (
+    <>
+      <section aria-labelledby="plan-title" className="flex flex-col gap-4 rounded-xl border bg-card p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h2 id="plan-title" className="font-heading text-[15px] font-semibold">Your plan</h2>
+          <div className="flex flex-wrap gap-2">
+            {!paid && (
+              <a href="#plans" className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
+                Upgrade
+              </a>
+            )}
+            {user.paddleCustomerId && (
+              <form action={openBillingPortal}>
+                <input type="hidden" name="target" value="overview" />
+                <Button type="submit" variant="outline">Manage billing</Button>
+              </form>
+            )}
+            {user.paddleCustomerId && paid && !user.cancelAt && (
               <form action={openBillingPortal}>
                 <input type="hidden" name="target" value="cancel" />
                 <Button type="submit" variant="ghost">Cancel plan</Button>
               </form>
             )}
           </div>
-        )}
+        </div>
+        <dl className="flex flex-col divide-y">
+          <div className={row}>
+            <dt className={term}>Plan</dt>
+            <dd className="text-[13px]">
+              <span className="font-medium">{trial ? "Pro trial" : PLAN_NAME[user.plan]}</span>
+              {trial && user.trialEndsAt && <span className="text-muted-foreground"> · everything in Pro until {day(user.trialEndsAt)}, then Free. No card needed.</span>}
+              {!trial && !paid && user.trialEndsAt && <span className="text-muted-foreground"> · your Pro trial ended {day(user.trialEndsAt)}</span>}
+            </dd>
+          </div>
+          {status && (
+            <div className={row}>
+              <dt className={term}>Status</dt>
+              <dd className={cn("text-[13px]", user.planStatus === "past_due" && "text-destructive")}>{status}</dd>
+            </div>
+          )}
+          {user.plan === "team" && (
+            <div className={row}>
+              <dt className={term}>Seats</dt>
+              <dd className="text-[13px] tabular-nums">{user.seats}</dd>
+            </div>
+          )}
+          {paid && user.cancelAt && (
+            <div className={row}>
+              <dt className={term}>Ends</dt>
+              <dd className="text-[13px]">{day(user.cancelAt)}<span className="text-muted-foreground">, then Free</span></dd>
+            </div>
+          )}
+          {paid && !user.cancelAt && user.renewsAt && (
+            <div className={row}>
+              <dt className={term}>Renews</dt>
+              <dd className="text-[13px]">{day(user.renewsAt)}</dd>
+            </div>
+          )}
+          {limit !== null && (
+            <div className={row}>
+              <dt className={term}>Today</dt>
+              <dd className="flex min-w-0 flex-1 flex-col gap-1.5 text-[13px]">
+                <p><span className="font-mono tabular-nums">{Math.min(used, limit)} of {limit}</span> blocks opened</p>
+                <div
+                  role="progressbar"
+                  aria-label="Blocks opened today"
+                  aria-valuemin={0}
+                  aria-valuemax={limit}
+                  aria-valuenow={Math.min(used, limit)}
+                  className="h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-muted"
+                >
+                  <div className={cn("h-full rounded-full", used >= limit ? "bg-destructive" : "bg-foreground")} style={{ width: `${limit ? Math.min(100, (used / limit) * 100) : 0}%` }} />
+                </div>
+                <p className="text-muted-foreground text-pretty">
+                  Free opens {freeDailyViews()} blocks a day, with the Store and Block type filters; your boards stay readable. The count starts again at midnight UTC.
+                </p>
+              </dd>
+            </div>
+          )}
+        </dl>
         {billingNote && <p className="text-[13px] text-muted-foreground">{billingNote}</p>}
       </section>
-
-      <div id="security" className="scroll-mt-20">
-      <TwoStepCard
-        since={user.twoStepSince}
-        codesLeft={user.twoStepSince ? await recoveryCodesLeft(user.id) : 0}
-        setup={setup}
-        configured={twoStepConfigured()}
-        note={params.two_step === "unavailable" ? "Two-step sign-in could not start just now. Try again in a minute." : undefined}
-      />
-      </div>
-
-      {/* The email about the stores the account follows (A/B tests, Following). Draws nothing before migration 34 runs. */}
-      <div id="emails" className="scroll-mt-20 empty:hidden">
-        <FollowEmailCard />
-      </div>
-
-      {apiKeys && (
-        <div id="api-keys" className="scroll-mt-20">
-        <ApiKeysCard keys={apiKeys} endpoint={`${configuredOrigin() ?? "http://localhost:3000"}/api/mcp`} full={can(access, "mcp")} max={MAX_KEYS} />
-        </div>
-      )}
 
       <PlanPicker
         plan={user.plan}
@@ -156,11 +244,34 @@ export default async function AccountPage({ searchParams }: { searchParams: Prom
         clientToken={process.env.PADDLE_CLIENT_TOKEN ?? null}
         paddleEnv={process.env.PADDLE_ENV ?? "sandbox"}
       />
-
-      {/* Deleting the account (migration 40). Last on the page, away from everyday settings. */}
-      <div id="delete" className="scroll-mt-20">
-        <DeleteAccountCard email={user.email} twoStep={Boolean(user.twoStepSince)} paidPlan={liveSubscription(user)} />
-      </div>
-    </div>
+    </>
   );
+}
+
+async function SecuritySection({ user, twoStep }: { user: SessionUser; twoStep?: string }) {
+  let setup: { qrSvg: string; secret: string } | null = null;
+  if (!user.twoStepSince && twoStep === "setup" && twoStepConfigured()) {
+    const secret = await pendingSetupSecret(user.id).catch(() => null);
+    if (secret) setup = { secret, qrSvg: await QRCode.toString(otpauthUrl(secret, user.email), { type: "svg", margin: 0, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } }) };
+  }
+  const sessions = await soft("sessions", sessionsOf(user.id));
+  return (
+    <>
+      <TwoStepCard
+        since={user.twoStepSince}
+        codesLeft={user.twoStepSince ? await recoveryCodesLeft(user.id) : 0}
+        setup={setup}
+        configured={twoStepConfigured()}
+        note={twoStep === "unavailable" ? "Two-step sign-in could not start just now. Try again in a minute." : undefined}
+      />
+      <SessionsCard sessions={sessions ?? []} />
+    </>
+  );
+}
+
+async function ApiSection({ user, full }: { user: SessionUser; full: boolean }) {
+  // Null before migration 13 (api_keys) runs: the page still works.
+  const apiKeys = await soft("api keys", listApiKeys(user.id));
+  if (!apiKeys) return <p className="rounded-lg border border-dashed p-4 text-[13px] text-muted-foreground">API keys are not available just now. Try again in a minute.</p>;
+  return <ApiKeysCard keys={apiKeys} endpoint={`${configuredOrigin() ?? "http://localhost:3000"}/api/mcp`} full={full} max={MAX_KEYS} />;
 }

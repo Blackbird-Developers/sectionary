@@ -9,6 +9,7 @@ import { buildIndex, queryBlocks, MAX_LIMIT, type BlockIndex, type WallQuery, ty
 import { baseType, detailIndex, type DetailIndex } from "@/lib/block-detail";
 import { CART_TYPES, isCartBlock, isUnnamed, typeOf, type Shot } from "@/lib/blocks";
 import { expandBlocks } from "@/lib/mock-blocks";
+import { UNNAMED_TYPES } from "@/lib/page-names";
 import { pagesFromBlocks, profileFromApi, profileFromIndex, siteCardFromApi, siteCards, storeFromBlocks, summaryPages, type ProfilePage, type SiteCard, type SiteSummary, type SiteView } from "@/lib/site-profile";
 import { flowOf, flowSummaries, flowSummariesFromApi, type FlowCounts, type FlowSummary } from "@/lib/flows";
 import type { SiteProfile } from "@/contracts/api";
@@ -458,14 +459,18 @@ export function prefetchSimilarPages(): void {
 
 /**
  * Pages like this one from other stores: the same kind of page (another home
- * page for a home page), one per store, ranked by what makes a store a useful
+ * page for a home page, another "About us" for an "About us"), one per store;
+ * none for a page nobody has named, whose kind is not known. Ranked by what makes a store a useful
  * comparison: the same industry, then platform, then theme, then country.
  * The traffic rank breaks ties, so better-known stores come first.
  */
 export async function loadSimilarPages(store: Store, page: ProfilePage, limit = 12): Promise<SimilarPage[]> {
   const scored: { item: SimilarPage; score: number }[] = [];
+  const kindOf = (p: ProfilePage) => p.name ?? (UNNAMED_TYPES.includes(p.type) ? null : p.type);
+  const kind = kindOf(page);
+  if (!kind) return [];
   for (const pages of await allSitePages()) {
-    const match = pages.find((p) => p.page.type === page.type && p.page.blockCount > 0);
+    const match = pages.find((p) => kindOf(p.page) === kind && p.page.blockCount > 0);
     if (!match || match.store.host === store.host) continue;
     const other = match.store;
     let score = 0;

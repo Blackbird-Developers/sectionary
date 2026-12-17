@@ -7,13 +7,16 @@ import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { collectBlocks, collectLinks, detectSite, detectWall, hideFloatingAt, hidePinned, pageMeta, restorePinned, type BlockInfo, type SiteInfo, type PageMeta } from './page-script.js';
+import { collectBlocks, collectPlacedLinks, detectSite, detectWall, hideFloatingAt, hidePinned, pageMeta, restorePinned, type BlockInfo, type SiteInfo, type PageMeta } from './page-script.js';
 import { measureStyles, STYLE_THRESHOLDS, type BlockStyleC, type OutlineNodeC, type PageStylesC, type StyleResult } from './style-script.js';
 import { Politeness, botUserAgent, BOT_NAME, BOT_VERSION, DESKTOP_BASE_UA, MOBILE_BASE_UA, type Lane } from './polite.js';
 import { isEmptyCartBlock } from './empty-cart.js';
+import type { PlacedLink } from './discover.js';
+import { MENU_LIMITS, openedMenuLinks } from './menu-links.js';
 import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web/src/contracts/manifest.js';
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
+import { takePagePicture } from './page-picture.js';
 import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, clipAction, recordClips, recordSliderClips, type RawClip } from './clips.js';
 import { encodeClip } from './clip-encode.js';
 import { TIME_WARP_SCRIPT, setPageRate } from './time-warp.js';
@@ -22,10 +25,11 @@ import { PLAY_THRESHOLDS, recordPlayClips } from './play-clips.js';
 import { INTERACT_THRESHOLDS, recordInteractClips } from './interact-clips.js';
 import { finalizeMoments, runMoments, runPopupWatch, type CrawlerMoment, type MomentContext, type MomentResult } from './moments.js';
 import { cartsStopped, clearPending, emptyCart, hasPending, installGuards, loadLines, noteFailed, notePending, noteTry, waitingCarts, CART_ALL_ENV, CART_ALL_VALUE, MAX_WAITING, type CartScope, type HeldCart } from './cart-session.js';
-import { AB_VERSION_LIMITS, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
+import { AB_VERSION_LIMITS, readTests, renderVersions, watchTestScripts, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
+import { bothWidths, findTargets, lookForTargets, type TargetCheck } from './ab-targets.js';
 import { blockTestReports, type TestReports } from './ab-guard.js';
 import { BAR_SCAN, barCandidates, pinViewports, readLooks, type BlockLook } from './ab-pin.js';
-import { pagePlan, pageVersions, type CrawlerAbPage } from './ab-page-versions.js';
+import { movedTo, pagePlan, pageVersions, planAt, type CrawlerAbPage } from './ab-page-versions.js';
 import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
 import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
@@ -48,6 +52,8 @@ export type CaptureOptions = {
   viewportTimeoutMs: number;
   /** Also return the page's same-origin links (from the first successful viewport). */
   wantLinks: boolean;
+  /** With wantLinks: also open the header's menus, once every picture is taken, for the links only an open menu holds (src/menu-links.ts). A site retake that looks for new pages. */
+  openMenus?: boolean;
   /** The store this page belongs to. A store that redirects to a regional host (us.brand.com) still files under its own name. Default: the URL's host without www. */
   host?: string;
   /** Platform lane for the robots.txt request (Shopify throttles per IP across stores). */
@@ -231,7 +237,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; people?: BlurCount | null }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; placedLinks: PlacedLink[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
   | { ok: false; status: number | null; error: string; ms: number };
 
 export type PageResult = {
@@ -246,6 +252,8 @@ export type PageResult = {
   ms: Partial<Record<ViewportName, number>>;
   site: SiteInfo | null;
   links: string[];
+  /** With wantLinks: the home page's links with where each sits, the store's subdomains too (a site retake's new pages, src/discover.ts). */
+  placedLinks?: PlacedLink[];
   /** Where the browser ended up (brand.com often lands on www.brand.com or a regional host). */
   finalUrl: string | null;
   /** When no block was found at all: what the page says instead ("Restricted Access. Sorry, you cannot visit our store from your current location."). */
@@ -257,10 +265,20 @@ export type PageResult = {
   emptied?: ViewportName[];
   /** Visits made to picture pinned versions (AB-09), both widths together; absent when none was made. */
   pinnedVisits?: number;
+  /**
+   * With --pin, for each pinned test asked for whose parts could be looked for (src/ab-targets.ts): whether every part it
+   * changes was missing at every width captured. Absent when no such test was asked for.
+   */
+  abTargets?: Record<string, TargetCheck>;
+  /**
+   * With a person's pictures (ab-capture --asked), Claude's check of Blimp's pictures against them, by the tool's id
+   * (src/ab-claude.ts): "no-match" at either width wins.
+   */
+  abChecks?: Record<string, 'match' | 'no-match'>;
 };
 
 // A leading language or region segment: /gl, /en-us, /us/en, /en_GB.
-const LOCALE_PREFIX = /^\/(?:[a-z]{2}(?:[-_][a-z]{2})?)(?:\/(?:[a-z]{2}(?:[-_][a-z]{2})?))?(?=\/|$)/i;
+export const LOCALE_PREFIX = /^\/(?:[a-z]{2}(?:[-_][a-z]{2})?)(?:\/(?:[a-z]{2}(?:[-_][a-z]{2})?))?(?=\/|$)/i;
 
 export function pageType(url: URL): string {
   const p = url.pathname.replace(/\/+$/, '') || '/';
@@ -548,7 +566,11 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     const site = await page.evaluate(detectSite);
     mctx.platform = site.platform;
     const meta = await page.evaluate(pageMeta);
-    const links = opts.wantLinks ? await page.evaluate(collectLinks, 400).catch(() => [] as string[]) : [];
+    // Same-origin links as before (a first crawl's chooseFromLinks); with where each sits and the store's subdomains for a site retake (src/discover.ts).
+    const placedLinks: PlacedLink[] = opts.wantLinks ? await page.evaluate(collectPlacedLinks, 600).catch(() => []) : [];
+    const capturedAt = page.url();
+    const here = new URL(capturedAt).origin;
+    const links = placedLinks.filter((l) => { try { return new URL(l.url).origin === here; } catch { return false; } }).map((l) => l.url).slice(0, 400);
     const collected = await page.evaluate(collectBlocks, { minHeight: recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: recipe?.cut ?? null });
     if (recipe?.cut) recipeNotes.push(collected.strategy.replace(/\+refine$/, '') === recipe.cut ? `cut by ${recipe.cut}` : `${recipe.cut} found too little, cut by ${collected.strategy}`);
     // "Your cart is empty" is a state, not a cart design (src/empty-cart.ts). Before the block files are named.
@@ -610,42 +632,11 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       await page.waitForTimeout(800);
     }
 
-    const fullFile = `${vp}.jpg`;
-    const fullPath = path.join(pageDir, fullFile);
-    // A JPEG cannot be taller than 65,535 pixels. An endless listing at phone
-    // sharpness (2x) gets there at about 32,000 CSS pixels and used to come out
-    // as an empty file. Cut such pages off at the limit instead.
-    const maxCssHeight = Math.floor(65_000 / VIEWPORTS[vp].deviceScaleFactor);
-    let fullHeight = Math.min(collected.docHeight, maxCssHeight);
-    const written = async () => (await stat(fullPath).catch(() => null))?.size || 0;
-    // The full-page picture without what floats over it (chat bubbles, discount
-    // tabs, dialogs and their backdrops). A header pinned to the top stays.
     if (recipe?.recheckOverlays) await dismissOverlays(page, false);
+    // What is pinned at the top of the page is found now.
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
     // Again, for what loaded since (the clips' scrolling, a widget that arrived late).
     if (people) counted(await blurPeople(page).catch(() => null));
-    try {
-      // Always clipped to the viewport's width: a full-page shot is as wide as the
-      // document scrolls, so one marquee or slider sticking out to the right
-      // (vegamour.com, 3 Dec 2026: 6754px wide instead of 2880) shrank the page into
-      // the left of a mostly empty picture. The height is measured now, after the
-      // lazy content above has loaded, and still stops at the JPEG limit.
-      const docHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)).catch(() => collected.docHeight);
-      fullHeight = Math.min(Math.max(docHeight, VIEWPORTS[vp].height), maxCssHeight);
-      await page.screenshot({
-        path: fullPath,
-        fullPage: true,
-        type: 'jpeg',
-        quality: opts.quality,
-        clip: { x: 0, y: 0, width: VIEWPORTS[vp].width, height: fullHeight },
-      });
-      if (!(await written())) throw new Error('empty screenshot');
-    } catch {
-      await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
-      fullHeight = VIEWPORTS[vp].height;
-    }
-    await page.evaluate(restorePinned).catch(() => {});
-    if (!(await written())) return { ok: false, status, error: 'screenshot-failed', ms: Date.now() - t0 };
 
     await mkdir(path.join(pageDir, 'blocks'), { recursive: true });
     const blocks: CapturedBlock[] = [];
@@ -688,6 +679,36 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       }
     }
     net.stop();
+
+    // The picture of the whole page, after the blocks' own: a section that only loads once it is on screen has loaded
+    // by now (it used to be an empty stretch on this picture while its block was fine: onceuponafarm.com, skims.com).
+    // Taken in parts (src/page-picture.ts), from the top of the page, without what floats over it (chat bubbles,
+    // discount tabs, dialogs and their backdrops). A header pinned to the top stays.
+    const fullFile = `${vp}.jpg`;
+    const fullPath = path.join(pageDir, fullFile);
+    const written = async () => (await stat(fullPath).catch(() => null))?.size || 0;
+    await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+    await page.waitForTimeout(400);
+    if (recipe?.recheckOverlays) await dismissOverlays(page, false);
+    await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
+    // Once more, for what only loaded while the blocks were taken.
+    if (people) counted(await blurPeople(page).catch(() => null));
+    let fullHeight = VIEWPORTS[vp].height;
+    try {
+      const { width, height, deviceScaleFactor: scale } = VIEWPORTS[vp];
+      // A JPEG cannot be taller than 65,535 pixels. An endless listing at phone sharpness (2x) gets there at about
+      // 32,000 CSS pixels and used to come out as an empty file. Such a page is cut off at the limit instead.
+      const picture = await takePagePicture(page, { path: fullPath, width, scale, least: height, most: Math.floor(65_000 / scale), quality: opts.quality, refs: collected.blocks.map((b) => b.ref) });
+      if (!(await written())) throw new Error('empty screenshot');
+      fullHeight = picture.height;
+      // Where the blocks sit on this picture: what loaded late moved those under it down since they were cut.
+      for (const b of blocks) Object.assign(b, picture.places[b.ref]);
+    } catch {
+      await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
+    }
+    await page.evaluate(restorePinned).catch(() => {});
+    if (!(await written())) return { ok: false, status, error: 'screenshot-failed', ms: Date.now() - t0 };
+
     // A/B tests (src/ab-versions.ts): where the page holds every version of a live content test, a picture of each
     // changed block in each version, made here by switching the test's classes, then the page as the tool left it.
     // After the block pictures and before anything that changes the page. A failure never fails the page.
@@ -703,6 +724,9 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
         abNotes = ab.notes;
       }
     }
+    // Tests that cannot show (src/ab-targets.ts): with --pin, whether the parts of the page each test changes are on it,
+    // looked for now, on the page as captured, before any pinned visit. A failure leaves every test out.
+    const abTargets = opts.abPin && abScripts.length ? await lookForTargets(readTests(abScripts), (parts) => page.evaluate(findTargets, parts)) : {};
     // Hook B: moments that change the page (open a menu, scroll to a sticky bar), now that every block is on disk.
     let moments: CrawlerMoment[] = [];
     let momentNotes: string[] = [];
@@ -780,7 +804,14 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       rawClips = [...rawClips, ...ir.clips];
       interactNotes = ir.notes;
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, finalUrl: page.url(), emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars } : {}) };
+    const finalUrl = page.url();
+    // The links only an open menu holds (src/menu-links.ts), for a site retake's new pages: after everything above, so
+    // an open menu is in no picture.
+    if (opts.wantLinks && opts.openMenus && vp === 'desktop') {
+      await dismissOverlays(page, false);
+      placedLinks.push(...(await openedMenuLinks(page, placedLinks, capturedAt)));
+    }
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl, emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
   } catch (e) {
     return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
   }
@@ -850,7 +881,9 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
       // The waits for each block to load (src/block-settle.ts).
       SETTLE.viewportMs +
       // The A/B versions step's own budget, plus the pictures of a test that started just before it ran out.
-      (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0);
+      (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0) +
+      // The header's menus, opened last for their links (src/menu-links.ts).
+      (opts.wantLinks && opts.openMenus ? MENU_LIMITS.pageMs + MENU_LIMITS.menuMs : 0);
     timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);
   });
   let r: ViewportResult;
@@ -1007,6 +1040,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (!manifest.page.title) Object.assign(manifest.page, r.meta);
     if (!result.site) result.site = r.site;
     if (!result.links.length) result.links = r.links;
+    if (!result.placedLinks?.length && r.placedLinks.length) result.placedLinks = r.placedLinks;
     if (!result.finalUrl) result.finalUrl = r.finalUrl;
     if (result.emptyText === null && r.emptyText !== null) result.emptyText = r.emptyText;
     manifest.blocks.push(...r.blocks);
@@ -1020,7 +1054,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (opts.abPin && pin?.tests.length) {
       const pv = await pinViewport({
         vp, host, pageDir, quality: opts.quality, lane: opts.lane, polite, pageUrl: r.finalUrl, ask: pin,
-        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null,
+        blocks: r.blocks.filter((b) => b.file && !b.moment), looks: r.abLooks ?? null, scripts: r.abScripts ?? [], barSelectors: opts.abPinBar, ownBars: r.abBars ?? null, targets: r.abTargets ?? null,
         hooks: {
           newContext: () => captureContext(browser, vp, opts),
           open: (page, pinned, css) => openAndSettle(page, pinned, vp, opts, polite, { css }),
@@ -1032,13 +1066,22 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
       });
       if (pv.versions.length) (manifest.abVersions ||= []).push(...pv.versions);
       if (pv.visits) result.pinnedVisits = (result.pinnedVisits ?? 0) + pv.visits;
+      if (pv.check) (result.abChecks ||= {})[pv.check.experimentId] = result.abChecks?.[pv.check.experimentId] === 'no-match' ? 'no-match' : pv.check.result;
       if (pv.notes.length) result.lines.push(`  ${vp} A/B pinned versions: ${pv.notes.join('; ')}`);
+      // Broken only where every width captured found the test's parts missing (src/ab-targets.ts).
+      for (const id of pin.tests) {
+        const seen = r.abTargets?.[id];
+        if (seen) (result.abTargets ||= {})[id] = bothWidths(result.abTargets?.[id], seen);
+      }
     }
     // A test whose versions are other pages (src/ab-page-versions.ts): each version's page, its first screen, opened by its
     // own address with the testing tool kept off, at the widths the test runs at.
     for (const test of opts.abPin ? pin?.pages ?? [] : []) {
-      // On the page as asked for: its own site (www or not, the host the store's home page lands on).
-      const plan = pagePlan(test, host, [u.hostname], u.origin);
+      // On the page as asked for: its own site (www or not, the host the store's home page lands on), or the site the
+      // store has moved to, where this width's capture of the same page has just landed.
+      const read = pagePlan(test, host, [u.hostname], u.origin);
+      const site = movedTo(url, r.finalUrl);
+      const plan = site && !('note' in read) ? planAt(read, u.hostname, site) : read;
       if (!pinViewports(test).includes(vp)) continue;
       if ('note' in plan) {
         result.lines.push(`  ${vp} A/B page versions: ${plan.note}`);

@@ -49,9 +49,8 @@ after(async () => { await sql?.end(); await local?.stop(); });
 
 const stateOf = async (host: string) => (await sql`SELECT design_tier, design_raters, design_settle, design_strengths, design_check_again_at, design_anchor FROM sites WHERE host = ${host}`)[0];
 
-test("a rating needs a known tier, and a line saying why for a 4 or a 1", async () => {
+test("a rating needs a known tier and known strengths; a line saying why is optional (migration 0048)", async () => {
   await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 5 })), (e: unknown) => e instanceof DesignError && e.status === 400);
-  await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 4 })), /needs a line saying why/);
   await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 3, strengths: ["sparkle"] })), /strengths must come from/);
   await assert.rejects(() => tx((t) => rateIn(t, ana, { host: "nowhere.example", tier: 3 })), (e: unknown) => e instanceof DesignError && e.status === 404);
   assert.equal((await stateOf(hosts[0])).design_tier, null, "nothing was written");
@@ -98,6 +97,27 @@ test("two raters two tiers apart go to Settle; a settling rating decides; its un
   await assert.rejects(() => tx((t) => undoIn(t, cara, settled.rating.id)), /already been taken back/);
 });
 
+test("a disagreement is settled by anyone but the two who disagree, and never gets stuck", async () => {
+  const own = (e: unknown) => e instanceof DesignError && e.code === "OWN_DISAGREEMENT";
+  await assert.rejects(() => tx((t) => rateIn(t, ana, { host: hosts[0], tier: 1 })), own);
+  await assert.rejects(() => tx((t) => rateIn(t, bob, { host: hosts[0], tier: 3, settle: true })), own);
+  const joined = await tx((t) => rateIn(t, cara, { host: hosts[0], tier: 2 }));
+  assert.deepEqual([joined.rating.settles, joined.state.settle, joined.state.tier], [true, false, 2], "a third person's rating settles it without saying so");
+  const reopened = await tx((t) => rateIn(t, ana, { host: hosts[0], tier: 4 }));
+  assert.equal(reopened.state.settle, true, "one of the two rates again, far apart");
+  const again = await tx((t) => rateIn(t, cara, { host: hosts[0], tier: 3 }));
+  assert.deepEqual([again.rating.settles, again.state.settle, again.state.tier], [true, false, 3], "whoever settled it settles it again");
+  await tx((t) => undoIn(t, cara, again.rating.id));
+  const chosen = await tx((t) => rateIn(t, ana, { host: hosts[0], tier: 2 }, true));
+  assert.deepEqual([chosen.rating.settles, chosen.state.settle, chosen.state.tier], [true, false, 2], "someone chosen to settle may, even if they rated it");
+  // Back to how the tests after this one find it: ana 3, bob 1, unsettled.
+  await tx((t) => undoIn(t, ana, chosen.rating.id));
+  await tx((t) => undoIn(t, ana, reopened.rating.id));
+  await tx((t) => undoIn(t, cara, joined.rating.id));
+  const s = await stateOf(hosts[0]);
+  assert.deepEqual([s.design_raters, s.design_settle, s.design_tier], [2, true, 1]);
+});
+
 test("a store with capture problems is not rated until it is fixed", async () => {
   const [site] = await sql`SELECT id FROM sites WHERE host = ${hosts[1]}`;
   await sql`INSERT INTO site_reviews (site_id, host, reviewer_kind, reviewer_label, verdict, issue, status, resolved_at) VALUES (${site.id}, ${hosts[1]}, 'person', 'x', 'problem', 'bot-wall', 'applied', now())`;
@@ -116,14 +136,15 @@ test("an agent only suggests: the suggestion waits, and a person's rating confir
   const s2 = await asApp(() => suggestIn(sql, { kind: "agent", label: "claude" }, { host: hosts[3], tier: 2, reasons: "A stock theme with nothing changed." }));
   await asApp(() => dismissIn(sql, s2.id));
   assert.equal((await sql`SELECT status FROM design_ratings WHERE id = ${s2.id}`)[0].status, "dismissed");
-  // The database itself refuses an agent's rating, and a 4 without a line saying why. (Each in its own
+  // The database itself refuses an agent's rating; a 4 without a line saying why is allowed since 0048. (Each in its own
   // transaction: PGlite's socket mixes up the error of one bare statement with the next.)
   const refused = async (statement: string) => {
     try { await sql.begin((t) => t.unsafe(statement)); } catch (e) { return (e as { constraint_name?: string }).constraint_name; }
     return null;
   };
   assert.equal(await refused("INSERT INTO design_ratings (subject, host, kind, reviewer_kind, reviewer_label, tier) VALUES ('site', 'x', 'rating', 'agent', 'claude', 3)"), "design_ratings_person_rates");
-  assert.equal(await refused("INSERT INTO design_ratings (subject, host, kind, reviewer_kind, reviewer_label, tier) VALUES ('site', 'x', 'rating', 'person', 'ana', 4)"), "design_ratings_why");
+  assert.equal(await refused("INSERT INTO design_ratings (subject, host, kind, reviewer_kind, reviewer_label, tier) VALUES ('site', 'x', 'rating', 'person', 'ana', 4)"), null);
+  await sql`DELETE FROM design_ratings WHERE host = 'x' AND reviewer_label = 'ana'`;
 });
 
 test("a staff pick marks one block, attributed, and its undo takes the mark off", async () => {

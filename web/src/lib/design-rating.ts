@@ -58,8 +58,6 @@ export const DESIGN_TIERS: readonly {
 
 export const isDesignTier = (value: unknown): value is DesignTier => value === 1 || value === 2 || value === 3 || value === 4;
 export const tierLabel = (tier: DesignTier) => DESIGN_TIERS.find((t) => t.tier === tier)!.label;
-/** Tier 4 and tier 1 need a line saying why (the database checks it too). */
-export const needsWhy = (tier: DesignTier) => tier === 4 || tier === 1;
 
 /** What a store does best. `key` is the letter that ticks it in the pile. */
 export const DESIGN_STRENGTHS = [
@@ -103,7 +101,6 @@ export function cleanRating(input: Record<string, unknown>): { tier: DesignTier;
   const both = weaknesses.filter((v) => strengths.includes(v));
   if (both.length) return { error: `${strengthLabel(both[0])} cannot be both a strength and a weak point.` };
   const note = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, MAX_NOTE) || null : null;
-  if (needsWhy(tier) && !note) return { error: `A ${tierLabel(tier).toLowerCase()} rating needs a line saying why.` };
   return { tier, strengths, weaknesses, note };
 }
 

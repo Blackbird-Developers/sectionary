@@ -1,5 +1,5 @@
 name: Crawler
-run-name: "crawler: ${{ inputs.command || 'image check' }}"
+run-name: "crawler: ${{ inputs.command || (github.event_name == 'push' && 'image for the retakes') || 'image check' }}"
 
 # Runs the crawler's commands (Lane A) in AWS, so that no computer has to: Actions -> Crawler -> Run workflow, then type
 # the command as it goes after `npm run` on a computer, for example `crawl --report`,
@@ -15,6 +15,10 @@ run-name: "crawler: ${{ inputs.command || 'image check' }}"
 # else, through OIDC, with no AWS keys in GitHub. Off until the repository variable CRAWLER_SUBNETS is set
 # (docs/CRAWLER-AWS.md, Setting it up).
 #
+# A merge into main that changes what goes into the image does the first half only: it builds the image and registers
+# the task definition, and runs no command. Instant retakes start the newest revision, so they use the merged code from
+# then on (docs/CRAWLER-AWS.md, After a merge: a migration the code needs goes in before the merge).
+#
 # On a pull request that changes what goes into the image, the job `image` checks it before it reaches main, without
 # AWS: the crawler's tests that concern AWS, then the image built as a run would build it, and its commands started on
 # an empty /mnt/crawler, with no settings and no secrets. It touches no store, no bucket and no database.
@@ -25,6 +29,28 @@ on:
         description: "The command, as after `npm run`: crawl --report, crawl, crawl --stop, image-process data, import ../data, ..."
         required: true
         default: crawl --report
+  push:
+    branches: [main]
+    # The same list as the pull request's below (src/crawler-image.test.ts compares them).
+    paths:
+      - .github/workflows/crawler.yml
+      - ops/crawler/**
+      - ops/aws/crawler-*
+      - ops/hello-capture.ts
+      - package.json
+      - package-lock.json
+      - tsconfig.json
+      - src/**
+      - scripts/**
+      - config/**
+      - seeds/**
+      - platform/package.json
+      - platform/package-lock.json
+      - platform/tsconfig.json
+      - platform/src/**
+      - web/src/contracts/**
+      - web/src/lib/**
+      - web/src/server/**
   pull_request:
     # What the image is built from (ops/crawler/Dockerfile.dockerignore), and how it is run.
     paths:
@@ -52,13 +78,18 @@ permissions:
 
 jobs:
   run:
-    name: "crawler: ${{ inputs.command }}"
-    if: github.event_name == 'workflow_dispatch' && vars.CRAWLER_SUBNETS != ''
+    name: "crawler: ${{ inputs.command || 'build and register the image, no command' }}"
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && vars.CRAWLER_SUBNETS != ''
+    # Merges build one at a time, in order, so an older commit's image is never registered after a newer one's; of those
+    # that wait, only the newest is built. A run started by hand has a group of its own and waits for nothing.
+    concurrency:
+      group: ${{ github.event_name == 'push' && 'crawler-image-main' || format('crawler-run-{0}', github.run_id) }}
+      cancel-in-progress: false
     permissions:
       id-token: write
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: ${{ github.event_name == 'push' && 45 || 360 }}
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
       CLUSTER: sectionary
@@ -119,7 +150,9 @@ jobs:
           echo "Registered $arn"
           echo "arn=$arn" >> "$GITHUB_OUTPUT"
 
+      # Only a run started by hand runs a command: a merge stops here.
       - name: "crawler: ${{ inputs.command }}"
+        if: github.event_name == 'workflow_dispatch'
         env:
           COMMAND: ${{ inputs.command }}
           TASK_DEFINITION: ${{ steps.task.outputs.arn }}
@@ -265,7 +298,7 @@ jobs:
           printed "No tests pass at"
           start stops queue-copy-in
           printed "Where is the computer's queue?"
-          for command in import retakes recipes ab-library ab-import ab-report ab-describe ab-asked retake-run retake-dispatch; do
+          for command in import retakes recipes ab-library ab-import ab-report ab-describe ab-asked ab-broken ab-outcomes ab-run name-pages retake-run retake-dispatch; do
             start stops "$command"
             printed "DATABASE_URL is required"
           done

@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  captureSeconds, ESTIMATE, etaOf, fractionDone, isActive, pageKey, progressLine, secondsLeft, shortPage, siteRetakes, timeLeft, wholeSeconds, type RetakeJob,
+  aboutNewPages, captureSeconds, ESTIMATE, etaOf, fractionDone, isActive, newPagesOf, pageKey, progressLine, secondsLeft, shortPage, siteRetakes, timeLeft, waitingLine, wholeSeconds,
+  type RetakeJob,
 } from "../lib/retake-progress.ts";
 
 const T0 = Date.parse("2026-12-07T20:00:00.000Z");
@@ -51,6 +52,41 @@ test("the line a page shows, at each step", () => {
   assert.equal(progressLine(job({ state: "failed" }), null, T0), "Retake failed.");
   assert.equal(isActive("uploading"), true);
   assert.equal(isActive("done"), false);
+});
+
+test("a retake that found new pages says how many wait in Incoming, on its page and on its site", () => {
+  const found = (note: string | null, change: Partial<RetakeJob> = {}) => job({ state: "done", note, ...change });
+  const seven = "Also captured 7 of 7 new pages; they wait in Incoming.";
+  assert.equal(newPagesOf(found(seven)), 7);
+  assert.equal(newPagesOf(found("Also captured 1 of 1 new page; it waits in Incoming.")), 1);
+  assert.equal(newPagesOf(found("Also captured 3 of 10 new pages; they wait in Incoming.")), 3, "what was captured, not what was found");
+  for (const none of [null, "Also captured 0 of 4 new pages; they wait in Incoming.", "Captured in part."]) {
+    assert.equal(newPagesOf(found(none)), 0, String(none));
+    assert.equal(progressLine(found(none), null, T0), "Retake done: the new capture waits in Incoming.", String(none));
+  }
+  // Few or none: the line says why (Ben, 15 Dec 2026: "I only see these two pages").
+  const why = "Found no new page. Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out.";
+  assert.equal(newPagesOf(found(why)), 0);
+  assert.equal(progressLine(found(why), null, T0), `Retake done: the new capture waits in Incoming. ${why}`);
+  const refused = "Found 6 new pages but captured none: the store refused the crawler (desktop: http-403).";
+  assert.equal(progressLine(found(refused), null, T0), `Retake done: the new capture waits in Incoming. ${refused}`);
+  const most = "Also captured 6 of 7 new pages; they wait in Incoming. 1 could not be captured: the page took too long (page-timeout).";
+  assert.equal(newPagesOf(found(most)), 6);
+  assert.equal(aboutNewPages(found(most)), "1 could not be captured: the page took too long (page-timeout).");
+  assert.equal(aboutNewPages(found(seven)), null, "all of them captured: nothing to add");
+  assert.equal(aboutNewPages(job({ state: "capturing", note: why })), null);
+  assert.equal(newPagesOf(job({ state: "capturing", note: seven })), 0, "only once it is done");
+
+  assert.equal(progressLine(found(seven), null, T0), "Retake done: the new capture and 7 new pages wait in Incoming.");
+  assert.equal(progressLine(found("Also captured 1 of 2 new pages; it waits in Incoming."), null, T0), "Retake done: the new capture and 1 new page wait in Incoming.");
+  assert.equal(waitingLine(1, 0), "the new capture waits in Incoming.");
+  assert.equal(waitingLine(3, 0), "3 new captures wait in Incoming.");
+
+  const site = (jobs: RetakeJob[]) => siteRetakes(jobs, "sisterlylab.com", null, T0)!.line;
+  const product = (change: Partial<RetakeJob>) => job({ id: "j2", url: "https://sisterlylab.com/products/b", ...change });
+  assert.equal(site([found(seven)]), "Retake done: the new capture and 7 new pages wait in Incoming.");
+  assert.equal(site([found(seven), product({ state: "done" })]), "Retake done: 2 new captures and 7 new pages wait in Incoming.");
+  assert.equal(site([found(seven), product({ state: "failed" })]), "1 of 2 pages retaken, 1 failed. 7 new pages wait in Incoming.");
 });
 
 test("a page is matched by host and URL, and named short in a toast", () => {

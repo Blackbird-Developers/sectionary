@@ -4,6 +4,7 @@ import type { BlockStyle, OutlineNode } from "@/contracts/manifest";
 import { BLOCKS_SRC } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { database, limited, pgArray } from "@/server/db";
+import { NAMED, rowName } from "@/server/page-named";
 import { versioned } from "@/lib/image-version";
 import { LAYOUT_NOTE_PREFIX, PEOPLE_BLOCK_TYPES, PEOPLE_HINT_PATTERN, peopleKind, shownDescription, shownHeadline, shownText } from "@/lib/people-data";
 
@@ -13,7 +14,7 @@ type Sql = ReturnType<typeof database>;
  * The columns every Block comes from. Use it as `SELECT ${blockColumns(sql)} FROM ${blockJoins(sql)}`
  * so /api/blocks, boards, share links and the time machine return the same shape.
  */
-export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type, p.url AS page_url, p.title AS page_title,
+export const blockColumns = (sql: Sql) => sql`b.id, s.host, p.type AS page_type, p.url AS page_url, p.title AS page_title, ${NAMED(sql)} AS page_named,
   b.viewport, b.type_hint, b.block_type, b.headline, b.background, b.width, b.height, b.image_key, b.thumbnail_key, b.image_slices,
   s.platform, s.theme_name, s.apps, b.buttons, b.images, b.videos, left(b.text, 400) AS text, b.clip, b.staff_pick, s.design_tier, c.id AS image_version`;
 
@@ -48,7 +49,7 @@ export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
  * pages have no live capture already; the filter here keeps the store hidden even if a later change to the rule
  * (live_wanted) lost that.
  */
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id AND s.blocked_at IS NULL`;
 /**
  * Every approved capture, the replaced ones too. Only for records that are history on purpose and show no block
  * picture of a replaced capture: the pictures Blimp made of A/B test versions (server/ab-tests.ts). A blocked store
@@ -77,8 +78,9 @@ export function toBlock(r: Record<string, unknown>): Block & { thumb?: string; s
   const clip = r.clip as StoredClip | null | undefined;
   const slices = Array.isArray(r.image_slices) ? (r.image_slices as StoredSlice[]).filter((s) => s?.src && s.width > 0 && s.height > 0) : [];
   const v = r.image_version;
+  const named = rowName({ url: r.page_url, type: r.page_type, title: r.page_title, named: r.page_named });
   return {
-    id: r.id as string, host: r.host as string, pageType: r.page_type as string, pageUrl: r.page_url as string,
+    id: r.id as string, host: r.host as string, pageType: r.page_type as string, ...(named && { pageName: named.name }), pageUrl: r.page_url as string,
     pageTitle: (r.page_title as string | null) ?? null, viewport: r.viewport as Block["viewport"], typeHint: r.type_hint as string,
     // Reviews, testimonials and customer galleries: a layout note and the store's own heading only, never a person's words (lib/people-data.ts).
     headline: shownHeadline(r.block_type as string | null, r.type_hint as string, r.headline as string | null, r.host as string), bg: r.background as string, w: r.width as number, h: r.height as number,

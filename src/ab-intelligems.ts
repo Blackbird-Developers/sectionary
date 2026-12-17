@@ -129,6 +129,9 @@ const MATCH: Record<string, string> = {
   contains: 'contains', startswith: 'starts-with', endswith: 'ends-with',
   matchesregex: 'matches', regex: 'matches', notequals: 'not-equals', doesnotequal: 'not-equals',
   notcontains: 'not-contains', doesnotcontain: 'not-contains',
+  // Gruns' menu test, 16 Dec 2026: every page but those under /a/.
+  notstartswith: 'not-starts-with', doesnotstartwith: 'not-starts-with',
+  notendswith: 'not-ends-with', doesnotendwith: 'not-ends-with',
 };
 const matchWord = (filter: unknown) => MATCH[(str(filter) ?? 'equals').toLowerCase().replace(/[^a-z]/g, '')] ?? (str(filter) ?? 'equals');
 
@@ -149,6 +152,23 @@ function pagesOf(expId: string, config: Obj): AbPageRule[] {
   }
   if (objs(config.experienceProductTargeting).some((t) => t.experienceId === expId)) pages.push({ on: 'product', match: 'equals', value: 'chosen products' });
   return pages;
+}
+
+/**
+ * The products a test runs on, as its product targeting lists them: Shopify's product ids (cocofloss's template test,
+ * 14 Dec 2026: [{ query: { key: "productId", type: "productId", value: "4642248360030,…", filter: "includes" } }]).
+ * Null for a test with no product targeting, one that leaves products out, or one whose list names no id.
+ */
+export function chosenProductIds(config: Obj, expId: string): string[] | null {
+  const ids: string[] = [];
+  for (const t of objs(config.experienceProductTargeting).filter((t) => t.experienceId === expId)) {
+    for (const q of queriesOf(t)) {
+      if (!/^productids?$/i.test(str(q.type) ?? str(q.key) ?? '')) return null;
+      if (!/^(?:includes|equals|is|in)$/i.test(str(q.filter) ?? 'includes')) return null;
+      ids.push(...String(q.value ?? '').split(',').map((v) => v.trim()).filter((v) => /^\d{1,20}$/.test(v)));
+    }
+  }
+  return ids.length ? [...new Set(ids)] : null;
 }
 
 const DEVICE = /^(mobile|desktop|tablet)$/i;

@@ -197,7 +197,7 @@ export type DesignExample = {
   strengths: string[];
   /** What this person found weak (staff only). */
   weaknesses: string[];
-  /** Why, in their words (always there for a 4 or a 1). */
+  /** Why, in their words (optional; always there for a 4 or a 1 rated before Dec 2026). */
   note: string | null;
   by: string;
   rated_at: string;
