@@ -3,9 +3,9 @@
  * /bot never disagree.
  */
 
-/** Where people write for removals, privacy and everything else. A deploy stops
- * without it (.github/workflows/deploy-aws.yml); a local build without it points
- * at the removal form on /bot instead. */
+/** Where people write for removals, privacy and everything else. A deploy warns
+ * without it (.github/workflows/deploy-aws.yml); the bot page then offers the
+ * removal form alone, and the other pages say the address is coming. */
 export const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL || null;
 
 /** Bump when the wording of Terms, Privacy or /bot changes. */
