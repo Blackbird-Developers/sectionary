@@ -194,6 +194,9 @@ export const captureDiffs = pgTable("capture_diffs", {
 export const blockReviews = pgTable("block_reviews", {
   id: uuid("id").primaryKey().defaultRandom(), blockId: uuid("block_id").references(() => blocks.id, { onDelete: "set null" }),
   captureKey: jsonb("capture_key").notNull(), scope: text("scope").notNull().default("block"), parentId: uuid("parent_id"),
+  // What the review is about (migration 0050): 'block', 'page' or 'site'. Left out, the database fills it from the scope (review_about).
+  // A retake is always scope 'page'; asked because of one block it is about 'block'.
+  about: text("about").notNull(),
   reviewerKind: text("reviewer_kind").notNull(), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
   action: text("action").notNull(), issue: text("issue"), score: integer("score"), comment: text("comment"),
   proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),
@@ -219,6 +222,14 @@ export const captureRecipes = pgTable("capture_recipes", {
   recipe: jsonb("recipe").notNull(), source: text("source").notNull(), note: text("note"), madeBy: text("made_by").notNull(),
   fromReview: uuid("from_review").references(() => blockReviews.id, { onDelete: "set null" }), ...timestamps,
 }, (t) => [uniqueIndex("capture_recipes_key_uidx").on(t.host, sql`coalesce(${t.pageType}, '')`)]);
+
+// What a page is called (migration 0052): a person's name for it, or Claude's where its address and title say nothing
+// (web/src/lib/page-names.ts). One per page as users see it (pages.match_key).
+export const pageNames = pgTable("page_names", {
+  siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }), matchKey: text("match_key").notNull(),
+  name: text("name").notNull(), source: text("source").notNull(), was: text("was"), wasSource: text("was_source"),
+  setBy: text("set_by").notNull(), setById: uuid("set_by_id"), ...timestamps,
+}, (t) => [primaryKey({ columns: [t.siteId, t.matchKey] }), index("page_names_person_idx").on(t.updatedAt.desc()).where(sql`source = 'person'`)]);
 
 // The review learner's runs and lessons (migration 0024). One daily row per day; the newest 'done' row's lessons are the current ones.
 export const learnerRuns = pgTable("learner_runs", {
@@ -311,7 +322,51 @@ export const abTestReviews = pgTable("ab_test_reviews", {
   verdict: text("verdict").notNull(), reason: text("reason"), pageUrl: text("page_url"), note: text("note"),
   reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }), reviewerLabel: text("reviewer_label").notNull(),
   undoneAt: timestamp("undone_at", { withTimezone: true }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId)]);
+  // Migration 0049: the part the reviewer clicked (web/src/lib/ab-review.ts AbPart) and their pictures (ab_review_pictures ids), with 'can' only.
+  part: jsonb("part"), pictures: uuid("pictures").array().notNull().default([]),
+  // Migration 0051: left for later since then, with 'can' only: it starts with Start all, or at the next 02:00 UTC.
+  laterAt: timestamp("later_at", { withTimezone: true }),
+}, (t) => [index("ab_test_reviews_experiment_idx").on(t.experimentId, t.createdAt), index("ab_test_reviews_test_idx").on(t.host, t.tool, t.experimentToolId), index("ab_test_reviews_later_idx").on(t.laterAt).where(sql`later_at IS NOT NULL`)]);
+
+// A reviewer's picture of one version of a test (migration 0049), in the private bucket of review pictures.
+export const abReviewPictures = pgTable("ab_review_pictures", {
+  id: uuid("id").primaryKey().defaultRandom(), experimentId: uuid("experiment_id").references(() => abExperiments.id, { onDelete: "cascade" }),
+  host: text("host").notNull(), experimentToolId: text("experiment_tool_id").notNull(), variationToolId: text("variation_tool_id").notNull(),
+  s3Key: text("s3_key").notNull().unique(), contentType: text("content_type").notNull(), bytes: integer("bytes").notNull(),
+  width: integer("width"), height: integer("height"),
+  uploaderId: uuid("uploader_id").references(() => users.id, { onDelete: "set null" }), uploaderLabel: text("uploader_label").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("ab_review_pictures_experiment_idx").on(t.experimentId, t.createdAt)]);
+
+// How each crawler run went for an answer (migration 0049), kept by `npm run ab-outcomes` from the capture's ledger.
+export const abAnswerRuns = pgTable("ab_answer_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), reviewId: uuid("review_id").notNull().references(() => abTestReviews.id, { onDelete: "cascade" }),
+  at: timestamp("at", { withTimezone: true }).notNull(), day: date("day").notNull(), url: text("url"),
+  // 'pictured' | 'partly' | 'not-pictured' | 'skipped'; checked: Claude's look, 'match' | 'no-match'
+  outcome: text("outcome").notNull(), pictures: integer("pictures").notNull().default(0), reason: text("reason"), checked: text("checked"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("ab_answer_runs_review_id_at_key").on(t.reviewId, t.at)]);
+
+// A/B pictures now or later (migration 0051): a run in AWS (the sectionary-crawler task, command ab-run), one unfinished at a
+// time, and a job per "Can picture" answer on its way, as retakeRuns and retakeJobs below.
+export const abPictureRuns = pgTable("ab_picture_runs", {
+  id: uuid("id").primaryKey().defaultRandom(), status: text("status").notNull().default("starting"), taskArn: text("task_arn"), note: text("note"),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(), heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("ab_picture_runs_live_uidx").on(sql`(${t.finishedAt} IS NULL)`).where(sql`finished_at IS NULL`)]);
+
+export const abPictureJobs = pgTable("ab_picture_jobs", {
+  id: uuid("id").primaryKey().defaultRandom(), reviewId: uuid("review_id").notNull().references(() => abTestReviews.id, { onDelete: "cascade" }),
+  runId: uuid("run_id").references(() => abPictureRuns.id, { onDelete: "set null" }),
+  // 'queued', 'starting', 'capturing', 'uploading', 'importing', then 'done' (the answer's newest ab_answer_runs row says how it went) or 'failed' (note says why).
+  state: text("state").notNull().default("queued"), note: text("note"), requestedById: uuid("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+  requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(), startedAt: timestamp("started_at", { withTimezone: true }),
+  etaAt: timestamp("eta_at", { withTimezone: true }), finishedAt: timestamp("finished_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("ab_picture_jobs_active_uidx").on(t.reviewId).where(sql`state NOT IN ('done', 'failed')`),
+  index("ab_picture_jobs_queued_idx").on(t.requestedAt).where(sql`state = 'queued'`), index("ab_picture_jobs_review_idx").on(t.reviewId, t.requestedAt),
+]);
 
 // What is typical per industry ('all' for every one), page type and viewport (SEC-31, migration 0014). Written by `npm run benchmarks`; served only when n >= 10.
 export const benchmarks = pgTable("benchmarks", {

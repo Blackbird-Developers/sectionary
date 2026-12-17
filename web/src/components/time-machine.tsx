@@ -7,11 +7,15 @@ import { Select } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { API_MODE, assetUrl } from "@/lib/data-source";
 import type { BlockHistory } from "@/contracts/api";
-import { labelFor, typeOf, type Block } from "@/lib/blocks";
+import { BlockClip } from "@/components/block-clip";
+import { labelFor, shotsOf, typeOf, type Block } from "@/lib/blocks";
 
 type Capture = BlockHistory["captures"][number];
 type Mode = "side" | "swipe";
 type View = "block" | "page";
+
+/** Screenshots are taken at two image pixels per CSS pixel. */
+const CAPTURE_SCALE = 2;
 
 const date = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
@@ -57,7 +61,9 @@ export function useTimeMachine(block: Block, enabled = true, pageOnly = false) {
 export type TimeMachine = ReturnType<typeof useTimeMachine>;
 
 function Shot({ capture, view, block }: { capture: Capture; view: View; block: Block }) {
-  const shot = view === "page" ? capture.fullPage : capture.block ? { src: capture.block.src, w: capture.block.w, h: capture.block.h } : null;
+  // A tall full page (fullPageParts) or block (shotsOf) comes in slices, stacked here into one picture.
+  const parts = view === "page" ? (capture.fullPageParts ?? (capture.fullPage ? [capture.fullPage] : [])) : capture.block ? shotsOf(capture.block) : [];
+  const shot = parts[0] ?? null;
   if (capture.withheld) {
     // A newer approved capture replaced this one (migration 0045): its date and what changed stay, its pictures are not shown.
     return (
@@ -73,9 +79,33 @@ function Shot({ capture, view, block }: { capture: Capture; view: View; block: B
       </div>
     );
   }
+  const alt = `${view === "page" ? "Full page" : labelFor(typeOf(block))} on ${date(capture.capturedAt)}`;
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img src={assetUrl(shot.src)} alt={`${view === "page" ? "Full page" : labelFor(typeOf(block))} on ${date(capture.capturedAt)}`} width={shot.w} height={shot.h} className="block h-auto w-full" style={{ background: capture.block?.bg }} />
+    <div className="relative" style={{ background: capture.block?.bg }}>
+      {parts.map((p, i) => (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img key={p.src} src={assetUrl(p.src)} alt={i === 0 ? alt : ""} width={p.w} height={p.h} loading={i === 0 ? undefined : "lazy"} className="block h-auto w-full" />
+      ))}
+      {/* What moved that day plays over the screenshot while it is on screen, as in the block and page viewers. */}
+      {view === "block" ? capture.block && <BlockClip block={capture.block} mode="view" label /> : <PageClips clips={capture.clips ?? []} parts={parts} />}
+    </div>
+  );
+}
+
+/**
+ * A capture's moving blocks over its full-page screenshot, each where it starts (`top`), as PageClips in the page
+ * viewer does: only blocks that span the page, since a block's left edge is not stored.
+ */
+function PageClips({ clips, parts }: { clips: (Block & { top: number })[]; parts: { w: number; h: number }[] }) {
+  const pageW = (parts[0]?.w ?? 0) / CAPTURE_SCALE;
+  const pageH = parts.reduce((sum, p) => sum + p.h, 0) / CAPTURE_SCALE;
+  if (!pageW || !pageH) return null;
+  return clips.map((block) =>
+    block.w < pageW - 2 ? null : (
+      <div key={block.id} className="pointer-events-none absolute left-0 w-full" style={{ top: `${(block.top / pageH) * 100}%`, height: `${(block.h / pageH) * 100}%` }}>
+        <BlockClip block={block} mode="view" label />
+      </div>
+    ),
   );
 }
 

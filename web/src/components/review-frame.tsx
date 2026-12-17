@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, ArrowRight, LoaderCircle } from "lucide-react";
+import { waitingPages } from "@/components/later-retakes";
 import { RetakeWatcher, useRetakeStatus } from "@/components/retake-watcher";
 import { cn } from "@/lib/utils";
 import { incomingApi, type IncomingSummary } from "@/lib/incoming";
@@ -37,8 +38,12 @@ export type ReviewNumbers = {
   /** The A/B tests review: tests to decide, and every live test. */
   ab: AbReviewCounts | null;
   mine: number | null;
+  /** Pages left in Retakes to start: they wait for Start all. */
+  later: number;
   /** Retake jobs on their way in AWS now; null before the watcher's first answer. */
   running: number | null;
+  /** Pages whose retake failed and waits for Try again. */
+  stuck: number;
   /** Which numbers could not be had. */
   failed: ReadonlySet<string>;
 };
@@ -55,9 +60,12 @@ export function useReviewNumbers(all = false): ReviewNumbers {
   const [design, setDesign] = useState<DesignQueueCounts | null>(null);
   const [ab, setAb] = useState<AbReviewCounts | null>(null);
   const [mine, setMine] = useState<number | null>(null);
+  const [later, setLater] = useState(0);
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const status = useRetakeStatus();
   const running = status ? status.jobs.filter((j) => isActive(j.state)).length : null;
+  // Failed, and nothing tries them again by itself: they need a person as the ones whose tries ran out do.
+  const stuck = status ? status.jobs.filter((j) => j.again).length : 0;
 
   const load = useCallback(() => {
     const ok = (key: string) => setFailed((f) => (f.has(key) ? new Set([...f].filter((k) => k !== key)) : f));
@@ -70,6 +78,8 @@ export function useReviewNumbers(all = false): ReviewNumbers {
       setCounts({ counts: r.counts, ages: r.ages ?? null });
       ok("counts");
     }, fail("counts"));
+    // Without it the card only says less, so a failure is not shown.
+    reviewApi.later().then((r) => setLater(waitingPages(r)), () => {});
     if (!all) return;
     siteReviewApi.counts().then((c) => {
       setSites(c);
@@ -117,7 +127,7 @@ export function useReviewNumbers(all = false): ReviewNumbers {
     lastRunning.current = running;
   }, [running, load]);
 
-  return { incoming, counts: counts?.counts ?? null, ages: counts?.ages ?? null, sites, design, ab, mine, running, failed };
+  return { incoming, counts: counts?.counts ?? null, ages: counts?.ages ?? null, sites, design, ab, mine, later, running, stuck, failed };
 }
 
 const COULD_NOT: StepCard = { count: null, sub: "The number could not be loaded.", next: "", act: false };
@@ -130,7 +140,7 @@ export function stepCards(n: ReviewNumbers): Record<BlockStep, StepCard> {
     blocks: or("counts", fixCard(n.counts ? { open: n.counts.open, unsure: n.counts["ai-unsure"] } : null)),
     retakes: or(
       "counts",
-      retakesCard(n.counts && n.ages && n.running !== null ? { running: n.running, waiting: n.counts.retakes, needs: n.ages.retakesNeedPerson ?? 0 } : null),
+      retakesCard(n.counts && n.ages && n.running !== null ? { running: n.running, waiting: n.counts.retakes, needs: (n.ages.retakesNeedPerson ?? 0) + n.stuck, later: n.later } : null),
     ),
     learned: learnedCard(),
   };
@@ -155,6 +165,14 @@ export function ReviewFrame({ area, step, children }: { area: ReviewArea; step?:
           <StepStrip current={step} />
           <StepHead step={step} />
         </>
+      )}
+      {/* Fix blocks is a tab of Sites, and Retakes an area of its own: what the step is for, without the four steps. */}
+      {area === "sites" && <SitesTabs current={step === "blocks" ? "blocks" : "sites"} />}
+      {area !== "blocks" && step && (
+        <div className="flex flex-col gap-2">
+          <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">{STEPS[step].about}</p>
+          <Flows step={step} />
+        </div>
       )}
       {children}
       {/* Instant retakes (migration 0035): how each page's retake is getting on, and a toast when one is done. */}
@@ -217,37 +235,62 @@ function StepHead({ step }: { step: BlockStep }) {
         Step {s.num} · {s.name}: {s.title.charAt(0).toLowerCase() + s.title.slice(1)}
       </h2>
       <p className="max-w-3xl text-[13px] text-pretty text-muted-foreground">{s.about}</p>
-      <ul aria-label="Where it goes next" className="flex flex-wrap gap-1.5">
-        {s.flows.map((f) => (
-          <li key={f.what} className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-[12px]">
-            <span className="font-medium">{f.what}</span>
-            <ArrowRight className="size-3 text-muted-foreground" aria-hidden />
-            <span className="text-muted-foreground">{f.goes}</span>
-          </li>
-        ))}
-      </ul>
+      <Flows step={step} />
     </section>
+  );
+}
+
+/** Where each decision of a step sends things. */
+function Flows({ step }: { step: BlockStep }) {
+  return (
+    <ul aria-label="Where it goes next" className="flex flex-wrap gap-1.5">
+      {STEPS[step].flows.map((f) => (
+        <li key={f.what} className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-card px-2.5 text-[12px]">
+          <span className="font-medium">{f.what}</span>
+          <ArrowRight className="size-3 text-muted-foreground" aria-hidden />
+          <span className="text-muted-foreground">{f.goes}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
 /** Step 4's two screens: what the review learner learned, and Blimp's own model. */
 export function LearnedTabs({ current }: { current: "lessons" | "model" }) {
-  const tab = (key: "lessons" | "model", href: string, label: string) => (
-    <Link
-      href={href}
-      aria-current={current === key ? "page" : undefined}
-      className={cn(
-        "-mb-px h-9 border-b-2 text-[14px] leading-9 font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-        current === key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
-      )}
-    >
-      {label}
-    </Link>
-  );
   return (
     <nav aria-label="Learned" className="flex gap-5 border-b">
-      {tab("lessons", "/review/lessons", "What the learner learned")}
-      {tab("model", "/review/model", "Blimp’s model")}
+      <Tab on={current === "lessons"} href="/review/lessons">What the learner learned</Tab>
+      <Tab on={current === "model"} href="/review/model">Blimp’s model</Tab>
     </nav>
+  );
+}
+
+/** Sites' two screens: whole stores, and the flagged blocks of all of them, with how many of each wait for a decision. */
+function SitesTabs({ current }: { current: "sites" | "blocks" }) {
+  const { counts } = useReviewNumbers();
+  const blocks = counts ? counts.open + counts["ai-unsure"] : 0;
+  return (
+    <nav aria-label="Sites" className="flex gap-5 border-b">
+      <Tab on={current === "sites"} href="/review/sites">Sites</Tab>
+      <Tab on={current === "blocks"} href="/review/blocks">
+        Fix blocks
+        {blocks > 0 && <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">{blocks.toLocaleString("en-GB")}</span>}
+      </Tab>
+    </nav>
+  );
+}
+
+function Tab({ on, href, children }: { on: boolean; href: string; children: React.ReactNode }) {
+  return (
+    <Link
+      href={href}
+      aria-current={on ? "page" : undefined}
+      className={cn(
+        "-mb-px h-9 border-b-2 text-[14px] leading-9 font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+        on ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+      )}
+    >
+      {children}
+    </Link>
   );
 }

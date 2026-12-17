@@ -18,6 +18,9 @@ const COPY = {
   team: { name: "Team", price: { month: "$20", year: "$192" }, per: " per seat", points: ["Everything in Pro", "One bill for the studio", "Pick the number of seats"] },
 } as const;
 
+/** Twelve monthly payments less the yearly price, from COPY above. */
+const SAVING = { pro: "$48", team: "$48 per seat" } as const;
+
 type PaddleGlobal = {
   Environment: { set(env: string): void };
   Initialize(options: { token: string; eventCallback?: (e: { name?: string }) => void }): void;
@@ -93,7 +96,7 @@ export function PlanPicker({ plan, userId, email, prices, clientToken, paddleEnv
         items: [{ priceId, quantity: target === "team" ? seats : 1 }],
         customer: { email },
         customData: { userId },
-        settings: { displayMode: "overlay", successUrl: `${location.origin}/account?checkout=done`, allowLogout: false },
+        settings: { displayMode: "overlay", successUrl: `${location.origin}/account?tab=plan&checkout=done`, allowLogout: false },
       });
     } catch (e) {
       setError((e as Error).message);
@@ -133,6 +136,12 @@ export function PlanPicker({ plan, userId, email, prices, clientToken, paddleEnv
                 <span className="font-heading text-[22px] font-semibold text-foreground tabular-nums">{c.price[interval]}</span>
                 {p !== "free" && ` a ${interval}${c.per}`}
               </p>
+              {/* Only where a yearly price exists to switch to; the saving is against twelve monthly payments. */}
+              {p !== "free" && prices[p].year && (
+                <p className="-mt-2 text-[12px] text-muted-foreground">
+                  {interval === "year" ? `${SAVING[p]} less than paying monthly` : `Or ${c.price.year} a year${c.per}: ${SAVING[p]} less`}
+                </p>
+              )}
               <ul className="flex flex-col gap-1.5 text-[13px]">
                 {c.points.map((pt) => (
                   <li key={pt} className="flex gap-2">

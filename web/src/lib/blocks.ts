@@ -2,17 +2,7 @@
 import type { Block } from "@/contracts/block";
 export type { Block, BlockSet } from "@/contracts/block";
 
-export const PAGE_TYPE_LABEL: Record<string, string> = {
-  home: "Home",
-  collection: "Collection",
-  product: "Product",
-  cart: "Cart",
-  checkout: "Checkout",
-  page: "Page",
-  blog: "Blog",
-  article: "Article",
-  other: "Other",
-};
+export { PAGE_TYPE_LABEL } from "./page-names.ts";
 
 /**
  * What makes two blocks the same section of a store: a product grid is

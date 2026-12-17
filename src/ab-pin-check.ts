@@ -23,6 +23,7 @@ import type { Manifest } from '../web/src/contracts/manifest.js';
 import type { AbExperiment } from '../web/src/contracts/ab-tests.js';
 import { blockTestReports } from './ab-guard.js';
 import { PinRun, previewBarFlagLines, previewReportLines, surveyLines } from './ab-pin.js';
+import { TARGET_GONE } from './ab-targets.js';
 import { capturePage, DEFAULT_CAPTURE, type CaptureOptions, type PageResult } from './capture-page.js';
 import { Politeness } from './polite.js';
 
@@ -215,6 +216,11 @@ async function proxy(): Promise<http.Server> {
       return;
     }
     asked.push({ method: req.method ?? '', url: u.href, mobile: /Mobile/.test(String(req.headers['user-agent'] ?? '')), page: /text\/html/.test(String(req.headers.accept ?? '')) });
+    // A store that moved: every page of its old address opens on the new one.
+    if (u.hostname === 'old.test') {
+      res.writeHead(301, { location: `${ORIGIN}${u.pathname}${u.search}` }).end();
+      return;
+    }
     if (u.hostname === 'shop.test') {
       res.writeHead(u.pathname === '/favicon.ico' ? 404 : 200, { 'content-type': 'text/html; charset=utf-8' }).end(u.pathname === '/favicon.ico' ? '' : site.html);
       return;
@@ -238,18 +244,18 @@ async function proxy(): Promise<http.Server> {
 
 // ---- One capture ----
 
-const polite = new Politeness({ ownSites: ['shop.test'] });
+const polite = new Politeness({ ownSites: ['shop.test', 'old.test'] });
 /** A pinned page the crawler asked for: one that names a version. A page the store's script opens afterwards does not (the tool takes igTg out first). */
 const pinned = (a: Asked) => a.page && a.url.includes('igTg=');
 
-async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[] }) {
+async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[]; host?: string }) {
   site = { html: opts.html ?? STORE, script: toolScript(opts.exps, opts.variant) };
   const out = path.join(DIR, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60));
   const run = opts.run ?? new PinRun(8);
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: opts.host ?? 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
   const from = asked.length;
   const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin, pages: opts.pages });
-  const dir = path.join(out, 'shop.test', r.slug);
+  const dir = path.join(out, opts.host ?? 'shop.test', r.slug);
   const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => 'null')) as Manifest | null;
   const mine = asked.slice(from);
   return { r, run, dir, manifest, versions: manifest?.abVersions ?? [], navigations: mine.filter(pinned), asked: mine, said: r.lines.filter((l) => /A\/B/.test(l)).map((l) => l.trim()).join(' | ') };
@@ -284,6 +290,25 @@ async function main(): Promise<void> {
         && b.variationId === 'exp-promo-b' && !b.captured && b.text.includes('Free returns, always') && g > 150
         && c.navigations.length === 2 && c.r.pinnedVisits === 2;
       note(name, ok, `${c.versions.map((v) => `${v.file} "${v.text.slice(0, 30)}"${v.captured ? ' (captured)' : ''}`).join(' | ')} · copy of the capture's picture: ${sameAsCapture} · green ${Math.round(g)} · ${c.navigations.length} pinned visit(s) · ${c.said}`);
+    }
+    {
+      // Tests that cannot show (src/ab-targets.ts): the store changed its page after the test was made, so the edit's
+      // part of the page is not on it. No pinned visit; the result says the part was missing.
+      const name = 'a test whose edit aims at a part not on the page: no pinned visit, said to be broken';
+      const old = TEXT_TEST({ versions: [TEXT_TEST().versions[0], { ...TEXT_TEST().versions[1], edit: { selector: '#promo-text-2025', find: 'Free shipping over $50', replace: 'Free returns, always' } }] });
+      const c = await capture(browser, name, { exps: [old], pin: ['exp-promo'] });
+      const t = c.r.abTargets?.['exp-promo'];
+      const ok = c.versions.length === 0 && c.navigations.length === 0 && !c.r.pinnedVisits && t?.gone === true && c.said.includes(TARGET_GONE);
+      note(name, ok, `target ${JSON.stringify(t)} · ${c.navigations.length} pinned visit(s) · ${c.said}`);
+    }
+    {
+      // The capture is dealt a version like any shopper: dealt the new one, the old text is gone from the page, and the
+      // new text there says the edit works.
+      const name = 'dealt the version that changed the text: the part is found, both versions pictured';
+      const c = await capture(browser, name, { exps: [TEXT_TEST({ dealt: { ordinary: 1 } })], pin: ['exp-promo'] });
+      const t = c.r.abTargets?.['exp-promo'];
+      const ok = t?.gone === false && c.versions.length === 2 && c.navigations.length === 2;
+      note(name, ok, `target ${JSON.stringify(t)} · ${c.versions.length} version(s) · ${c.navigations.length} pinned visit(s) · ${c.said}`);
     }
     {
       // The guard's own reading, without a capture: what each stopped report said.
@@ -528,6 +553,24 @@ async function main(): Promise<void> {
         && files.every((n) => n > 1000) && a.width === 1440 && a.kind === 'redirect' && tool === 1 && c.r.pinnedVisits === 2 && /2 page\(s\) of 2 versions \(redirect\)/.test(c.said)
         && t.manifest?.abPages?.filter((p) => p.file).length === 2 && views === 1 && !c.run.stopped;
       note(name, ok, `${(c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`).join(', ')} · the tool's script asked for ${tool} time(s) · ${c.said} · template: ${t.said}`);
+    }
+    {
+      // Cocofloss, 16 Dec 2026: the store moved, and every page of the address Blimp knows opens on the new one.
+      const name = 'a store that moved to another address: each version page pictured there';
+      const base = { name: 'Test', toolType: 'theme', preview: false, audience: { countries: [], excludedCountries: [], devices: [], rules: [] } };
+      const floss: AbExperiment = {
+        ...base, id: 'exp-floss', type: 'theme', pages: [{ on: 'path', match: 'equals', value: '/products/floss' }],
+        variations: [
+          { id: 'exp-floss-a', name: 'Control', control: true, share: 50, changes: [{ kind: 'template', template: 'product', view: null }] },
+          { id: 'exp-floss-b', name: 'Refresh', control: false, share: 50, changes: [{ kind: 'template', template: 'product', view: 'refresh' }] },
+        ],
+      };
+      const c = await capture(browser, name, { url: 'http://old.test/products/floss', host: 'old.test', exps: [TEXT_TEST()], variant: { widget: 'none' }, pin: [], pages: [floss] });
+      const shown = (c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`);
+      const ok = c.manifest?.abPages?.length === 2 && c.manifest.abPages.every((p) => p.file && !p.error)
+        && c.manifest.abPages[0].url === `${ORIGIN}/products/floss` && c.manifest.abPages[1].url === `${ORIGIN}/products/floss?view=refresh`
+        && c.asked.filter((x) => x.page && x.url.startsWith('http://old.test/')).length === 1 && !c.run.stopped;
+      note(name, ok, `${shown.join(', ')} · ${c.said}`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them

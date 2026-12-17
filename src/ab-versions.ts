@@ -90,7 +90,7 @@ export type VersionPlan = {
 };
 
 const trimSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, '') || '/' : p || '/');
-const NEGATIVE = new Set(['not-equals', 'not-contains']);
+const NEGATIVE = new Set(['not-equals', 'not-contains', 'not-starts-with', 'not-ends-with']);
 
 /** Whether one page rule holds for the address: true, false, or null when the address cannot tell. */
 function ruleHolds(rule: AbPageRule, url: URL): boolean | null {
@@ -113,6 +113,8 @@ function ruleHolds(rule: AbPageRule, url: URL): boolean | null {
     case 'contains': case 'not-contains': holds = value !== '' && subject.includes(value); break;
     case 'starts-with': holds = subject.startsWith(value); break;
     case 'ends-with': holds = subject.endsWith(value); break;
+    case 'not-starts-with': holds = value !== '' && subject.startsWith(value); break;
+    case 'not-ends-with': holds = value !== '' && subject.endsWith(value); break;
     default: return null; // a pattern from a store's configuration is never run
   }
   return NEGATIVE.has(rule.match) ? !holds : holds;

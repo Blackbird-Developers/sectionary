@@ -178,23 +178,63 @@ test('the task definition, the workflow and the setup script name the same thing
   assert.ok(taskPolicy.Statement.some((s) => s.Action === 's3:GetObject' && s.Resource === `arn:aws:s3:::${bucket}/*`), 'the task may read what is handed over');
 });
 
+/** The paths an event of the workflow is limited to. */
+function pathsOf(workflow: string, event: 'push' | 'pull_request'): string[] {
+  const listed = workflow.match(new RegExp(`^ {2}${event}:\\r?\\n(?: +(?:#|branches:).*\\r?\\n)* +paths:\\r?\\n((?: +- .*\\r?\\n)+)`, 'm'));
+  assert.ok(listed, `${event} lists its paths`);
+  return listed[1].split('\n').map((line) => line.trim().replace(/^- /, '')).filter(Boolean);
+}
+
+/** A step of the workflow, from its name (or its first line) to the next step. */
+function stepOf(workflow: string, first: string): string {
+  const at = workflow.indexOf(`      - ${first}`);
+  assert.ok(at >= 0, `the workflow has the step: ${first}`);
+  return workflow.slice(at).split(/\r?\n(?= {6}- | {2}\S)/)[0];
+}
+
+test('a merge that changes what goes into the image builds and registers it, one at a time, and runs no command', async () => {
+  const workflow = await read('.github/workflows/crawler.yml');
+  assert.match(workflow, /^ {2}push:\r?\n {4}branches: \[main\]\r?$/m, 'main only: the deploy role trusts nothing else');
+  assert.deepEqual(pathsOf(workflow, 'push'), pathsOf(workflow, 'pull_request'), 'what is checked before the merge is built after it');
+  for (const first of ["name: This commit's image", 'name: Register the task definition with it']) {
+    assert.doesNotMatch(stepOf(workflow, first), /^ {8}if:/m, `a merge runs: ${first}`);
+  }
+  // The one step that starts a task.
+  assert.equal(workflow.match(/aws ecs run-task /g)?.length, 1);
+  const run = stepOf(workflow, 'name: "crawler: ${{ inputs.command }}"');
+  assert.match(run, /aws ecs run-task /);
+  assert.match(run, /^ {8}if: github\.event_name == 'workflow_dispatch'\r?$/m, 'a merge runs no command');
+  // An older commit's image registered last would be the one retakes run. A run started by hand never waits for a merge, nor is dropped for one.
+  assert.match(workflow, /group: \$\{\{ github\.event_name == 'push' && 'crawler-image-main' \|\| format\('crawler-run-\{0\}', github\.run_id\) \}\}\r?\n +cancel-in-progress: false/);
+});
+
+test('ECR keeps the image the dispatcher runs, however many are built after it', async () => {
+  const setup = await read('ops/aws/crawler-setup.sh');
+  const policy = setup.match(/--lifecycle-policy-text \\\r?\n +'(\{.*\})'/);
+  assert.ok(policy, 'the setup script sets what ECR keeps');
+  const { rules } = JSON.parse(policy[1]) as { rules: { rulePriority: number; selection: { tagStatus: string; tagPrefixList?: string[]; countType: string; countNumber: number } }[] };
+  const [kept, rest] = [...rules].sort((a, b) => a.rulePriority - b.rulePriority);
+  // An image a rule names is never deleted by a rule after it, so the order is what keeps it.
+  assert.deepEqual(kept.selection, { tagStatus: 'tagged', tagPrefixList: ['dispatch'], countType: 'imageCountMoreThan', countNumber: 1 });
+  assert.deepEqual(rest.selection, { tagStatus: 'any', countType: 'imageCountMoreThan', countNumber: 10 });
+  assert.match(setup, /put-image --repository-name "\$NAME" --image-tag dispatch /, 'and tags the image it gives the dispatcher');
+});
+
 test('a pull request that changes what goes into the image builds it as a run would, and starts its commands', async () => {
   const [workflow, dockerfile] = await Promise.all([read('.github/workflows/crawler.yml'), read('ops/crawler/Dockerfile')]);
   const builds = [...workflow.matchAll(/docker build (.*) -t \S+ \.\r?$/gm)].map((m) => m[1]);
   assert.equal(builds.length, 2, 'a run and a pull request build the image');
   assert.equal(builds[0], builds[1], 'in the same way');
-  const listed = workflow.match(/^ {2}pull_request:\r?\n(?: +#.*\r?\n)* +paths:\r?\n((?: +- .*\r?\n)+)/m);
-  assert.ok(listed, 'the pull request check lists its paths');
-  const paths = listed[1].split('\n').map((line) => line.trim().replace(/^- /, '')).filter(Boolean);
+  const paths = pathsOf(workflow, 'pull_request');
   const checked = (file: string) => paths.some((p) => pattern(p).test(file));
   for (const source of [...copied(dockerfile), 'ops/crawler/Dockerfile', 'ops/crawler/Dockerfile.dockerignore', '.github/workflows/crawler.yml']) {
     assert.ok(checked(source) || checked(`${source}/any.ts`), `a pull request that changes ${source} does not check the image`);
   }
-  assert.match(workflow, /^ {4}if: github\.event_name == 'workflow_dispatch' && vars\.CRAWLER_SUBNETS != ''\r?$/m, 'a pull request does not run the task');
+  assert.match(workflow, /^ {4}if: \(github\.event_name == 'workflow_dispatch' \|\| github\.event_name == 'push'\) && vars\.CRAWLER_SUBNETS != ''\r?$/m, 'a pull request does not run the task');
   assert.match(workflow, /^ {4}if: github\.event_name == 'pull_request'\r?$/m);
   for (const start of [
     "start works npm run crawl -- --report '&&' crawl --stop", 'start works wall-check', 'start stops image-process data', 'start stops hello-capture',
-    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report ab-describe ab-asked retake-run retake-dispatch; do',
+    'start stops ab-pass', 'start stops ab-capture', 'start stops queue-copy-in', 'for command in import retakes recipes ab-library ab-import ab-report ab-describe ab-asked ab-broken ab-outcomes ab-run name-pages retake-run retake-dispatch; do',
   ]) {
     assert.ok(workflow.includes(start), `the pull request check has: ${start}`);
   }
@@ -217,7 +257,7 @@ test('run.ts reads a command as npm run does, and refuses what needs a shell', (
   assert.deepEqual(steps('import ../data --rule-hides'), [{ name: 'import', args: ['../data', '--rule-hides'], folder: 'platform' }]);
   assert.deepEqual(steps('retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data').map((s) => [s.name, s.folder]),
     [['retakes', 'platform'], ['crawl', 'root'], ['image-process', 'root'], ['import', 'platform']]);
-  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report, ab-describe, ab-asked, retake-run, retake-dispatch\./);
+  assert.throws(() => steps(''), /No command given\. Commands: .*crawl.*ab-pass.*; and in platform\/: import, retakes, recipes, ab-library, ab-import, ab-report, ab-describe, ab-asked, ab-broken, ab-outcomes, ab-run, name-pages, retake-run, retake-dispatch\./);
   assert.throws(() => steps('crawl &&'), /A command is missing next to &&/);
   assert.throws(() => steps('crawl ; rm -rf data'), /";" needs a shell/);
   assert.throws(() => steps('crawl --report > out.txt'), /">" needs a shell/);

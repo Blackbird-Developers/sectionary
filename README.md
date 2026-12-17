@@ -279,6 +279,11 @@ npm run ab-describe                                    # (still in platform/) wh
 npm run import -- ../data/<store>/<page> --run "ab-capture <day>"   # (still in platform/) each page kept; it waits in Incoming
 ```
 
+What a page is, when its address does not say ("About us", "Landing page"), is
+in `web/src/lib/page-names.ts`. `npm run name-pages -- --dry-run` (in
+`platform/`) lists the pages only Claude can name and the price; without
+`--dry-run` it names them.
+
 The pass makes two plain requests per store and nothing else: no browser, so
 nothing on the page runs and the visit never takes part in a store's test.
 It reads Intelligems only for now; the report counts the other tools it

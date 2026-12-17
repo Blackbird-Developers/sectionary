@@ -13,7 +13,8 @@ import { useViewCheck, ViewLimitPanel } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { assetUrl } from "@/lib/data-source";
 import { cn } from "@/lib/utils";
-import { blockAt, blockTop, captureFiles, labelFor, topOf, typeOf, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { blockAt, blockTop, captureFiles, labelFor, topOf, typeOf, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { asPage, asPageInWords, pageLabel } from "@/lib/page-names";
 import { BlockClip } from "@/components/block-clip";
 import { CartCover, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage } from "@/lib/site-profile";
@@ -235,7 +236,7 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
   return (
     <dialog
       ref={ref}
-      aria-label={page ? `${PAGE_TYPE_LABEL[page.type] ?? page.type} page from ${new URL(page.url).host}` : "Page"}
+      aria-label={page ? `${asPage(page)} from ${new URL(page.url).host}` : "Page"}
       onClose={close}
       onCancel={(e) => {
         // Escape closes the info panel before the window, as in the block viewer.
@@ -268,7 +269,7 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
           {similar && (
             <section ref={similarRef} aria-labelledby="similar-pages-heading" className="mx-auto max-w-[1600px] scroll-mt-6 px-3 pt-8 pb-12 min-[700px]:px-6">
               <h3 id="similar-pages-heading" className="mb-4 font-heading text-[17px] font-semibold text-white">
-                More {(PAGE_TYPE_LABEL[page.type] ?? page.type).toLowerCase()} pages
+                More {asPageInWords(page)}s
               </h3>
               {similar}
             </section>
@@ -300,7 +301,7 @@ function Window({
   const host = new URL(page.url).host;
   const store = pageHost ?? host;
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
-  const pageLabel = PAGE_TYPE_LABEL[page.type] ?? page.type;
+  const label = pageLabel(page);
   const access = useAccess();
 
   // Which viewports have something to show: blocks, or a full-page shot.
@@ -341,7 +342,7 @@ function Window({
             <>
               <StoreIcon host={host} brand={host} size={34} className="rounded-lg" />
               <span className="flex min-w-0 flex-col leading-tight">
-                <span className="truncate font-heading text-[17px] font-semibold min-[700px]:text-[19px]">{pageLabel}</span>
+                <span className="truncate font-heading text-[17px] font-semibold min-[700px]:text-[19px]">{label}</span>
                 <span className="truncate font-mono text-[11px] text-muted-foreground">
                   {host}
                   {path === "/" ? "" : path}
@@ -552,7 +553,7 @@ function FullPage({
   // Only the thumbnail to show: 600 pixels wide, the top of the page. On
   // desktop the frame takes the picture's own width, so it is not blown up.
   const thumbOnly = blocks !== null && !capture && blocks.length === 0 && Boolean(thumb);
-  const label = `${PAGE_TYPE_LABEL[page.type] ?? page.type} page, ${viewport}`;
+  const label = `${asPage(page)}, ${viewport}`;
 
   // Back from the Blocks view, rebuilt from blocks: the page where it was
   // left, or the block the Blocks view moved on to, brought into view.

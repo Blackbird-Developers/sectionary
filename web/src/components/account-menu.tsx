@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CreditCard, Flag, KeyRound, LayoutGrid, LogOut, ShieldCheck } from "lucide-react";
+import { CreditCard, Flag, KeyRound, LayoutGrid, LogOut, ShieldCheck, UserRound } from "lucide-react";
 import { logOutAction } from "@/app/(app)/account/actions";
 import { useAccount } from "@/lib/account";
 import { openSignIn } from "@/lib/sign-in";
@@ -109,9 +109,10 @@ function Menu({ account }: { account: Account }) {
           <div className="my-1 h-px bg-border" />
           <nav aria-label="Account" className="flex flex-col">
             <Link href="/boards" className={item}><LayoutGrid />Boards</Link>
-            <Link href="/account#security" className={item}><ShieldCheck />Account &amp; security</Link>
-            <Link href="/account#api-keys" className={item}><KeyRound />API keys &amp; MCP</Link>
-            <Link href="/account#plan" className={item}><CreditCard />Plan &amp; billing</Link>
+            <Link href="/account" className={item}><UserRound />Profile</Link>
+            <Link href="/account?tab=security" className={item}><ShieldCheck />Security</Link>
+            <Link href="/account?tab=api-keys" className={item}><KeyRound />API keys &amp; MCP</Link>
+            <Link href="/account?tab=plan" className={item}><CreditCard />Plan &amp; billing</Link>
             {/* Staff only; the page itself answers 404 to anyone else. */}
             {account.staff && <Link href="/review" className={item}><Flag />Review</Link>}
           </nav>
@@ -127,7 +128,8 @@ function Menu({ account }: { account: Account }) {
 }
 
 /** The Google photo, else the first letter of the name or the email on the brand colour. */
-function Avatar({ account, className }: { account: Account; className?: string }) {
+/** The Google photo, or the first letter of the name or email. */
+export function Avatar({ account, className }: { account: Pick<Account, "name" | "email" | "avatarUrl">; className?: string }) {
   const [broken, setBroken] = useState(false);
   const letter = (account.name || account.email).trim().charAt(0).toUpperCase() || "?";
   if (account.avatarUrl && !broken) {

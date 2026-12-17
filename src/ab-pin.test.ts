@@ -393,3 +393,15 @@ test('a preview bar that was not removed: flagged once, as an annotation and a l
   assert.ok(lines.some((l) => l.includes('--preview-bar "<selector>"')));
   assert.ok(previewBarFlagLines({ ...flag, candidates: [] }).some((l) => l.includes('nothing fixed to the screen')));
 });
+
+test('a part a person clicked is found again: by its section id at any width, else the same type nearest its place at its own width', async () => {
+  const { placeOfPart } = await import('./ab-pin-visit.js');
+  const place = (ref: string, index: number, typeHint: string, top: number, id: string | null = null) => ({ ref, index, typeHint, top, id, file: null, width: 1440, height: 400, text: '' });
+  const places = [place('a', 0, 'header', 0), place('b', 1, 'hero', 120, 'shopify-section-hero'), place('c', 2, 'product', 700), place('d', 5, 'product', 2400)];
+  const part = (over: object) => ({ viewport: 'desktop' as const, elementId: null, type: 'product', index: 2, top: 700, text: '', ...over });
+  assert.equal(placeOfPart(places, part({ elementId: 'shopify-section-hero', type: 'x' }), 'mobile')?.ref, 'b', 'its id, at the other width too');
+  assert.equal(placeOfPart(places, part({ index: 3 }), 'desktop')?.ref, 'c', 'the nearest of its type');
+  assert.equal(placeOfPart(places, part({}), 'mobile'), null, 'by place only at the width it was clicked at');
+  assert.equal(placeOfPart(places, part({ index: 9 }), 'desktop'), null, 'never one far from where it was');
+  assert.equal(placeOfPart(places, part({ type: 'footer' }), 'desktop'), null);
+});

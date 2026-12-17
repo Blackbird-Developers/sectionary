@@ -210,7 +210,7 @@ export type PageToPlan = {
   pageType: string;
   platform: string | null;
   /** Its retakes waiting for the crawler (status 'open'), oldest first. attempt: set once planned, or by a person who sent it back. */
-  retakes: { id: string; issue: string | null; attempt: number | null; regions: unknown; key: { viewport?: unknown; top?: unknown; height?: unknown } | null }[];
+  retakes: { id: string; issue: string | null; attempt: number | null; regions: unknown; key: { viewport?: unknown; top?: unknown; height?: unknown; explore?: unknown } | null }[];
   /** The tries at the page that did not work since its last that did, oldest first, with the recipe each was given. */
   failed: { recipe: CaptureRecipe | null }[];
   /** How the captures people complained about were cut (captures.<viewport>.strategy), this time and before. */
