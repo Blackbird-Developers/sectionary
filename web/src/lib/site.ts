@@ -9,7 +9,7 @@
 export const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL || null;
 
 /** Bump when the wording of Terms, Privacy or /bot changes. */
-export const LEGAL_UPDATED = "2026-12-10";
+export const LEGAL_UPDATED = "2026-12-17";
 
 export const LEGAL_PAGES = [
   { href: "/terms", label: "Terms" },

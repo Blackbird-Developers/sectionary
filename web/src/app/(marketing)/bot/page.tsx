@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Check, X } from "lucide-react";
 import { Contact, LegalPage, type LegalSection } from "@/components/legal-page";
 import { CopyButton } from "@/components/copy-button";
@@ -16,7 +17,8 @@ export const metadata: Metadata = {
 const ROBOTS = "User-agent: SectionaryBot\nDisallow: /";
 
 const DOES = [
-  "Visits public pages once, the way a browser does",
+  "Visits public pages the way a browser does, and may capture a store again later",
+  "May check a store's public home page weekly to track changes in its content and design, and retry a check that fails",
   "A few pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs; up to ten more when our staff ask for them",
   "Desktop and phone width, one page per second at most",
   "Names itself in every request as SectionaryBot/<version>",
@@ -33,7 +35,6 @@ const DOES = [
 const NEVER = [
   "Signs in, goes to checkout or places an order",
   "Captures account, checkout or search pages",
-  "Collects personal data",
   "Copies your code, images or files",
   "Types into a field",
 ];
@@ -56,14 +57,16 @@ export default function BotPage() {
       body: (
         <>
           <p>
-            It visits public pages of online stores the way a browser does, once, and takes screenshots of those pages,
+            It visits public pages of online stores the way a browser does and takes screenshots of those pages,
             plus short silent screen recordings of the sections that move (slideshows, videos, scrolling text), so
             designers can study how stores are built.
           </p>
           <p>
             It captures a few pages per store (home, one or two collections, one or two products, and a page where a new
-            A/B test runs) at desktop and phone width, no more than one page per second, and identifies itself in every
-            request as{" "}
+            A/B test runs) at desktop and phone width, no more than one page per second. A capture loads each
+            page once at each width, apart from the A/B test visits below. We may capture a store again later, to keep the
+            library current. We may also check a store&rsquo;s public home page weekly to track changes in its content
+            and design. If a check fails, we may retry it. It identifies itself in every request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
           </p>
           <p>
@@ -79,8 +82,9 @@ export default function BotPage() {
           <p>
             Once a day at most, it also checks whether a store runs A/B tests: it reads the home page and, if that page
             loads a testing tool we can read (today Intelligems only), that tool&rsquo;s public configuration file: two
-            requests, plus robots.txt. Nothing is run, clicked or typed, so it never joins or skews a test. When it finds
-            a new test, it may capture a page that test runs on, at most two pages per store a day, and does not return
+            requests, plus robots.txt. When a test runs on chosen products, which the tool names by number only, it also
+            reads the store&rsquo;s public product list to find those products&rsquo; pages: at most two more requests.
+            Nothing is run, clicked or typed, so it never joins or skews a test. When it finds a new test, it may capture a page that test runs on, at most two pages per store a day, and does not return
             for that test once it has pictures. For a test whose versions only the testing tool can show, it may then
             open that same page once per version with the tool&rsquo;s own preview link, at most eight such visits per
             store a day. The tool marks these visits as a preview, so the store&rsquo;s test results leave them out. It
@@ -96,14 +100,23 @@ export default function BotPage() {
       id: "not",
       title: "What it does not do",
       body: (
-        <p>
-          It never signs in, never goes to checkout or places an order, never enters any details, never captures account, checkout or
-          search pages, never collects personal data, and never copies your code, images or files. Recordings are made
-          by our own browser as it shows the page; your video files are never downloaded. The only things stored are
-          our own screenshots and short screen recordings, plus public facts about the page (its address, the platform
-          it runs on, the apps it loads, the A/B tests it runs) and, for our staff only, the testing tool&rsquo;s
-          configuration those tests are read from, with any keys or tokens removed.
-        </p>
+        <>
+          <p>
+            It never signs in, never goes to checkout or places an order, never enters any details, never captures account,
+            checkout or search pages, and never copies your code, images or files. Recordings are made
+            by our own browser as it shows the page; your video files are never downloaded. What we store is our own
+            screenshots and short screen recordings, the text the page shows (so a section can be found by its words),
+            and public facts about the page (its address, title and description, the platform it runs on, the apps it
+            loads, the A/B tests it runs) and, for our staff only, the testing tool&rsquo;s
+            configuration those tests are read from, with any keys or tokens removed.
+          </p>
+          <p>
+            It is not looking for people, but a public page can show some, such as reviewers. In the review, testimonial and
+            customer gallery sections it recognises, it blurs names, faces and social handles before it takes a picture, and
+            we keep a short note on the layout instead of the section&rsquo;s text. The blur can miss some, and a
+            review&rsquo;s words can still be read in the picture. More in our <Link href="/privacy">privacy policy</Link>.
+          </p>
+        </>
       ),
     },
     {
@@ -128,9 +141,9 @@ export default function BotPage() {
           <p>
             We then check the request is yours: an email address at the store&apos;s own domain, which you confirm with
             the link we send, or a line we give you added to the store&apos;s robots.txt. Within 48 hours, once we know
-            it&apos;s yours, we delete the store&apos;s screenshots, recordings, A/B test records and everything else we hold
-            about it, and tell you when it&apos;s done. We keep only its address on our block list, so we never capture it
-            again, and your request as our record.
+            it&apos;s yours, we delete the store&apos;s screenshots, recordings, stored text, A/B test records and everything
+            else we hold about it, and tell you when it&apos;s done. We keep only its address on our block list, so we never
+            capture it again, and your request as our record.
           </p>
           <p>
             If we can&apos;t tell a request is genuine within 14 days, we close it and show the store again. Search engines
