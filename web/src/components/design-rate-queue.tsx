@@ -489,8 +489,11 @@ function Rater({
     }
   }, [busy, entry.picks, onPicked, setBusy]);
 
+  // Only once its tier may be seen: an anchor says it.
+  const mayAnchor = entry.state.tier !== null && (Boolean(entry.mine) || entry.othersHidden === 0);
   const anchor = useCallback(async () => {
     if (busy) return;
+    if (!mayAnchor) return setHint("Rate the store first: an anchor shows what its tier looks like.");
     setBusy(true);
     try {
       const out = await designReviewApi.anchor(s.host, !entry.state.anchor);
@@ -501,7 +504,7 @@ function Rater({
     } finally {
       setBusy(false);
     }
-  }, [busy, s.host, entry.state.anchor, onChanged, setBusy]);
+  }, [busy, mayAnchor, s.host, entry.state.anchor, onChanged, setBusy]);
 
   const dismiss = useCallback(async () => {
     const first = entry.suggestions[0];
@@ -779,7 +782,7 @@ function Rater({
             <Button size="sm" variant="ghost" disabled={busy || !canUndo} onClick={onUndo}>
               <Undo2 /> Undo last <Kbd>Z</Kbd>
             </Button>
-            {entry.state.tier !== null && (entry.mine || entry.othersHidden === 0) && (
+            {mayAnchor && (
               <Button size="sm" variant="ghost" disabled={busy} onClick={anchor} title="Show it in the pile as what its tier looks like">
                 <Anchor /> {entry.state.anchor ? "Not an anchor" : "Anchor"} <Kbd>A</Kbd>
               </Button>

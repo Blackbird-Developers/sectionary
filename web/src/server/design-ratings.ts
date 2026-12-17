@@ -20,14 +20,14 @@ type Sql = ReturnType<typeof database>;
 type Person = { kind: "person"; id: string; label: string };
 
 /** The stores of the calibration: the first CALIBRATION_STORES ever rated, which two people rate apart. */
-const CALIBRATION = (sql: Sql) => sql`(SELECT site_id FROM (SELECT site_id, min(created_at) AS first FROM design_ratings
+const CALIBRATION = (sql: Parameters<typeof MAY_SETTLE>[0]) => sql`(SELECT site_id FROM (SELECT site_id, min(created_at) AS first FROM design_ratings
   WHERE kind='rating' AND status='active' AND site_id IS NOT NULL GROUP BY site_id ORDER BY first, site_id LIMIT ${CALIBRATION_STORES}) c)`;
 const RATED_BY = (sql: Parameters<typeof MAY_SETTLE>[0], reviewerId: string) => sql`EXISTS (SELECT 1 FROM design_ratings mr WHERE mr.site_id=s.id AND mr.kind='rating' AND mr.status='active' AND mr.reviewer_id=${reviewerId})`;
 /**
  * A store with one rating so far, which this person is to rate without knowing it: a store of the calibration, or a 4
  * (every 4 gets a second opinion). Whatever pile or address it is asked for by, its tier is kept from them until they have.
  */
-const KEPT_APART = (sql: Sql, me: string) => sql`(s.design_raters=1 AND NOT s.design_settle AND NOT ${RATED_BY(sql, me)} AND (s.design_tier=4 OR s.id IN ${CALIBRATION(sql)}))`;
+const KEPT_APART = (sql: Parameters<typeof MAY_SETTLE>[0], me: string) => sql`(s.design_raters=1 AND NOT s.design_settle AND NOT ${RATED_BY(sql, me)} AND (s.design_tier=4 OR s.id IN ${CALIBRATION(sql)}))`;
 
 /** Whether this person may settle store `s`, if it needs settling: with My day on whoever was chosen for it, otherwise anyone but the people who disagree. */
 const CAN_SETTLE = (sql: Sql, me: string) => (dayOn() ? MAY_SETTLE(sql, me) : sql`NOT ${DISAGREES(sql, me)}`);
@@ -85,7 +85,12 @@ export async function pickBlock(by: Person, blockId: unknown, pick: unknown): Pr
   return out;
 }
 
-export const setAnchor = (host: unknown, anchor: unknown) => database().begin((tx) => anchorIn(tx, host, anchor));
+/** An anchor says its tier, so a store this person is still to rate apart answers as one nobody has rated. */
+export const setAnchor = (me: string, host: unknown, anchor: unknown) => database().begin(async (tx) => {
+  const [apart] = await tx`SELECT 1 FROM sites s WHERE s.host=${hostOf(String(host ?? ""))} AND ${KEPT_APART(tx, me)}`;
+  if (apart) throw new DesignError("Rate the store first: an anchor shows what its tier looks like.", 409, "NOT_RATED");
+  return anchorIn(tx, host, anchor);
+});
 export const suggestDesignTier = (by: { kind: "agent"; label: string }, input: Record<string, unknown>) => suggestIn(database(), by, input);
 export const dismissSuggestion = (id: string) => dismissIn(database(), id);
 

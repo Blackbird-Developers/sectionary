@@ -108,6 +108,8 @@ try {
   check("blind: nor do the examples of each tier, while Alex still sees it there", !(await anchors(sam)) && (await anchors(alex)));
 
   check("one opinion is no disagreement: nobody is told anything", (await told()).length === 0);
+  const tap = await read(await design.POST(req(sam, "/api/reviews/design", { action: "anchor", host, anchor: true })));
+  check("blind: nor does asking for it to be an example", tap.status === 409 && !/\b4\b|Exceptional/.test(tap.text), tap.text);
   const two = await rate(sam, host, 2);
   check("Sam rates it 2, and then sees Alex's", two.status === 201 && JSON.stringify(two.body.others).includes("SECRET-4"), two.body);
   check("Jo gets the disagreement, nobody else", open(await mine(jo), host)[0]?.label === "Settle a disagreement" && !open(await mine(alex), host).length && !open(await mine(sam), host).length);
