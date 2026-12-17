@@ -1,31 +1,16 @@
 import { apiError, database, PUBLIC_CACHE } from "@/server/db";
-import { blockColumns, blockJoins, LATEST, toBlock } from "@/server/blocks";
+import { blockColumns, blockJoins, LIVE, toBlock } from "@/server/blocks";
 import { cachedJson, keyOf } from "@/server/response-cache";
+import { shotsOf, type StoredViewport } from "@/server/sites";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** A capture's viewport as the importer stores it, once the image pipeline has run (viewportWithImage in platform/src/import.ts). */
-type StoredViewport = {
-  image?: { src?: string | null; width?: number; height?: number; slices?: { index: number; src: string; width: number; height: number }[] | null } | null;
-} | null;
-
-/**
- * The files of a viewport's full-page screenshot, top to bottom, with their
- * pixel sizes: one WebP, or its slices when the page is taller than WebP
- * allows. Null when the pipeline has not uploaded one.
- */
-function shotsOf(viewport: StoredViewport): { src: string; w: number; h: number }[] | null {
-  const image = viewport?.image;
-  if (!image) return null;
-  const slices = (image.slices ?? []).filter((s) => s?.src && s.width > 0 && s.height > 0);
-  if (slices.length > 0) return [...slices].sort((a, b) => a.index - b.index).map((s) => ({ src: s.src, w: s.width, h: s.height }));
-  return image.src && image.width && image.height ? [{ src: image.src, w: image.width, h: image.height }] : null;
-}
-
 /**
  * GET /api/sites/[host]/page?url=<page url> · every block of one page at its
- * latest capture, in page order, per viewport: `{ desktop, mobile }`.
+ * live capture (the newest approved one), in page order, per viewport: `{ desktop, mobile }`.
+ * The page is found by its address as one page (pages.match_key, migration 0045): an address a
+ * newer capture under another one replaced (a locale prefix, a query string) shows that capture.
  *
  * Unlike /api/blocks this keeps the sections a store repeats (the header on
  * every page), and each block carries `top`, how far down the page it starts
@@ -41,15 +26,15 @@ export async function GET(request: Request, { params }: { params: Promise<{ host
     const sql = database();
     return await cachedJson(keyOf(new URL(request.url)), PUBLIC_CACHE, async () => {
     const rows = await sql`SELECT ${blockColumns(sql)}, b.top FROM ${blockJoins(sql)}
-      WHERE s.host=${host.toLowerCase()} AND p.url=${url} AND ${LATEST(sql)}
+      WHERE s.host=${host.toLowerCase()} AND p.match_key=page_match_key(${url}) AND ${LIVE(sql)}
       ORDER BY b.viewport, b.block_index, b.id`;
     const blocks = rows.map((r) => ({ ...toBlock(r), top: r.top as number }));
-    const [capture] = await sql`SELECT c.desktop, c.mobile FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
-      WHERE s.host=${host.toLowerCase()} AND p.url=${url} AND ${LATEST(sql)} LIMIT 1`;
+    const [capture] = await sql`SELECT c.id, c.desktop, c.mobile FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+      WHERE s.host=${host.toLowerCase()} AND p.match_key=page_match_key(${url}) AND ${LIVE(sql)} LIMIT 1`;
     return { body: {
       desktop: blocks.filter((b) => b.viewport === "desktop"), mobile: blocks.filter((b) => b.viewport === "mobile"),
-      shots: { desktop: shotsOf(capture?.desktop as StoredViewport), mobile: shotsOf(capture?.mobile as StoredViewport) },
+      shots: { desktop: shotsOf(capture?.desktop as StoredViewport, capture?.id as string), mobile: shotsOf(capture?.mobile as StoredViewport, capture?.id as string) },
     } };
-    }, request);
+    });
   } catch (error) { return apiError(error); }
 }

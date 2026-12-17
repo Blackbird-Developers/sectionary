@@ -1,7 +1,7 @@
 // npm test: which blocks npm run hide-blocks hides, from a review's answers (no database).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { idsIn, nullableArray, opensRetake, parseAnswers, planHides, planReviews, reasonOf, textArray, uuidArray } from "./hide-blocks.js";
+import { flowLine, idsIn, nullableArray, opensRetake, parseAnswers, planHides, planReviews, reasonOf, textArray, uuidArray, waitedLine } from "./hide-blocks.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -78,4 +78,20 @@ test("the app's rule decides which hides ask for a page retake", () => {
 test("array literals with NULLs: values quoted, NULL bare, numbers as they are", () => {
   assert.equal(nullableArray(["a", null, 'b "c"']), '{"a",NULL,"b \\"c\\""}');
   assert.equal(nullableArray([2, null, 5]), "{2,NULL,5}");
+});
+
+test("before hiding, the script says how many of the blocks are part of a store's flow", () => {
+  assert.equal(flowLine([{ type: "product", n: 5 }, { type: "home", n: 12 }, { type: "about", n: 3 }]),
+    "17 of them are on flow pages (home 12, product 5): they stay on those pages and in their stores' flows. A hide only takes a block off the wall.");
+  assert.match(flowLine([{ type: "cart", n: 1 }]), /^1 of them is on flow pages \(cart 1\)/);
+  assert.equal(flowLine([{ type: "about", n: 3 }]), "", "no flow page: nothing to say");
+  assert.equal(flowLine([]), "");
+});
+
+test("--status says how long the oldest waiting review has waited", () => {
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  assert.equal(waitedLine("2026-11-22T09:00:00Z", 4, now), " (oldest 9 days, 4 over a week)");
+  assert.equal(waitedLine(new Date("2026-11-30T09:00:00Z"), 0, now), " (oldest 1 day)");
+  assert.equal(waitedLine("2026-12-01T09:00:00Z", 0, now), " (oldest under a day)");
+  assert.equal(waitedLine(null, 0, now), "", "an empty pile has no age");
 });

@@ -18,9 +18,10 @@
 //
 //   npm run tag-blocks -- eval-create          # pick the 200-block eval set (platform/eval/)
 //   npm run tag-blocks -- eval-sheet           # HTML sheet to label it by hand
-//   npm run tag-blocks -- eval                 # tag all 200, agreement on block_type, fail < 90%
-//   npm run tag-blocks -- eval-corrections     # write every hand-corrected type to platform/eval/tagger-corrections.json;
-//                                              # eval then scores the tagger against those too, as a second line
+//   npm run tag-blocks -- eval                 # tag all 200, agreement on block_type, fail < 90%. It first appends every
+//                                              # type corrected by hand since the last run to platform/eval/tagger-corrections.json
+//                                              # and scores the tagger against all of them too, as a second line
+//   npm run tag-blocks -- eval-corrections     # only that append, without running the eval
 //
 // Every command takes --run <label> (default "default"; the eval uses "eval").
 // The cost cap applies per label, to what was spent plus what is in flight.
@@ -47,7 +48,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { BLOCK_TYPES, PROMPT_VERSION, type BlockTags } from "./taxonomy.js";
 import {
   batchCost, blockIdOf, blockTypeAgreement, buildRequest, customIdOf, estimateRequest, inputHash, parseResult,
-  planWithinCap, priceOf, resolveModel, sentSize, IMAGE_MAX_SIDE, type BlockInput,
+  planWithinCap, priceOf, resolveModel, sentSize, IMAGE_MAX_SIDE, type BlockInput, mergeCorrections,
 } from "./tagging.js";
 import {
   applyOutcome, blockInputs, committedUsd, latestAnswers, ledger, markCollected, observedOutputTokens,
@@ -369,26 +370,48 @@ async function readCorrections(): Promise<EvalBlock[]> {
 }
 
 /**
- * Every block whose type a reviewer set by hand, as eval blocks with that type as the gold label
- * (migration 0023; the review that set it says who). The file is rewritten whole each time, so a
- * correction that was undone drops out of it.
+ * Append the reviewers' corrections to the corrections file: every block whose type a person set by
+ * hand (migration 0023; the review that set it says who), as an eval block with that type as its
+ * gold label. Run by every eval, so each fix becomes a test without anyone remembering a command.
+ *
+ * It appends: a correction already in the file stays when its block is no longer found (a page
+ * captured again makes new rows, and the hand-set type moves to the new one), so a test is not lost
+ * to a recapture. One a person took back is dropped: its block is still there, and no longer typed
+ * by hand. A database before migration 0023 has no corrections, and the file is left as it is.
  */
-async function evalCorrections(): Promise<void> {
+async function evalCorrections(): Promise<EvalBlock[]> {
+  const kept = await readCorrections();
+  const [{ manual }] = await sql`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'blocks' AND column_name = 'tag_source') AS manual`;
+  if (!manual) return kept;
   const rows = await sql`
     SELECT b.id, s.host, p.type AS page_type, p.url AS page_url, b.viewport, b.block_index, b.type_hint, b.headline, left(b.text, 2000) AS text, b.image_key,
       b.block_type, b.tags,
       (SELECT r.reviewer_label FROM block_reviews r WHERE r.action = 'retag' AND r.status = 'applied' AND r.applied_blocks @> ARRAY[b.id] ORDER BY r.created_at DESC LIMIT 1) AS reviewer
     FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
-    WHERE b.tag_source = 'manual' AND b.block_type IS NOT NULL ORDER BY s.host, p.url, b.viewport, b.block_index`;
+    WHERE b.tag_source = 'manual' AND b.block_type IS NOT NULL ORDER BY c.captured_at, s.host, p.url, b.viewport, b.block_index`;
   const blocks: EvalBlock[] = rows.map((r) => ({
     key: naturalKey({ host: r.host, pageUrl: r.page_url, viewport: r.viewport, blockIndex: r.block_index }), blockId: r.id,
     host: r.host, pageType: r.page_type, pageUrl: r.page_url, viewport: r.viewport, blockIndex: r.block_index,
     typeHint: r.type_hint, headline: r.headline, text: r.text, imageKey: r.image_key,
     gold: { block_type: r.block_type, style_tags: r.tags ?? [] }, reviewedBy: r.reviewer ?? null,
   }));
-  await mkdir(dirname(EVAL_CORRECTIONS), { recursive: true });
-  await writeFile(EVAL_CORRECTIONS, JSON.stringify({ version: 1, createdAt: new Date().toISOString(), selection: "every block with tag_source = 'manual'", blocks }, null, 2) + "\n");
-  console.log(`Wrote ${blocks.length} hand-corrected block(s) to ${EVAL_CORRECTIONS}. npm run tag-blocks -- eval scores the tagger against them too.`);
+  // Of the corrections already on file and not in this read: the ones whose block row still exists were taken back.
+  const now = new Set(blocks.map((b) => b.blockId));
+  const absent = kept.filter((k) => !now.has(k.blockId));
+  const there = absent.length
+    ? new Set((await sql`SELECT id FROM blocks WHERE id = ANY(${`{${absent.map((k) => k.blockId).join(",")}}`}::uuid[])`).map((r) => r.id as string))
+    : new Set<string>();
+  const merged = mergeCorrections(kept, blocks, there);
+  const before = new Set(kept.map((k) => k.blockId)), after = new Set(merged.map((m) => m.blockId));
+  const added = merged.filter((m) => !before.has(m.blockId)).length, dropped = kept.filter((k) => !after.has(k.blockId)).length;
+  if (added || dropped || !kept.length) {
+    await mkdir(dirname(EVAL_CORRECTIONS), { recursive: true });
+    await writeFile(EVAL_CORRECTIONS, JSON.stringify({ version: 1, createdAt: new Date().toISOString(),
+      selection: "every type a reviewer set by hand (tag_source = 'manual'), appended by each eval; one taken back is dropped", blocks: merged }, null, 2) + "\n");
+  }
+  console.log(`Corrections: ${merged.length} hand-corrected block(s) in ${EVAL_CORRECTIONS}${added ? `, ${added} new` : ""}${dropped ? `, ${dropped} taken back and dropped` : ""}. The eval scores the tagger against them too.`);
+  return merged;
 }
 
 /** Tag every block of the eval set (resumable), then score block_type agreement over all of them. */
@@ -412,7 +435,7 @@ async function evalRun(): Promise<number> {
   // The reviewers' corrections (eval-corrections), scored as their own line: every fix is a test, but
   // the 200-block set stays what the 90% threshold was set on. One already in the set is not counted twice.
   const inSet = new Set(set.blocks.map((b) => b.key));
-  const corrections = (await readCorrections()).filter((c) => c.gold.block_type && (BLOCK_TYPES as string[]).includes(c.gold.block_type) && !inSet.has(c.key)).map(find);
+  const corrections = (await evalCorrections()).filter((c) => c.gold.block_type && (BLOCK_TYPES as string[]).includes(c.gold.block_type) && !inSet.has(c.key)).map(find);
   const ids = [...resolved, ...corrections].flatMap((r) => (r.block ? [r.block.id] : []));
 
   // Resume: blocks whose latest eval answer came from the same inputs are not asked again.

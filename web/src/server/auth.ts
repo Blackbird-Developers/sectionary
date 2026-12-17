@@ -1,5 +1,5 @@
 import { cookies, headers } from "next/headers";
-import { createSession, endAllSessions, endSession, endSessionsExcept, lookupSession, SESSION_COOKIE, SESSION_DAYS, upsertUser, userById, type SessionUser } from "@/server/accounts";
+import { createSession, endAllSessions, endSession, endSessionsExcept, listSessions, lookupSession, SESSION_COOKIE, SESSION_DAYS, upsertUser, userById, type SessionUser } from "@/server/accounts";
 import { PENDING_MINUTES } from "@/server/accounts";
 import type { VerifiedUser } from "@/server/supabase-auth";
 import { finishSignIn } from "@/server/two-step";
@@ -82,6 +82,11 @@ export async function endOtherSessions(userId: string) {
   await endSessionsExcept(userId, (await cookies()).get(SESSION_COOKIE)?.value);
 }
 
+/** The account's signed-in devices, this browser's marked. */
+export async function sessionsOf(userId: string) {
+  return listSessions(userId, (await cookies()).get(SESSION_COOKIE)?.value);
+}
+
 /** Every device, this one included. */
 export async function signOutEverywhere(userId: string) {
   await endAllSessions(userId);
@@ -101,7 +106,7 @@ export const PROVIDER_COOKIE = "sx_signin_provider";
  * How long the email's code and link work: Supabase's Email OTP expiry
  * (docs/AUTH-AND-BILLING.md). What rememberSignIn keeps lasts as long.
  */
-const SIGN_IN_EMAIL_SECONDS = 3600;
+const SIGN_IN_EMAIL_SECONDS = 1200;
 
 /**
  * Remembered across the trip to the inbox, on this device only, for as long
@@ -115,12 +120,26 @@ export async function rememberSignIn(email: string, next: string) {
   jar.set(NEXT_COOKIE, next, opts);
 }
 
-/** Where to go after a sign-in that leaves this site and comes back (Google, GitHub), on this device only (10 minutes). */
-export async function rememberNext(next: string) {
+/**
+ * Where to go after a sign-in that leaves this site and comes back (Google, GitHub), on this device only (10 minutes).
+ * `startedHere` also sets PROVIDER_COOKIE, which lets /auth/callback sign in without asking: only for a press on our
+ * own page (startedOnThisSite). Anything else clears it, so another site that opens /auth/github cannot earn it.
+ */
+export async function rememberNext(next: string, startedHere: boolean) {
   const jar = await cookies();
   const opts = { httpOnly: true, secure: secure(), sameSite: "lax" as const, path: "/", maxAge: 600 };
   jar.set(NEXT_COOKIE, next, opts);
-  jar.set(PROVIDER_COOKIE, "1", opts);
+  if (startedHere) jar.set(PROVIDER_COOKIE, "1", opts);
+  else await clearCookie(PROVIDER_COOKIE);
+}
+
+/**
+ * Whether a request is a press on one of our own pages: the browser says Sec-Fetch-Site: same-origin. A visit opened
+ * by another site says cross-site; a typed address or bookmark says none, and an old browser sends nothing. Those
+ * are not proof this person started the sign-in, so the callback asks "Continue as …?" (a click, not a failure).
+ */
+export function startedOnThisSite(headers: Headers): boolean {
+  return headers.get("sec-fetch-site") === "same-origin";
 }
 
 /**
@@ -133,6 +152,15 @@ export async function signInStartedHere(email: string): Promise<boolean> {
   const jar = await cookies();
   const asked = jar.get(EMAIL_COOKIE)?.value?.trim().toLowerCase();
   return jar.get(PROVIDER_COOKIE)?.value === "1" || (!!asked && asked === email.trim().toLowerCase());
+}
+
+/**
+ * The address this browser asked for a sign-in email with (lower case), or
+ * null when it asked for none. /auth/confirm needs it before verifying: its
+ * one-time token is used up by verifying, so it cannot verify first and ask after.
+ */
+export async function emailAskedHere(): Promise<string | null> {
+  return (await cookies()).get(EMAIL_COOKIE)?.value?.trim().toLowerCase() || null;
 }
 
 /** The path saved by rememberSignIn, cleared once used. */

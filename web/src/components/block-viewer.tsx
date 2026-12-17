@@ -13,9 +13,11 @@ import { useAccess } from "@/lib/account";
 import { ViewportSwitch } from "@/components/viewport-switch";
 import { TimeMachineStage, useTimeMachine } from "@/components/time-machine";
 import { BlockInfoPanel, copyImage, TABS, zoomWidth, type Tab } from "@/components/block-info";
+import { AbTestBadge, testsTabLabel, useBlockTests } from "@/components/block-tests";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf, thumbOf, typeOf, type Block } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { useBlockType } from "@/lib/reviews";
 import { capturesOf, counterpartOf, similarTo, type DetailIndex } from "@/lib/block-detail";
 import type { FilterKey } from "@/lib/filters";
@@ -158,13 +160,20 @@ function Window({
   const block = viewport === current.viewport ? current : (pair ?? current);
   const similar = useMemo(() => (shared || !onShow ? [] : similarTo(detail, block)), [detail, block, shared, onShow]);
   const mobile = block.viewport === "mobile";
-  const pageLabel = PAGE_TYPE_LABEL[block.pageType] ?? block.pageType;
+  // Its name on the button; the filter behind it is the wall's, which goes by type.
+  const typeLabel = PAGE_TYPE_LABEL[block.pageType] ?? block.pageType;
   // The type it is named and filtered by: a reviewer's correction shows here as soon as it is made.
   const kind = useBlockType(block);
 
   // The info panel's tab. The time machine fetches its history only once
   // its tab is open, and shows its comparison where the screenshot was.
   const [tab, setTab] = useState<Tab>("details");
+  // The store's A/B tests (A/B test tracking brief): a badge over the block and a tab of their own, only
+  // when there is a test to show. Never on a client's shared board.
+  const abTests = useBlockTests(block.id, !shared);
+  const testsShown = Boolean(abTests?.badge);
+  const tabs: [Tab, string][] = shared ? SHARED_TABS : abTests && testsShown ? [...TABS, ["tests", testsTabLabel(abTests)]] : TABS;
+  const shownTab: Tab = shared || (tab === "tests" && !testsShown) ? "details" : tab;
   // Pro tools (SEC-28). A shared board keeps the source link it always had.
   const access = useAccess();
   const sourceOk = Boolean(shared) || access.can("source-link");
@@ -276,6 +285,22 @@ function Window({
               <Stage key={block.id} block={block} />
             )}
 
+            {/* Not over the time machine, whose dated captions sit at the top; its tab stays in the panel. */}
+            {abTests && testsShown && !history && (
+              <AbTestBadge
+                tests={abTests}
+                open={info && shownTab === "tests"}
+                onClick={() => {
+                  if (info && shownTab === "tests") onInfo(false);
+                  else {
+                    setTab("tests");
+                    onInfo(true);
+                  }
+                }}
+                className="absolute top-3 right-3 z-10 min-[700px]:right-5"
+              />
+            )}
+
             <Arrow side="left" onClick={onStep.prev} />
             <Arrow side="right" onClick={onStep.next} />
 
@@ -293,7 +318,7 @@ function Window({
                 ) : (
                   <>
                     <span className="shrink-0 text-muted-foreground">Found in</span>
-                    <FoundIn label={pageLabel} title={`Every block from ${pageLabel.toLowerCase()} pages`} onClick={onFilter && (() => onFilter("page", block.pageType))} />
+                    <FoundIn label={pageLabel({ type: block.pageType, name: block.pageName })} title={`Every block from ${typeLabel.toLowerCase()} pages`} onClick={onFilter && (() => onFilter("page", block.pageType))} />
                     <FoundIn
                       label={labelFor(kind)}
                       title={`Every ${labelFor(kind).toLowerCase()} block`}
@@ -366,7 +391,7 @@ function Window({
                 </div>
                 <BlockInfoPanel
                   block={block}
-                  tab={shared ? "details" : tab}
+                  tab={shownTab}
                   onTab={setTab}
                   tm={tab === "history" && !shared ? tm : null}
                   captures={captures}
@@ -374,7 +399,8 @@ function Window({
                   onCaptureAt={setCaptureAt}
                   counts={counts}
                   onFilter={shared ? undefined : onFilter}
-                  tabs={shared ? SHARED_TABS : TABS}
+                  tabs={tabs}
+                  abTests={abTests}
                 />
               </div>
             </aside>
@@ -417,14 +443,14 @@ function Window({
 }
 
 /** How long the info panel takes to open or close. */
-const PANEL_MS = 300;
+export const PANEL_MS = 300;
 
 /**
  * Keeps something mounted for `ms` after `open` turns false, so it can
  * animate out, and reports `shown` a frame after it mounts, so it can
  * animate in from its closed state.
  */
-function usePresence(open: boolean, ms: number): { mounted: boolean; shown: boolean } {
+export function usePresence(open: boolean, ms: number): { mounted: boolean; shown: boolean } {
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
   // Mounting is set during render, React's pattern for state that follows a prop.
@@ -592,7 +618,7 @@ function Stage({ block }: { block: Block }) {
                 />
               ))}
             {/* A block that moves plays its clip over the screenshot while it is on screen; clicks still zoom. */}
-            <BlockClip block={block} mode="view" />
+            <BlockClip block={block} mode="view" label />
           </div>
         ) : null}
       </div>

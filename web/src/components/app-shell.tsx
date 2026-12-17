@@ -13,7 +13,7 @@ import { Onboarding } from "@/components/onboarding";
 import { cn } from "@/lib/utils";
 
 /**
- * Top bar plus the page. From tablet width up: logo, the four sections, the
+ * Top bar plus the page. From tablet width up: logo, the five sections, the
  * search in the middle where the eye lands, then plan, theme and account.
  * On phones the sections move to a tab bar along the bottom and the top bar
  * keeps the logo, search and account. The bar sits flat on the page at the

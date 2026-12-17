@@ -52,13 +52,20 @@ export function Dialog({
     <dialog
       ref={ref}
       aria-label={label}
-      onClose={() => {
+      onClose={(e) => {
+        // React lets `close` and `cancel` bubble, which the browser does not: without this a popup
+        // opened inside another dialog (the flag popup in the block view) would close that one too.
+        e.stopPropagation();
+        // And one that closed inside this popup (the page view opened from a review) is not this popup closing.
+        if (e.target !== e.currentTarget) return;
         // Closed while React still wants it open: the browser did it (see above).
         if (!wanted.current) return;
         wanted.current = false;
         closeRef.current();
       }}
       onCancel={(e) => {
+        e.stopPropagation();
+        if (e.target !== e.currentTarget) return;
         // Escape: React decides whether it closes, so `open` stays the truth.
         e.preventDefault();
         if (dismissable) closeRef.current();

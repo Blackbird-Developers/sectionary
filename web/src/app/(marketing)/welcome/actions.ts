@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { database } from "@/server/db";
+import { clientIp, hit, limitKey, RateLimitError } from "@/server/rate-limit";
 
 export type WaitlistState =
   | { status: "idle" }
@@ -30,6 +31,13 @@ export async function joinWaitlist(_prev: WaitlistState, form: FormData): Promis
   }
 
   const h = await headers();
+  // Ten sign-ups an hour per visitor IP: the honeypot stops simple bots, this stops a script filling the list.
+  try {
+    await hit([{ key: limitKey("waitlist-ip", clientIp(h)), max: 10, windowSeconds: 3600 }]);
+  } catch (error) {
+    if (error instanceof RateLimitError) return { status: "error", message: "Too many sign-ups from here. Try again in an hour.", email };
+    throw error;
+  }
   const referrer = h.get("referer")?.slice(0, 500) ?? null;
   const userAgent = h.get("user-agent")?.slice(0, 500) ?? null;
 

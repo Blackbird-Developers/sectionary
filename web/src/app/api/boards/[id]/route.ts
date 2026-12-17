@@ -1,6 +1,6 @@
 import type { BoardPatch } from "@/contracts/api";
 import { apiError } from "@/server/db";
-import { actorFrom, boardErrorResponse, deleteBoard, getBoard, updateBoard } from "@/server/boards";
+import { actorFrom, boardErrorResponse, crossSiteWrite, deleteBoard, getBoard, updateBoard } from "@/server/boards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +16,8 @@ export async function GET(request: Request, { params }: Ctx) {
 
 export async function PATCH(request: Request, { params }: Ctx) {
   try {
+    const refused = crossSiteWrite(request);
+    if (refused) return refused;
     const { id } = await params;
     const patch = (await request.json().catch(() => ({}))) as BoardPatch;
     return Response.json(await updateBoard(id, await actorFrom(request), patch));
@@ -24,6 +26,8 @@ export async function PATCH(request: Request, { params }: Ctx) {
 
 export async function DELETE(request: Request, { params }: Ctx) {
   try {
+    const refused = crossSiteWrite(request);
+    if (refused) return refused;
     const { id } = await params;
     await deleteBoard(id, await actorFrom(request));
     return new Response(null, { status: 204 });

@@ -12,6 +12,7 @@
 import type { BrowserContext, CDPSession, Page } from 'playwright';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { ClipAction } from '../web/src/contracts/manifest.js';
 import sharp from 'sharp';
 import {
   clickControl,
@@ -651,3 +652,16 @@ export async function recordSliderClips(page: Page, env: ClipEnv, skip: Set<stri
   }
   return results;
 }
+
+/**
+ * What the crawler did to make a clip move (ClipAction in the manifest contract), read from the start of its `why`:
+ * "hover: …", "faq: …", "slider", "play: …", "size guide". Undefined for a block that moved by itself.
+ */
+export function clipAction(raw: Pick<RawClip, 'why' | 'pressed'>): ClipAction | undefined {
+  if (!raw.pressed) return undefined;
+  const word = raw.why.split(':')[0].trim().toLowerCase().replace(/\s+/g, '-');
+  return (CLIP_ACTIONS as readonly string[]).includes(word) ? (word as ClipAction) : undefined;
+}
+
+const CLIP_ACTIONS = ['hover', 'faq', 'quickview', 'filters', 'slider', 'play', 'gallery', 'options', 'size-guide'] as const satisfies readonly ClipAction[];
+

@@ -13,7 +13,8 @@ export const dynamic = "force-dynamic";
 /**
  * /api/mcp · the Blimp MCP server (SEC-31). Streamable HTTP, stateless: every
  * request gets a fresh server from the factory, so it runs the same on Vercel
- * and on ECS, where instances come and go. Read-only tools (server/mcp/tools.ts).
+ * and on ECS, where instances come and go. Read-only tools (server/mcp/tools.ts),
+ * plus the review tools for a staff member's key (server/mcp/review-tools.ts).
  *
  * In front of the SDK's handler, which does no auth of its own: a bearer API
  * key from the account page (server/api-keys.ts), the account's plan, and
@@ -52,7 +53,8 @@ async function serve(request: Request): Promise<Response> {
     const tier = mcpTier(found.user);
     await hit(limits(tier, found.keyId, found.user.id), "Too many MCP requests for now.");
     // The plan reaches the server factory as authInfo, set here after the key was checked; a client cannot send it.
-    const access: McpAccess = { tier, trialEndsAt: found.user.trialEndsAt };
+    // users.is_staff, read from the database for this request: it alone turns the review tools on.
+    const access: McpAccess = { tier, trialEndsAt: found.user.trialEndsAt, ...(found.user.isStaff && { staff: { email: found.user.email, keyName: found.keyName } }) };
     return await handler.fetch(request, { authInfo: { token: found.keyId, clientId: found.user.id, scopes: [], extra: access } });
   } catch (error) {
     if (error instanceof RateLimitError) {

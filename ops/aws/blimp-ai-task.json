@@ -1,0 +1,30 @@
+{
+  "family": "blimp-ai",
+  "taskRoleArn": "arn:aws:iam::944851228389:role/blimp-ai-task",
+  "executionRoleArn": "arn:aws:iam::944851228389:role/blimp-ai-execution",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "cpu": "1024",
+  "memory": "4096",
+  "containerDefinitions": [
+    {
+      "name": "blimp-ai",
+      "image": "set by .github/workflows/blimp-ai.yml: the blimp-ai image of the commit it runs",
+      "essential": true,
+      "environment": [
+        { "name": "AI_BUCKET", "value": "blimp-ai-eu" },
+        { "name": "AI_SAGEMAKER_ROLE_ARN", "value": "arn:aws:iam::944851228389:role/blimp-sagemaker" },
+        { "name": "AWS_REGION", "value": "eu-west-1" }
+      ],
+      "secrets": [
+        { "name": "DATABASE_URL", "valueFrom": "set by .github/workflows/blimp-ai.yml: sectionary/ai's full ARN, then :DATABASE_URL::" },
+        { "name": "AI_DATABASE_URL", "valueFrom": "set by .github/workflows/blimp-ai.yml: sectionary/ai's full ARN, then :AI_DATABASE_URL::" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": { "awslogs-group": "/ecs/blimp-ai", "awslogs-region": "eu-west-1", "awslogs-stream-prefix": "ai" }
+      }
+    }
+  ]
+}

@@ -37,7 +37,10 @@ const check = (name: string, ok: boolean, detail = "") => {
 
 try {
   await run("npm", ["run", "-s", "import", "--", resolve(here, "../../fixtures/manifests")], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
-  const blockIds = (await local.db.query<{ id: string }>("SELECT id FROM blocks ORDER BY id LIMIT 2")).rows.map((r) => r.id);
+  // Nothing imported is shown until it is approved (migration 0026): approve the lot, as a first import is.
+  await run("npm", ["run", "-s", "approve", "--", "--all", "--by", "acceptance", "--apply"], { cwd: platform, env: process.env, shell: true, maxBuffer: 1 << 26 });
+  // Blocks users can see: an older capture that gave way at import was never approved, and its blocks cannot be saved.
+  const blockIds = (await local.db.query<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id WHERE c.review_status='approved' ORDER BY b.id LIMIT 2")).rows.map((r) => r.id);
   const host = (await local.db.query<{ host: string }>("SELECT host FROM sites ORDER BY host LIMIT 1")).rows[0]?.host;
   check("fixtures imported (two blocks and a site)", blockIds.length === 2 && Boolean(host));
 
@@ -72,6 +75,10 @@ try {
   const id = folder.board.id as string;
   check("signed out: a folder is made, kind folder", res.status === 201 && folder.board.kind === "folder", String(res.status));
   const add = (json: unknown) => itemsRoute.POST(req(`/api/boards/${id}/items`, { method: "POST", token, json }), ctx({ id }));
+  const crossSite = { "sec-fetch-site": "cross-site" };
+  res = await itemsRoute.POST(req(`/api/boards/${id}/items`, { method: "POST", token, headers: crossSite, json: { blockId: blockIds[0] } }), ctx({ id }));
+  const deleted = await boardRoute.DELETE(req(`/api/boards/${id}`, { method: "DELETE", token, headers: crossSite }), ctx({ id }));
+  check("a board change sent from another site's page is refused (403), even with the token", res.status === 403 && deleted.status === 403, `${res.status} ${deleted.status}`);
   await add({ blockId: blockIds[0] });
   res = await add({ host });
   let board = await res.json();

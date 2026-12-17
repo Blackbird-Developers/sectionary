@@ -11,12 +11,15 @@ live in the password manager and in env files outside the repo.
 | Supabase | Postgres, auth emails | Done. Own project (not Next Level's), Ireland, Free plan. `DATABASE_URL` in Vercel; functions in Dublin. Free plan holds the waitlist and a first import, not the full capture's vectors (decision with SEC-17). Auth setup: [AUTH-AND-BILLING.md](AUTH-AND-BILLING.md). |
 | Object storage | Block images | On AWS since 3 Nov 2026 (images copied, database addresses moved), from DigitalOcean Spaces (`sectionary-blocks`, FRA1) to **AWS S3** `sectionary-blocks-eu` (eu-west-1, private) behind CloudFront `d1jstas0718wp8.cloudfront.net` (Free plan, CORS on). Uploads use the IAM user `sectionary-blocks-writer`. Steps: [AWS.md](AWS.md), Images. Spaces stays up a week after the switch, then goes. |
 | Vercel | The web app | Done. |
-| Crawler VPS | Playwright away from our PCs | Script ready: `ops/vps-setup.sh`. Server not created yet. |
+| Crawler | Playwright away from our PCs | In AWS instead of a VPS: the `sectionary-crawler` task, run from GitHub ([CRAWLER-AWS.md](CRAWLER-AWS.md)). Live once `ops/aws/crawler-setup.sh` has run. |
 | Anthropic API key | AI tagger, "copy as brief" | Open. A key in its own Sectionary workspace with a monthly spend limit. |
 | Voyage API key | Search embeddings | Open. |
 | Paddle | Billing | Sandbox setup in [AUTH-AND-BILLING.md](AUTH-AND-BILLING.md). |
 
 ## The crawler VPS
+
+Not used: the crawler runs in AWS instead ([CRAWLER-AWS.md](CRAWLER-AWS.md)),
+where `hello-capture` is its first run too. This section stays for reference.
 
 A Hetzner CX22 (2 vCPU, 4 GB, about €5 a month) or a DigitalOcean droplet of
 the same size, Ubuntu 24.04, SSH key login.
@@ -94,3 +97,60 @@ What the code cannot do for itself. Do these once, in order, after
    the browser console open; once nothing is reported, make it enforced.
 
 The rate limits the app applies itself are listed in AUTH-AND-BILLING.md.
+
+## Email about followed stores
+
+An account that follows stores gets an email about their A/B tests, weekly
+(the default) or daily, only when there is news (docs/CONTRACTS.md,
+"Following stores"). What is built: `npm run follow-emails` in `web/` reads
+the database in `DATABASE_URL`, makes every email that is due and writes each
+one (`.html` and `.txt`, with its headers) to a folder: a dry run that sends
+nothing and changes nothing. With `--send` it stops: no sender is set up yet.
+What sending needs, in order:
+
+1. **A sender in the job.** Amazon SES, the account that already sends the
+   sign-in codes (login@getblimp.ai, AUTH-AND-BILLING.md). The web app has no
+   AWS SDK; `@aws-sdk/client-sesv2` is the plain way (a new dependency), each
+   email sent with its `List-Unsubscribe` and `List-Unsubscribe-Post` headers,
+   then marked sent (`markFollowEmailSent`). Its own address, such as
+   alerts@getblimp.ai, on the domain SES has verified.
+2. **Its settings.** `AUTH_ENCRYPTION_KEY` (the same as the web app's: the
+   "Stop these emails" links are signed with it, and the job refuses to run
+   without it), `NEXT_PUBLIC_SITE_URL` for the links, and a `DATABASE_URL`
+   whose role may read `users` and `store_follows` and update `users` (the web
+   app's role can).
+3. **A schedule.** Once a day, after the A/B tests pass is imported, so a day's
+   news goes out the same day. An EventBridge schedule running the web image's
+   `npm run follow-emails -- --send` is the AWS shape.
+4. **Bounces and complaints.** An address that bounces or marks the email as
+   spam has its `follow_email` set to `off`, from SES's notifications.
+5. **The privacy page.** It still describes the waitlist ("we email you once,
+   when your invite is ready"). Before the first email goes out, it says what
+   following stores keeps and sends, and how to stop it.
+
+## My day
+
+The review team's daily list (`/review/day`, migration 0056), off unless
+`REVIEW_DAY` is `on`.
+
+- **Turning it on.** Apply migration 0056 before the deploy, add the people to
+  `review_people`, then set `REVIEW_DAY=on` on the web task. There is no
+  schedule to set up: the web servers make the list themselves
+  (`web/src/server/review-day-daily.ts`).
+- **Who settles disagreements.** One person with `can_settle` in
+  `review_people`. They may have every other permission too (migration 0057),
+  and settle a disagreement they are part of, since nobody else can. When two
+  ratings are two tiers or more apart, the store goes on their My day and they
+  get an email (`web/src/server/review-day-notice.ts`), sent as the app's other
+  emails are, so it needs `EMAIL_SENDING=ses`. Their score decides. With nobody
+  chosen, a disagreement waits and the team's view says so.
+- **When it runs.** Every half hour on weekdays from 06:00 to 20:00, Belgrade
+  time. The first run makes the day's list, the others only fill gaps. The log
+  says `[review day]` with how many tasks were given out.
+- **Days off.** Weekends, 25 to 28 December 2026 and 1 to 4 January 2027, written
+  in `DAYS_OFF` (`web/src/server/review-day-store.ts`). Any other day off is
+  added there. My day does not know about one person's leave: set `active` to
+  false in `review_people` and what they had goes to others.
+- **Times.** Review times are deleted after 12 months, the decisions stay. This
+  runs only while `REVIEW_DAY` is `on`: after turning it off for good, delete
+  what is left in `review_time` by hand.

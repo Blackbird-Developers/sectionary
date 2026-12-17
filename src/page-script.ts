@@ -52,8 +52,15 @@ export type PageMeta = {
 };
 
 /** Find the visual "blocks" (sections) of the page and tag them with data-secref. */
-export function collectBlocks(opts: { minHeight: number; maxBlocks: number }): CollectResult {
-  const vw = window.innerWidth;
+/**
+ * `prefer`: a way a retake's recipe asks for (src/recipe.ts, CaptureRecipe.cut). It wins when it finds blocks at
+ * all (two or more, covering a third of the page); otherwise the usual choice stands.
+ */
+export function collectBlocks(opts: { minHeight: number; maxBlocks: number; prefer?: string | null }): CollectResult {
+  // The page's layout width, not innerWidth: on a phone, anything sticking out to the right (a marquee) makes
+  // the browser zoom out and innerWidth grow to the overflow's width (vegamour.com, 3 Dec 2026: about 2,000px on
+  // a 390px phone), so every block failed "at least half the screen wide" and mobile came out with no blocks.
+  const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
   const docH = document.documentElement.scrollHeight;
 
   function isVisible(el: Element): boolean {
@@ -322,7 +329,8 @@ export function collectBlocks(opts: { minHeight: number; maxBlocks: number }): C
 
   // The first way that covers most of the page wins (a store's own section
   // markers beat tags, tags beat raw flow); if none does, the best cover wins.
-  const best = cuts.find((c) => c.score >= 0.6 && c.chosen.length >= 3) || [...cuts].sort((a, b) => b.score - a.score || b.chosen.length - a.chosen.length)[0];
+  const asked = opts.prefer ? cuts.find((c) => c.name.replace(/\+refine$/, '') === opts.prefer && c.chosen.length >= 2 && c.score >= 0.33) : undefined;
+  const best = asked || cuts.find((c) => c.score >= 0.6 && c.chosen.length >= 3) || [...cuts].sort((a, b) => b.score - a.score || b.chosen.length - a.chosen.length)[0];
   const strategy = best.name;
   const chosen = [...best.chosen];
 
@@ -523,14 +531,26 @@ export function detectSite(): SiteInfo {
 }
 
 /**
- * Same-origin links on the rendered page, in document order, without
- * fragments or duplicates. The crawl worker uses the home page's links to find
- * a store's collection and product pages on platforms that publish no feed.
+ * The page's links for a site retake that looks for new pages (src/discover.ts, rankNew), each with where it sits:
+ * the menu (header, navigation, menu drawers), the footer, or the page's body (banners, buttons, product cards). An
+ * announcement bar counts as body: it puts forward today's campaign. Links on the store's own subdomains
+ * (go.brand.com) count too. The capture keeps the same-origin ones as its plain links, which a first crawl uses to find
+ * a store's collection and product pages on platforms that publish no feed. Runs in the page: nothing from outside it.
  */
-export function collectLinks(max: number): string[] {
-  const origin = location.origin;
+export function collectPlacedLinks(max: number): { url: string; place: 'menu' | 'body' | 'footer' }[] {
+  const own = location.hostname.toLowerCase().replace(/^www\./, '');
   const seen = new Set<string>();
-  const out: string[] = [];
+  const out: { url: string; place: 'menu' | 'body' | 'footer' }[] = [];
+  const ANNOUNCEMENT = '[class*="announcement" i],[id*="announcement" i]';
+  const FOOTER = 'footer,[role="contentinfo"],.shopify-section-group-footer-group,[id^="shopify-section"][id*="footer" i]';
+  const MENU = 'header,nav,[role="navigation"],[role="banner"],.shopify-section-group-header-group,[id^="shopify-section"][id*="header" i],[id*="menu-drawer" i],[class*="menu-drawer" i],[class*="mega-menu" i]';
+  const within = (a: Element, selector: string) => {
+    try {
+      return Boolean(a.closest(selector));
+    } catch {
+      return false;
+    }
+  };
   for (const a of Array.from(document.querySelectorAll('a[href]'))) {
     let u: URL;
     try {
@@ -538,12 +558,15 @@ export function collectLinks(max: number): string[] {
     } catch {
       continue;
     }
-    if (u.origin !== origin) continue;
+    if (!/^https?:$/.test(u.protocol)) continue;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    if (host !== own && !host.endsWith('.' + own)) continue;
     u.hash = '';
-    const key = u.origin + u.pathname.replace(/\/+$/, '') + u.search;
+    const key = host + u.pathname.replace(/\/+$/, '') + u.search;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(u.toString());
+    const place = within(a, ANNOUNCEMENT) ? 'body' : within(a, FOOTER) ? 'footer' : within(a, MENU) ? 'menu' : 'body';
+    out.push({ url: u.toString(), place });
     if (out.length >= max) break;
   }
   return out;
@@ -596,9 +619,16 @@ export function detectWall(): { kind: string; text: string } | null {
  * Without one (the full-page picture): only `fixed` elements go, because at
  * the top of the page a sticky element sits in its natural place, and a header
  * pinned to the top stays because it is part of the design.
+ *
+ * A popup the page opened as a real dialog (`<dialog>.showModal()`, a popover)
+ * dims the page with its `::backdrop`, which is no element: no scan finds it
+ * and no inline style reaches it. So a rule is added to the page that makes
+ * the backdrop of anything hidden here transparent too. Without it the popup
+ * went and its dimming stayed: vollebak.com's sign-up dialog opens 30 seconds
+ * in, and every block shot after that came out 70% darker.
  */
 export function hidePinned(arg: { ref: string | null; rescan: boolean }): number {
-  const w = window as unknown as { __secHidden?: [HTMLElement, string, string][]; __secPinned?: Set<HTMLElement> };
+  const w = window as unknown as { __secHidden?: [HTMLElement, string, string][]; __secPinned?: Set<HTMLElement>; __secRoots?: Set<ShadowRoot>; __secBackdrop?: CSSStyleSheet };
   for (const [el, value, priority] of w.__secHidden || []) {
     if (value) el.style.setProperty('opacity', value, priority);
     else el.style.removeProperty('opacity');
@@ -609,11 +639,15 @@ export function hidePinned(arg: { ref: string | null; rescan: boolean }): number
   // is the slow part (175 ms on a 19,000-element page) and because one scan is
   // not enough: many headers only become pinned once the page has scrolled, so
   // the caller scans at the top and again further down.
+  const roots = (w.__secRoots = w.__secRoots || new Set<ShadowRoot>());
   if (arg.rescan || !w.__secPinned) {
     const found = w.__secPinned || new Set<HTMLElement>();
     const scan = (root: ParentNode) => {
       for (const el of Array.from(root.querySelectorAll<HTMLElement>('*'))) {
-        if (el.shadowRoot) scan(el.shadowRoot);
+        if (el.shadowRoot) {
+          roots.add(el.shadowRoot);
+          scan(el.shadowRoot);
+        }
         const pos = getComputedStyle(el).position;
         if (pos === 'fixed' || pos === 'sticky') found.add(el);
       }
@@ -622,8 +656,33 @@ export function hidePinned(arg: { ref: string | null; rescan: boolean }): number
     w.__secPinned = found;
   }
 
+  // What the browser itself holds in front of everything: an open modal dialog, an open popover.
+  const inFront = (el: Element) => {
+    try {
+      return el.matches(':modal, :popover-open');
+    } catch {
+      return false;
+    }
+  };
+  // One that opened after the last scan is pinned too, and was missed: a popup on a timer opens
+  // between two block shots. Asking for these is cheap, so it is done every time.
+  for (const root of [document, ...roots]) {
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('dialog[open], [popover]'))) if (inFront(el)) w.__secPinned.add(el);
+  }
+  // The backdrop of whatever is made transparent below goes with it. The rule follows the inline
+  // style this function sets, so it stops by itself wherever that style is taken off again
+  // (restorePinned, and the clip scripts that bring a popup back to record it).
+  try {
+    const sheet = (w.__secBackdrop = w.__secBackdrop || new CSSStyleSheet());
+    if (!sheet.cssRules.length) sheet.replaceSync('[style*="opacity: 0 !important"]::backdrop { opacity: 0 !important; background: transparent !important; backdrop-filter: none !important; }');
+    for (const root of [document, ...roots]) if (!root.adoptedStyleSheets.includes(sheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  } catch {
+    // A browser without such style sheets: the shots are taken as before.
+  }
+
   const block = arg.ref ? document.querySelector(`[data-secref="${arg.ref}"]`) : null;
-  const vw = window.innerWidth;
+  // Layout width, as in collectBlocks: a phone zoomed out by a page wider than the screen grows innerWidth.
+  const vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
   const vh = window.innerHeight;
   for (const el of w.__secPinned) {
     if (!el.isConnected) continue;
@@ -631,10 +690,10 @@ export function hidePinned(arg: { ref: string | null; rescan: boolean }): number
     if (cs.display === 'none' || cs.visibility === 'hidden') continue;
     // A pinned layer as large as the screen that sits behind the content (sticky, or fixed with no
     // stacking order of its own) is a backdrop: hiding it would blank the blocks that scroll over it.
-    // A dialog's backdrop sits in front, which takes a positive z-index.
+    // A dialog's backdrop sits in front, which takes a positive z-index, or the browser's own top layer.
     const box = el.getBoundingClientRect();
     const fullScreen = box.width >= vw * 0.9 && box.height >= vh * 0.8;
-    if (fullScreen && (cs.position === 'sticky' || !(parseInt(cs.zIndex, 10) > 0))) continue;
+    if (fullScreen && !inFront(el) && (cs.position === 'sticky' || !(parseInt(cs.zIndex, 10) > 0))) continue;
     if (block) {
       if (el === block || el.contains(block) || block.contains(el)) continue;
     } else {
@@ -676,4 +735,90 @@ export function pageMeta(): PageMeta {
     lang: document.documentElement.lang || null,
     h1: h1 ? (h1.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) : null,
   };
+}
+
+/**
+ * A recipe's places (CaptureRecipe.hideAt, src/recipe.ts): where people marked a popup or a banner over a
+ * block on an earlier capture. At each, the layer floating there now is hidden: the outermost element
+ * around the point that is pinned to the screen (fixed), a dialog, or laid over the page (absolute, in
+ * front, and either large or named like a popup). Never the page's own flow, never a wrapper of the whole
+ * page, never a header with its menu: with nothing floating there, nothing is hidden. Returns what it hid.
+ */
+export function hideFloatingAt(arg: { points: { x: number; y: number }[] }): string[] {
+  const hid: string[] = [];
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const docH = document.documentElement.scrollHeight;
+  const POPUP = /popup|modal|overlay|dialog|newsletter|klaviyo|privy|attentive|justuno|optin|opt-in|signup|sign-up|subscribe|promo|cookie|consent|banner|toast|drawer|chat|lightbox|interstitial/i;
+  const named = (el: Element) => POPUP.test(`${el.id} ${typeof el.className === 'string' ? el.className : ''} ${el.getAttribute('aria-label') || ''}`);
+  const floating = (el: Element) => {
+    const cs = getComputedStyle(el);
+    if (cs.position === 'fixed') return true;
+    if (el.tagName === 'DIALOG' || el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'alertdialog' || el.getAttribute('aria-modal') === 'true') return true;
+    if (cs.position !== 'absolute' || !(parseInt(cs.zIndex, 10) >= 10)) return false;
+    const r = el.getBoundingClientRect();
+    return named(el) || r.width * r.height >= vw * vh * 0.25;
+  };
+  const describe = (el: Element) => {
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2) : [];
+    return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${cls.length ? `.${cls.join('.')}` : ''}`;
+  };
+  for (const p of arg.points) {
+    window.scrollTo(0, Math.max(0, p.y - vh / 2));
+    const x = Math.min(vw - 1, Math.max(0, p.x * vw));
+    const y = p.y - window.scrollY;
+    if (y < 0 || y >= vh) continue;
+    for (const hit of document.elementsFromPoint(x, y)) {
+      let layer: Element | null = null;
+      for (let el: Element | null = hit; el && el !== document.body && el !== document.documentElement; el = el.parentElement) if (floating(el)) layer = el;
+      if (!layer) continue;
+      const r = layer.getBoundingClientRect();
+      if (getComputedStyle(layer).position !== 'fixed' && r.height > docH * 0.8) continue;
+      if (r.top <= 120 && r.height < vh * 0.3 && r.width >= vw * 0.9 && layer.querySelectorAll('a').length > 4) continue;
+      (layer as HTMLElement).style.setProperty('display', 'none', 'important');
+      hid.push(`${describe(layer)} at ${Math.round(p.x * 100)}% across, ${Math.round(p.y)}px down`);
+      break;
+    }
+  }
+  window.scrollTo(0, 0);
+  return hid;
+}
+
+/**
+ * How far one block has got with loading (src/block-settle.ts asks several times a second before the block's
+ * picture). `key` changes while the block's size, its elements or its pictures change. A picture counts only where
+ * it is on screen and can be seen (a hidden second photo waits for a hover), and it is loaded once it shows its
+ * real image: not a 1-pixel stand-in, nor a tiny blurred one stretched over the frame. A broken picture counts as
+ * loaded, since waiting will not mend it. `loader` names a loading sign that can be seen: a skeleton, shimmer,
+ * spinner or loader, or anything marked aria-busy.
+ */
+export function blockLoadState(ref: string): { key: string; pictures: number; loaded: number; loader: string | null; tall: boolean } | null {
+  const el = document.querySelector(`[data-secref="${ref}"]`);
+  if (!el) return null;
+  type Visible = Element & { checkVisibility?: (o: Record<string, boolean>) => boolean };
+  const seen = (e: Element) => {
+    const v = e as Visible;
+    return !v.checkVisibility || v.checkVisibility({ opacityProperty: true, visibilityProperty: true, checkOpacity: true, checkVisibilityCSS: true });
+  };
+  const vh = window.innerHeight;
+  const box = el.getBoundingClientRect();
+  let pictures = 0;
+  let loaded = 0;
+  for (const img of Array.from(el.querySelectorAll('img'))) {
+    const r = img.getBoundingClientRect();
+    if (r.width < 40 || r.height < 40 || r.bottom <= 0 || r.top >= vh || !seen(img)) continue;
+    pictures++;
+    if (img.complete && (img.naturalWidth === 0 || (img.naturalWidth > 2 && img.naturalWidth * 8 >= r.width))) loaded++;
+  }
+  let loader: string | null = null;
+  const signs = el.querySelectorAll('[aria-busy="true"], [class*="skeleton" i], [class*="shimmer" i], [class*="spinner" i], [class*="loading" i], [class*="loader" i]');
+  for (const s of Array.from(signs).slice(0, 300)) {
+    const r = s.getBoundingClientRect();
+    if (r.width < 12 || r.height < 12 || r.bottom <= 0 || r.top >= vh || !seen(s)) continue;
+    const word = (s.getAttribute('class') ?? '').split(/\s+/).find((c) => /skeleton|shimmer|spinner|loading|loader/i.test(c));
+    loader = `${s.tagName.toLowerCase()}${word ? `.${word.slice(0, 60)}` : '[aria-busy]'}`;
+    break;
+  }
+  const key = [Math.round(box.height / 4), el.getElementsByTagName('*').length, pictures, loaded, loader ?? ''].join('|');
+  return { key, pictures, loaded, loader, tall: box.height > vh * 1.2 };
 }

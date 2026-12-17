@@ -6,7 +6,7 @@ import type { Plan, Feature } from "@/contracts/api";
 // that, unless it pays, it is Free:
 //  - the wall, Sites and Flows show blurred previews (no "full-images");
 //  - opens FREE_DAILY_VIEWS blocks a day in full (default 3);
-//  - no Copy as brief, no time machine;
+//  - no Copy as brief, no time machine, no A/B test details (the badge still says a store is testing);
 //  - boards: what it has stays readable, shareable, editable and deletable,
 //    but it cannot make boards or add to them;
 //  - filters: Store and Block type only (and Web / Mobile, the wall's viewport switch);
@@ -62,7 +62,7 @@ export function can(access: Plan | null, feature: Feature): boolean {
   return false;
 }
 
-const FEATURES: Feature[] = ["open", "brief", "history", "boards", "filters", "copy-image", "source-link", "full-images", "mcp"];
+const FEATURES: Feature[] = ["open", "brief", "history", "boards", "filters", "copy-image", "source-link", "full-images", "mcp", "ab-tests"];
 export const featuresFor = (access: Plan | null): Feature[] => FEATURES.filter((f) => can(access, f));
 
 /** Null when the viewer has no cap. Signed-out viewers cannot open blocks at all (can(null, "open")). */

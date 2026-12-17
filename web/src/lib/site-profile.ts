@@ -14,11 +14,14 @@ import type { SiteProfile } from "@/contracts/api";
 import type { BlockIndex } from "./block-source.ts";
 import { capturedAtOf, pageKeyOf } from "./block-detail.ts";
 import { isMock } from "./mock-blocks.ts";
+import { isPageName, PAGE_NAMES, UNNAMED_TYPES } from "./page-names.ts";
 
 export type ProfilePage = {
   key: string;
   url: string;
   type: string;
+  /** What the page is when its type does not say (lib/page-names.ts); absent when nobody knows more. */
+  name?: string;
   title: string | null;
   /** Null when the source does not record it, as the sample does not. */
   capturedAt: string | null;
@@ -39,15 +42,19 @@ export type SiteView = {
   captures: { capturedAt: string | null; pages: number }[];
 };
 
-/** Home first, then the way a shopper walks a store. */
+/** Home first, then the way a shopper walks a store. Pages with a name of their own sit where "page" does, in the order of the names (landing pages first, legal last). */
+const NAMES = Object.keys(PAGE_NAMES);
 const PAGE_ORDER = ["home", "collection", "product", "cart", "checkout", "page", "blog", "article", "other"];
 
-function byPageOrder(a: { type: string; url: string }, b: { type: string; url: string }): number {
-  const rank = (t: string) => {
-    const i = PAGE_ORDER.indexOf(t);
+type Ordered = { type: string; name?: string; url: string };
+function byPageOrder(a: Ordered, b: Ordered): number {
+  const rank = (p: Ordered) => {
+    const named = UNNAMED_TYPES.includes(p.type) && isPageName(p.name) ? NAMES.indexOf(p.name) / NAMES.length : null;
+    if (named !== null) return PAGE_ORDER.indexOf("page") + named - 1;
+    const i = PAGE_ORDER.indexOf(p.type);
     return i < 0 ? PAGE_ORDER.length : i;
   };
-  return rank(a.type) - rank(b.type) || a.url.localeCompare(b.url);
+  return rank(a) - rank(b) || a.url.localeCompare(b.url);
 }
 
 /** Index within the page, from the id's last segment. */
@@ -124,6 +131,7 @@ export function pagesFromBlocks(blocks: Block[]): ProfilePage[] {
       key,
       url: first.pageUrl,
       type: first.pageType,
+      name: first.pageName,
       title: first.pageTitle,
       capturedAt: dates.at(-1) ?? null,
       desktop: null,
@@ -172,6 +180,7 @@ function pagesFromApi(apiPages: SiteProfile["pages"]): ProfilePage[] {
     key: p.url,
     url: p.url,
     type: p.type,
+    name: p.name,
     title: p.title,
     capturedAt: p.capturedAt,
     desktop: p.desktop,

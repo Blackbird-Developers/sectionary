@@ -16,6 +16,11 @@ test("a recorded and uploaded clip is stored with its public URL", () => {
   });
 });
 
+test("a clip the crawler made move keeps what it did (a hover)", () => {
+  assert.equal(clipOf({ clip: { ...clip, kind: "animation", action: "hover" } }, uploaded, toUrl)?.action, "hover");
+  assert.equal("action" in clipOf({ clip }, uploaded, toUrl)!, false, "a block that moves by itself has none");
+});
+
 test("no clip, a clip that failed to encode, or one never uploaded: null, never a broken URL", () => {
   assert.equal(clipOf({}, uploaded, toUrl), null);
   assert.equal(clipOf({ clip: { ...clip, file: null, error: "too-few-frames" } }, uploaded, toUrl), null);

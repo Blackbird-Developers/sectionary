@@ -1,4 +1,5 @@
 import { apiError, database } from "@/server/db";
+import { STORE_SHOWN } from "@/server/sites";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +12,7 @@ export async function GET(request: Request) {
     const offset = Math.max(0, Number(get("cursor")) || 0), sql = database();
     const order = sort === "brand" ? sql`brand ASC NULLS LAST` : sort === "platform" ? sql`platform ASC NULLS LAST` : sort === "industry" ? sql`industry ASC` : sql`rank ASC NULLS LAST`;
     const rows = await sql`SELECT *, count(*) OVER()::int AS total FROM sites
-      WHERE (${platform}::text IS NULL OR platform=${platform}) AND (${industry}::text IS NULL OR industry=${industry})
+      WHERE ${STORE_SHOWN(sql)} AND (${platform}::text IS NULL OR platform=${platform}) AND (${industry}::text IS NULL OR industry=${industry})
         AND (${country}::text IS NULL OR country=${country})
         AND (${q}::text IS NULL OR to_tsvector('simple',coalesce(host,'')||' '||coalesce(brand,'')||' '||coalesce(title,'')) @@ websearch_to_tsquery('simple',${q}))
       ORDER BY ${order} LIMIT ${limit} OFFSET ${offset}`;

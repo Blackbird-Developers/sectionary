@@ -3,6 +3,7 @@
 
 import type postgres from "postgres";
 import { PROMPT_VERSION } from "./taxonomy.js";
+import { isPeopleType, scrubPeople } from "../../web/src/lib/people-data.ts";
 import type { BlockInput, Outcome } from "./tagging.js";
 
 type Sql = postgres.Sql;
@@ -13,7 +14,10 @@ type Sql = postgres.Sql;
  */
 const pgArray = (values: readonly string[]) => `{${values.map((v) => `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")}}`;
 
-/** Blocks to consider, latest capture of each page only, keyset-paged by id. */
+/**
+ * Blocks to consider, keyset-paged by id: the live capture of each page only (its newest approved one, migration 0026).
+ * A capture still waiting in /review/incoming is never tagged: the tagger costs money and the capture may be rejected.
+ */
 /** untaggedOnly: skip blocks that already have a block_type (from the rule tagger or an earlier AI run). */
 /**
  * locked: also the blocks whose type a person set (tag_source 'manual', migration 0023). Left out
@@ -26,7 +30,7 @@ export async function blockInputs(sql: Sql, opts: { after?: string; limit: numbe
       b.headline, left(b.text, 2000) AS text, b.buttons, b.images, b.videos, s.industry AS site_industry,
       b.image_key, b.image_width, b.image_height, b.blurhash
     FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
-    WHERE c.id = (SELECT c2.id FROM captures c2 WHERE c2.page_id = p.id ORDER BY c2.captured_at DESC LIMIT 1)
+    WHERE c.id = p.live_capture_id
       AND b.id > ${opts.after ?? "00000000-0000-0000-0000-000000000000"}
       ${opts.ids ? sql`AND b.id = ANY(${pgArray(opts.ids)}::uuid[])` : sql``}
       ${opts.untaggedOnly ? sql`AND b.block_type IS NULL` : sql``}
@@ -124,8 +128,21 @@ export async function applyOutcome(sql: Sql, batchId: string, customId: string, 
     if (!req || outcome.status !== "succeeded") return;
     const t = outcome.tags;
     const [batch] = await tx`SELECT submitted_at FROM tag_batches WHERE id = ${batchId}`;
+    // A block the model calls reviews, testimonials or a customer gallery keeps a layout note, not what the people in
+    // it wrote (docs/SHOPPER-DATA.md, PD-02): the note is made here from the text it still has; migration 0039 makes
+    // sure of it on any other path. The new text changes the block's input hash, so the next run tags it once more,
+    // from the note alone: its description is then made without the people's words in front of the model.
+    let scrub = tx``;
+    if (isPeopleType(t.block_type)) {
+      const [b] = await tx`SELECT b.text, b.headline, b.type_hint, b.images, b.videos, b.buttons, s.host
+        FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE b.id = ${req.block_id}`;
+      if (b) {
+        const s = scrubPeople({ blockType: t.block_type, typeHint: b.type_hint, text: b.text ?? "", headline: b.headline, images: b.images, videos: b.videos, buttons: b.buttons, host: b.host });
+        scrub = tx`text = ${s.text}, headline = ${s.headline},`;
+      }
+    }
     await tx`
-      UPDATE blocks SET block_type = ${t.block_type}, tags = ${pgArray(t.style_tags)}::text[], ai_description = ${t.description},
+      UPDATE blocks SET ${scrub} block_type = ${t.block_type}, tags = ${pgArray(t.style_tags)}::text[], ai_description = ${t.description},
         ai_response = ${tx.json({ ...t, model, prompt_version: PROMPT_VERSION, batch_id: batchId } as never)},
         tag_model = ${model}, tag_input_hash = ${req.input_hash}, tagged_at = ${batch.submitted_at}, updated_at = now(),
         tag_source = 'ai', tag_locked_at = NULL

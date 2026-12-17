@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 import postgres from "postgres";
 import type { BlockType, PageRole } from "./taxonomy.js";
 import { refreshWall } from "./wall.js";
+import { isLayoutNote, isPeopleType, scrubPeople } from "../../web/src/lib/people-data.ts";
 
 export const RULES_VERSION = "rules-v1";
 
@@ -191,15 +192,15 @@ async function main() {
     let after = "00000000-0000-0000-0000-000000000000";
     for (;;) {
       const rows = await sql`
-        SELECT b.id, b.type_hint, p.type AS page_type, b.block_index, b.top, b.height, left(b.text, 2000) AS text, b.headline,
+        SELECT b.id, b.type_hint, p.type AS page_type, b.block_index, b.top, b.height, left(b.text, 2000) AS text, b.headline, s.host,
           b.buttons, b.images, b.videos, b.block_type, b.tag_model,
           (SELECT max(b2.block_index) FROM blocks b2 WHERE b2.capture_id = b.capture_id AND b2.viewport = b.viewport) AS last_index
-        FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id
+        FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
         WHERE b.id > ${after}
         ORDER BY b.id LIMIT 2000`;
       if (!rows.length) break;
       after = rows[rows.length - 1].id;
-      const updates: { id: string; type: string; resp: Record<string, unknown> }[] = [];
+      const updates: { id: string; type: string; resp: Record<string, unknown>; scrub: { text: string; headline: string | null } | null }[] = [];
       for (const r of rows) {
         total += 1;
         if (r.block_type && r.tag_model !== RULES_VERSION) { skippedAi += 1; continue; }
@@ -216,7 +217,12 @@ async function main() {
         if (e.samples.length < sampleN) e.samples.push(`${r.page_type}#${r.block_index} "${r.type_hint}" ${String(r.headline ?? r.text ?? "").replace(/\s+/g, " ").slice(0, 60)}`);
         byRule.set(label.rule, e);
         const t = `${r.headline ?? ""} ${r.text ?? ""}`;
+        // Reviews, testimonials and customer galleries keep a layout note, not the people's words (docs/SHOPPER-DATA.md).
+        const people = isPeopleType(label.blockType) && !isLayoutNote(r.text)
+          ? scrubPeople({ blockType: label.blockType, typeHint: r.type_hint, text: r.text ?? "", headline: r.headline, images: r.images, videos: r.videos, buttons: r.buttons, host: r.host })
+          : null;
         updates.push({
+          scrub: people && { text: people.text, headline: people.headline },
           id: r.id, type: label.blockType,
           resp: {
             source: "rules", prompt_version: RULES_VERSION, rule: label.rule, block_type: label.blockType,
@@ -229,7 +235,7 @@ async function main() {
         await sql.begin(async (tx) => {
           for (const u of updates) {
             const res = await tx`
-              UPDATE blocks SET block_type = ${u.type}, ai_response = ${tx.json(u.resp as never)}, tag_model = ${RULES_VERSION},
+              UPDATE blocks SET ${u.scrub ? tx`text = ${u.scrub.text}, headline = ${u.scrub.headline},` : tx``} block_type = ${u.type}, ai_response = ${tx.json(u.resp as never)}, tag_model = ${RULES_VERSION},
                 tagged_at = now(), updated_at = now()
               WHERE id = ${u.id} AND (block_type IS NULL OR tag_model = ${RULES_VERSION}) AND tag_source <> 'manual'`; // never a type a person set (migration 0023)
             written += res.count;

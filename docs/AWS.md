@@ -31,8 +31,9 @@ nothing changes for users while AWS is tested.
 |---|---|---|
 | ECR repository | `sectionary-web` | scan on push, keep the last 20 images |
 | GitHub deploy role | `sectionary-github-deploy` | OIDC, `main` of Benjovii/sectionary only. Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
-| Secret | `sectionary/web` | the 9 server secrets, below |
+| Secret | `sectionary/web` | the server secrets, below |
 | Task execution role | `sectionary-web-execution` | trusts `ecs-tasks`; `AmazonECSTaskExecutionRolePolicy` plus `secretsmanager:GetSecretValue` on `sectionary/web` only |
+| Task role | `sectionary-web-task` | what the running app may do itself: `ses:SendEmail` as `@getblimp.ai` only ([ops/aws/sectionary-web-task-policy.json](../ops/aws/sectionary-web-task-policy.json), trust in [sectionary-web-task-trust.json](../ops/aws/sectionary-web-task-trust.json)). For the delete-account emails; with it attached, the service sets `EMAIL_SENDING=ses` ([ACCOUNT-DELETION.md](ACCOUNT-DELETION.md#sending-our-own-emails)). Also `sectionary-web-ab-pictures`: put and read reviewers' pictures in `sectionary-ab-pictures-944851228389/ab-review/` ([ops/aws/ab-pictures-setup.sh](../ops/aws/ab-pictures-setup.sh), [AB-PINNING.md](AB-PINNING.md)) |
 | Infrastructure role | `sectionary-web-infrastructure` | trusts `ecs`; `AmazonECSInfrastructureRoleforExpressGatewayServices` |
 | Cluster | `sectionary` | |
 | Log group | `/ecs/sectionary-web` | 30 days |
@@ -40,8 +41,22 @@ nothing changes for users while AWS is tested.
 
 The setup user `claude-mcp-user` has `sectionary-setup` (inline) and
 `sectionary-ecs-setup` (managed, because a user's inline policies share a
-2,048-character limit): [ops/aws/](../ops/aws/). It cannot read secret values
-or create roles, by design.
+2,048-character limit): [ops/aws/](../ops/aws/). They are broad setup rights
+(IAM roles and ECS), so treat its access key as an admin key. Setup is
+finished: the user is to be deleted, or cut back to Describe and List.
+
+The crawler has pieces of its own too: the `sectionary-crawler` task with its
+workflow (Actions → Crawler), an EFS file system for what it keeps, two roles
+and a secret. [CRAWLER-AWS.md](CRAWLER-AWS.md) lists them, the policies are in
+[ops/aws/](../ops/aws/) (`crawler-*.json`), and `ops/aws/crawler-setup.sh` makes
+them.
+
+Blimp's own model has pieces of its own, still to be set up: an S3 bucket, the
+role SageMaker trains as, a Postgres database of its own (RDS, `blimp-ai`), and
+the `blimp-ai` task that runs `npm run ai`, with its workflow (Actions → Blimp AI),
+and for the staff page of versions, a read-only login to that database for this
+service. [AI.md, What Ben sets up in AWS](AI.md#what-ben-sets-up-in-aws)
+lists them, and the policies are in [ops/aws/](../ops/aws/) (`blimp-*.json`).
 
 ### Secrets (Secrets Manager `sectionary/web`)
 
@@ -49,15 +64,27 @@ Keys, values copied from Vercel by whoever has access (never through chat or a
 file in the repo): `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`,
 `AUTH_ENCRYPTION_KEY` (**the same value as Vercel**, or every authenticator
 stops working), `ANTHROPIC_API_KEY`, `VOYAGE_API_KEY`, `PADDLE_API_KEY`,
-`PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`.
+`PADDLE_CLIENT_TOKEN`, `PADDLE_WEBHOOK_SECRET`. Optional: `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET` (Google sign-in on our own address,
+AUTH-AND-BILLING.md; the same client as Supabase's Google provider). And one
+Vercel never had: `AI_DATABASE_URL`, the model's database as `blimp_ai_reader`,
+for the staff page of versions ([AI.md](AI.md#what-ben-sets-up-in-aws), item 7).
+Without it that page says the app is not connected, and nothing else changes.
+A new key also has to be added to the service's container settings (Plain
+settings, below) before tasks see it.
 
 The service reads each one as `arn:...:secret:sectionary/web-0CD2aY:<KEY>::`.
 Tasks read secrets only when they start: after changing a value, roll out
 again (below).
 
-`DATABASE_URL`: Supabase's pooler address. The app turns TLS on by itself;
-`sslmode=require` at the end does no harm. Use the `sectionary_app` user once
-it has a password (OPS.md, Security).
+`DATABASE_URL`: Supabase's **session** pooler address (port 5432), not the
+transaction pooler (6543), where the app's connections wedged for minutes
+(8 Dec 2026). The session pooler lets one login hold 15 connections (the pool
+size, Supabase → Database → Connection pooling); each server opens at most
+five (server/db.ts), so three servers fit. A fourth server, or more
+connections per server, needs a bigger pool size first. The app turns TLS on
+by itself; `sslmode=require` at the end does no harm. Use the `sectionary_app`
+user once it has a password (OPS.md, Security).
 
 ### Plain settings on the service
 
@@ -69,7 +96,8 @@ the site runs without them, but **must be set before the switch**):
 | `PLAN_GATES`, `FREE_DAILY_VIEWS` | no paywall, everything open |
 | `PADDLE_PRICE_PRO_MONTH`/`_YEAR`, `PADDLE_PRICE_TEAM_MONTH`/`_YEAR` | checkout cannot sell anything |
 | `PADDLE_ENV` | `sandbox` |
-| `BRIEF_MODEL`, `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | Opus, 50, 10 |
+| `BRIEF_MODEL`, `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT`, `BRIEF_GLOBAL_DAILY_LIMIT` | Opus, 50, 10, 300 |
+| `SEARCH_PER_MINUTE` | 240 search requests per visitor a minute |
 
 To add them, write the full container settings (include `TRUSTED_PROXY_HOPS`
 and the secrets again, so nothing is lost) and run
@@ -89,6 +117,13 @@ needs a new build: Actions → Deploy to AWS → Run workflow).
 | `NEXT_PUBLIC_BLOCKS_SRC` / `_STORES_SRC` / `_SITES_SRC` | `/api/blocks`, `/api/stores`, `/api/sites` |
 | `NEXT_PUBLIC_CONTACT_EMAIL` | optional, as on Vercel |
 | `NEXT_PUBLIC_ASSET_BASE` | leave unset: the database holds full CloudFront addresses |
+| `CLOUDFRONT_DISTRIBUTION_ID` | `E2RNISY36FQFB8` (getblimp.ai). The deploy clears its cache when set (Deploys and old pages, below) |
+
+And one **secret** (Settings → Secrets and variables → Actions → **Secrets**):
+
+| Secret | Value |
+|---|---|
+| `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` | 32 random bytes, base64 (`openssl rand -base64 32`). Set once and leave it: changing it breaks open pages once, like a deploy without it |
 
 ### Day to day
 
@@ -101,7 +136,8 @@ needs a new build: Actions → Deploy to AWS → Run workflow).
   `platform/` *before* merging it. If you forget, nothing breaks: a new server
   answers 503 on `/api/health` while the database lacks a migration it was
   built with (`web/src/server/migrations.ts`), ECS rolls back to the old
-  version, and the deploy fails naming the migration. Migrate, then run
+  version, and the deploy fails. `/api/health` with the `x-health-secret`
+  header (`HEALTH_SECRET` on the service) names the migration. Migrate, then run
   Actions → Deploy to AWS → Run workflow.
 - **Status**: `aws ecs describe-services --cluster sectionary --services sectionary-web`
   (`runningCount`, `deployments`, `events`).
@@ -109,6 +145,54 @@ needs a new build: Actions → Deploy to AWS → Run workflow).
   `aws logs tail /ecs/sectionary-web --follow`.
 - **Roll back**: point the service at an older `:<commit>` image with
   `update-express-gateway-service`.
+
+### Deploys and old pages
+
+A rollout runs the old and new servers side by side for about ten minutes, and
+CloudFront can keep a page for up to a day (Next sends `s-maxage` of a year).
+So a browser can hold a page from the build before. Without care, its forms
+fail with "Server Action ... was not found" (the "This page couldn't load"
+screen in the middle of signing in, 2 Dec 2026). Three things stop that:
+
+- **A fixed Server Actions key.** Next salts every form action's ID with
+  `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`; without it each build makes a random
+  one and every ID changes. The workflow passes the repository secret into the
+  build as a Docker build secret (`web/Dockerfile`), so it stays out of the
+  image. If the secret is missing the deploy warns and works as before.
+  An action whose code changed still gets a new ID; the next point covers that.
+- **A deployment ID** (`deploymentId` in `web/next.config.ts`, the commit).
+  Next sees a browser on another build and loads the page in full instead of
+  asking for pages and scripts the server does not have. If an old action still
+  fails, `web/src/app/global-error.tsx` reloads the page once by itself.
+- **Clearing CloudFront** after the rollout (last step of the workflow, when
+  `CLOUDFRONT_DISTRIBUTION_ID` is set). The deploy role needs
+  `cloudfront:CreateInvalidation` on the distribution: the second statement of
+  [ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json),
+  added by someone with IAM access (`claude-mcp-user` cannot change roles).
+  Until then the step warns and the deploy still succeeds; clear it by hand:
+  `aws cloudfront create-invalidation --distribution-id E2RNISY36FQFB8 --paths "/*"`.
+
+### Only through CloudFront (origin lock)
+
+The service's own address (`*.ecs.eu-west-1.on.aws`) is public. A request sent
+straight there skips CloudFront, and the per-IP rate limits cannot tell who
+sent it. `web/src/proxy.ts` closes that once `ORIGIN_SECRET` is set. In order:
+
+1. Make a long random value (`openssl rand -base64 32`).
+2. CloudFront (the getblimp.ai distribution) → Origins → the ECS origin →
+   **Add custom header**: `x-origin-secret` = the value.
+3. Same distribution → the behaviours' **origin request policy**: include the
+   `CloudFront-Viewer-Address` header.
+4. Set `ORIGIN_SECRET` on the service to the same value (a secret, like the
+   others) and roll out. From then on the app answers 403 to anything without
+   the header, except `/api/health` (the load balancer's check), and rate limits
+   read the visitor from `CloudFront-Viewer-Address`. `TRUSTED_PROXY_HOPS` is
+   then only a fallback.
+5. Check: the site works on getblimp.ai, and
+   `curl -I https://<service address>/` answers 403.
+
+To change the value without downtime: set `ORIGIN_SECRET=old,new`, switch the
+CloudFront header to the new one, then set `ORIGIN_SECRET=new`.
 
 ### Supabase
 
@@ -199,4 +283,4 @@ From DigitalOcean Spaces (`sectionary-blocks`, FRA1) to AWS, 3 Nov 2026:
   cache (`PUBLIC_CACHE` in `web/src/server/db.ts`); the load balancer has none,
   so each visit asks the database (about two seconds). CloudFront in front of
   the service brings that back, and the custom domain with it. With
-  CloudFront, set `TRUSTED_PROXY_HOPS=2`.
+  CloudFront, turn on the origin lock (Only through CloudFront, above).

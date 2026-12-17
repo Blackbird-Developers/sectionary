@@ -14,6 +14,7 @@ import type { Block } from "@/contracts/block";
 import type { Store } from "@/contracts/store";
 import type { BlockIndex } from "./block-source.ts";
 import { isMock } from "./mock-blocks.ts";
+import { tierOrder } from "./design-rating.ts";
 import { pagesFromBlocks, storeFromBlocks, summaryPages, type ProfilePage, type SiteSummary } from "./site-profile.ts";
 
 export const FLOW_STEPS = ["home", "collection", "product", "cart"] as const;
@@ -85,16 +86,20 @@ export function flowSummariesFromApi(sites: SiteSummary[]): FlowSummary[] {
 }
 
 /** What a store's place in the Flows index depends on. */
-export type FlowPlace = { complete: boolean; captured: number; rank: number | null; brand: string; host: string };
+export type FlowPlace = { complete: boolean; captured: number; rank: number | null; brand: string; host: string; tier?: number | null };
 
 /**
- * Complete flows first, then the most steps, then traffic rank, then name.
+ * Complete flows first, then the best designs (the team's tiers, migration 0028: 4, 3, not rated
+ * yet, 2, 1; lib/design-rating.ts tierOrder), then the most steps, then traffic rank, then name. The
+ * tier comes after completeness so the complete flows still come first and the two lists of the
+ * index keep sharing their first `counts.complete` stores.
  * Two stores can share all four ("bongusta" at .ca and .dk), and a list sent
  * a page at a time must come out the same every time, so the host settles it.
  */
 export function compareFlows(a: FlowPlace, b: FlowPlace): number {
   return (
     Number(b.complete) - Number(a.complete) ||
+    tierOrder(a.tier) - tierOrder(b.tier) ||
     b.captured - a.captured ||
     (a.rank ?? Number.POSITIVE_INFINITY) - (b.rank ?? Number.POSITIVE_INFINITY) ||
     a.brand.localeCompare(b.brand) ||
@@ -104,15 +109,15 @@ export function compareFlows(a: FlowPlace, b: FlowPlace): number {
 
 function byFlow(a: FlowSummary, b: FlowSummary): number {
   return compareFlows(
-    { complete: a.flow.complete, captured: a.flow.captured, rank: a.store.rank, brand: a.store.brand, host: a.store.host },
-    { complete: b.flow.complete, captured: b.flow.captured, rank: b.store.rank, brand: b.store.brand, host: b.store.host },
+    { complete: a.flow.complete, captured: a.flow.captured, rank: a.store.rank, brand: a.store.brand, host: a.store.host, tier: a.store.designTier ?? null },
+    { complete: b.flow.complete, captured: b.flow.captured, rank: b.store.rank, brand: b.store.brand, host: b.store.host, tier: b.store.designTier ?? null },
   );
 }
 
 export type FlowCounts = { complete: number; withCart: number; captured: number };
 
 /** A captured store, as little of it as the order needs: the page types it has something to show for. */
-export type FlowOutline = { id: string; host: string; brand: string; rank: number | null; shown: string[] };
+export type FlowOutline = { id: string; host: string; brand: string; rank: number | null; shown: string[]; tier?: number | null };
 
 /** Every captured store in the order the Flows index lists them, and the index's counts. */
 export type FlowOrder = { ids: string[]; counts: FlowCounts };
@@ -136,6 +141,7 @@ export function flowOrder(outlines: FlowOutline[]): FlowOrder {
       rank: o.rank,
       brand: o.brand,
       host: o.host,
+      tier: o.tier ?? null,
     };
   });
   placed.sort(compareFlows);

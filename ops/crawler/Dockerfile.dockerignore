@@ -1,0 +1,27 @@
+# What the crawler's image is built from (ops/crawler/Dockerfile; Docker reads this file instead of the root
+# .dockerignore when it builds that one): the crawler's code, settings and seed lists, the platform code the capture
+# lane runs (import, retakes, recipes) and the web files that code shares. No settings files, no captures, no tests:
+# the settings come from the task, the captures are on its file system.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!src
+!scripts
+!config
+!seeds
+!ops/hello-capture.ts
+!ops/crawler/run.ts
+!platform/package.json
+!platform/package-lock.json
+!platform/tsconfig.json
+!platform/src
+!web/src/contracts
+!web/src/lib
+!web/src/server
+**/*.test.ts
+**/*.test.tsx
+seeds/live-cache.json
+seeds/validate-cache.json
+seeds/*.interim*.csv
+seeds/transient.log

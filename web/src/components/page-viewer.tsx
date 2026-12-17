@@ -4,13 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowLeft, ExternalLink, Lock, RectangleVertical, Rows3, X } from "lucide-react";
 import { StoreIcon } from "@/components/store-icon";
-import { INSET } from "@/components/block-viewer";
+import { INSET, PANEL_MS, usePresence } from "@/components/block-viewer";
+import { PageInfoPanel } from "@/components/page-info";
+import type { Tab } from "@/components/block-info";
+import { TimeMachineStage, useTimeMachine } from "@/components/time-machine";
 import { useSlidingThumb, ViewportSwitch } from "@/components/viewport-switch";
 import { useViewCheck, ViewLimitPanel } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { assetUrl } from "@/lib/data-source";
 import { cn } from "@/lib/utils";
-import { blockAt, blockTop, captureFiles, labelFor, typeOf, PAGE_TYPE_LABEL, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { blockAt, blockTop, captureFiles, labelFor, topOf, typeOf, shotsOf, type Block, type Shot } from "@/lib/blocks";
+import { asPage, asPageInWords, pageLabel } from "@/lib/page-names";
+import { BlockClip } from "@/components/block-clip";
+import { CartCover, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage } from "@/lib/site-profile";
 import type { Viewport } from "@/contracts/block";
 
@@ -22,6 +28,16 @@ export type PageBlocks = {
   mobile: Block[];
   /** The page's full-size screenshot per viewport, file by file, when the source lists it. */
   shots?: { desktop: Shot[] | null; mobile: Shot[] | null };
+};
+
+/**
+ * Stands in for the page's first block while its blocks load, or where the
+ * viewport has none: the time machine hook has to be called, and fetches
+ * nothing for it.
+ */
+const NO_BLOCK: Block = {
+  id: "", host: "", pageType: "", pageUrl: "", pageTitle: null, viewport: "desktop", typeHint: "", headline: null, bg: "",
+  w: 0, h: 0, src: "", platform: null, theme: null, apps: [], buttons: 0, images: 0, videos: 0, text: "",
 };
 
 /** A phone's width: the mobile capture is drawn no wider than this. */
@@ -157,7 +173,10 @@ type PageViewerProps = {
   onViewport: (viewport: Viewport) => void;
   /** Open block `at` of the shown viewport, block by block. `scrollTop` is how far down the page was scrolled when it was clicked. */
   onBlock: (at: number, scrollTop?: number) => void;
-  onMode: (mode: PageMode) => void;
+  /** Switch between the full page and block by block. Left out, the page is shown without the switch (a review, which only looks at it). */
+  onMode?: (mode: PageMode) => void;
+  /** Controls of the place that opened the page, drawn in the bar before the source link: the flag for this page, in a site review. */
+  actions?: React.ReactNode;
   /** The block to bring into view on opening: the one the Blocks view was on. */
   focus: number;
   /** Coming back to the page as it was left: the scroll position to return to, instead of bringing `focus` into view. */
@@ -169,6 +188,8 @@ type PageViewerProps = {
   pageHost?: string;
   /** Pages like this one from other stores, drawn below the window; "See similar" scrolls to them. */
   similar?: React.ReactNode;
+  /** Blur a cart page under its note until the person asks to see the empty cart (components/cart-cover.tsx). A review leaves it out and sees the page. */
+  coverCarts?: boolean;
 };
 
 /**
@@ -185,6 +206,13 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
   const ref = useRef<HTMLDialogElement>(null);
   const show = Boolean(page);
   const similarRef = useRef<HTMLElement>(null);
+  // The "More info" side panel. It shuts whenever the window does (closed, or
+  // a block opened from the page), so a page always opens on the page itself.
+  const [info, setInfo] = useState(false);
+  const close = () => {
+    setInfo(false);
+    onClose();
+  };
 
   // Another page opened in place (a similar one): back to its top.
   const key = page?.key;
@@ -208,16 +236,23 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
   return (
     <dialog
       ref={ref}
-      aria-label={page ? `${PAGE_TYPE_LABEL[page.type] ?? page.type} page from ${new URL(page.url).host}` : "Page"}
-      onClose={onClose}
+      aria-label={page ? `${asPage(page)} from ${new URL(page.url).host}` : "Page"}
+      onClose={close}
+      onCancel={(e) => {
+        // Escape closes the info panel before the window, as in the block viewer.
+        if (info) {
+          e.preventDefault();
+          setInfo(false);
+        }
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) close();
       }}
       className="m-0 h-dvh max-h-dvh w-screen max-w-none overflow-y-auto overscroll-contain bg-transparent p-0 backdrop:bg-black/75 backdrop:backdrop-blur-sm"
     >
       {page && limited && check ? (
-        <div className="flex min-h-dvh items-center justify-center p-4" onClick={(e) => e.target === e.currentTarget && onClose()}>
-          <ViewLimitPanel check={check} onClose={onClose} />
+        <div className="flex min-h-dvh items-center justify-center p-4" onClick={(e) => e.target === e.currentTarget && close()}>
+          <ViewLimitPanel check={check} onClose={close} />
         </div>
       ) : page ? (
         <>
@@ -225,14 +260,16 @@ export function PageViewer({ page, blocks, onClose, similar, ...rest }: PageView
             key={page.key}
             page={page}
             blocks={blocks}
-            onClose={onClose}
+            onClose={close}
+            info={info}
+            onInfo={setInfo}
             onSimilar={similar ? () => similarRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }) : undefined}
             {...rest}
           />
           {similar && (
             <section ref={similarRef} aria-labelledby="similar-pages-heading" className="mx-auto max-w-[1600px] scroll-mt-6 px-3 pt-8 pb-12 min-[700px]:px-6">
               <h3 id="similar-pages-heading" className="mb-4 font-heading text-[17px] font-semibold text-white">
-                More {(PAGE_TYPE_LABEL[page.type] ?? page.type).toLowerCase()} pages
+                More {asPageInWords(page)}s
               </h3>
               {similar}
             </section>
@@ -255,12 +292,16 @@ function Window({
   onClose,
   siteHost,
   pageHost,
+  actions,
   onSimilar,
-}: Omit<PageViewerProps, "page" | "similar"> & { page: ProfilePage; onSimilar?: () => void }) {
+  coverCarts,
+  info,
+  onInfo,
+}: Omit<PageViewerProps, "page" | "similar"> & { page: ProfilePage; onSimilar?: () => void; info: boolean; onInfo: (open: boolean) => void }) {
   const host = new URL(page.url).host;
   const store = pageHost ?? host;
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
-  const pageLabel = PAGE_TYPE_LABEL[page.type] ?? page.type;
+  const label = pageLabel(page);
   const access = useAccess();
 
   // Which viewports have something to show: blocks, or a full-page shot.
@@ -272,9 +313,23 @@ function Window({
   const list = blocks?.[viewport] ?? [];
   const both = has.desktop && has.mobile;
 
+  const isCart = Boolean(coverCarts) && page.type === "cart";
+  const cart = useCartState(store, isCart ? page : null);
+  const [cartShown, showCart] = useCartShown(isCart ? page.url : null);
+  const covered = isCart && cart !== "not-a-cart" && !cartShown;
+  const panel = usePresence(info, PANEL_MS);
+
+  // The info panel's tab. The time machine reads the page's captures through
+  // any of its blocks at the viewport shown (the first), once its tab is open,
+  // and compares them where the page was.
+  const [tab, setTab] = useState<Tab>("details");
+  const history = info && tab === "history" && access.can("history") && list.length > 0;
+  const tm = useTimeMachine(list[0] ?? NO_BLOCK, history, true);
+  const thumb = page[viewport];
+
   const switches = (
     <>
-      <PageModeSwitch value="page" onChange={onMode} />
+      {onMode && !covered && <PageModeSwitch value="page" onChange={onMode} />}
       {both && <ViewportSwitch value={viewport} onChange={onViewport} size="sm" />}
     </>
   );
@@ -287,7 +342,7 @@ function Window({
             <>
               <StoreIcon host={host} brand={host} size={34} className="rounded-lg" />
               <span className="flex min-w-0 flex-col leading-tight">
-                <span className="truncate font-heading text-[17px] font-semibold min-[700px]:text-[19px]">{pageLabel}</span>
+                <span className="truncate font-heading text-[17px] font-semibold min-[700px]:text-[19px]">{label}</span>
                 <span className="truncate font-mono text-[11px] text-muted-foreground">
                   {host}
                   {path === "/" ? "" : path}
@@ -310,6 +365,7 @@ function Window({
         })()}
         <div className="ml-auto flex items-center gap-1">
           <div className="mr-2 hidden items-center gap-2 sm:flex">{switches}</div>
+          {actions}
           {access.can("source-link") ? (
             <a
               href={page.url}
@@ -346,7 +402,15 @@ function Window({
 
       <div className="flex justify-center gap-2 pb-2 sm:hidden">{switches}</div>
 
-      <div className="relative flex min-h-0 flex-1 flex-col border-t">
+      <div className="relative flex min-h-0 flex-1 border-t">
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {covered && <CartCover state={cart} onShow={showCart} />}
+        <div className="contents" inert={covered}>
+        {history ? (
+          <div className="min-h-0 flex-1 overflow-auto">
+            <TimeMachineStage key={viewport} tm={tm} cover={thumb ? { src: thumb } : null} />
+          </div>
+        ) : (
         <FullPage
           key={viewport}
           page={page}
@@ -357,21 +421,78 @@ function Window({
           restore={restore}
           onBlock={onBlock}
         />
+        )}
+        </div>
 
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t px-3 py-3 text-[13px] min-[700px]:px-5">
           <span className="truncate text-muted-foreground">
             {viewport === "mobile" ? "Mobile" : "Desktop"}
             {list.length > 0 && <span className="font-mono text-[12px] tabular-nums"> ({Math.max(...list.map((b) => b.w))} wide)</span>}
           </span>
-          {list.length > 0 && (
-            <span className="flex shrink-0 items-center gap-3">
-              <span className="hidden text-muted-foreground sm:inline">Click the page to open a block</span>
-              <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                {list.length} block{list.length === 1 ? "" : "s"}
-              </span>
-            </span>
-          )}
+          <span className="flex shrink-0 items-center gap-3">
+            {list.length > 0 && (
+              <>
+                {/* Only where a block opens (a review shows the page to be looked at), and not beside the open info panel, which lists them. */}
+                {onMode && !info && <span className="hidden text-muted-foreground lg:inline">Click the page to open a block</span>}
+                <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                  {list.length} block{list.length === 1 ? "" : "s"}
+                </span>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => onInfo(!info)}
+              aria-expanded={info}
+              aria-controls="page-info"
+              className={cn(
+                "rounded-sm font-medium whitespace-nowrap underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring touch:py-3",
+                info && "text-primary",
+              )}
+            >
+              {info ? "Hide info" : "More info"}
+            </button>
+          </span>
         </footer>
+      </div>
+
+      {panel.mounted && (
+        <aside
+          id="page-info"
+          aria-label="Page info"
+          data-open={panel.shown}
+          className={cn(
+            // The block viewer's panel (components/block-viewer.tsx), the same way in and out.
+            "group/info overflow-hidden bg-card ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none",
+            "min-[900px]:w-0 min-[900px]:shrink-0 min-[900px]:transition-[width] min-[900px]:duration-300 min-[900px]:data-[open=true]:w-[360px]",
+            "max-[899px]:absolute max-[899px]:inset-0 max-[899px]:z-20 max-[899px]:translate-y-6 max-[899px]:opacity-0 max-[899px]:transition-[transform,opacity] max-[899px]:duration-300 max-[899px]:data-[open=true]:translate-y-0 max-[899px]:data-[open=true]:opacity-100 min-[700px]:max-[899px]:rounded-b-2xl",
+          )}
+        >
+          <div className="flex h-full flex-col overflow-y-auto transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none min-[900px]:w-[360px] min-[900px]:translate-x-6 min-[900px]:border-l min-[900px]:opacity-0 min-[900px]:group-data-[open=true]/info:translate-x-0 min-[900px]:group-data-[open=true]/info:opacity-100">
+            <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center justify-between border-b bg-card px-4">
+              <h3 className="font-heading text-[15px] font-semibold">Info</h3>
+              <button
+                type="button"
+                onClick={() => onInfo(false)}
+                aria-label="Close info"
+                className="inline-flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring touch:size-11"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <PageInfoPanel
+              page={page}
+              blocks={blocks}
+              viewport={viewport}
+              store={store}
+              // Where blocks open (not in a review), a block in the list opens it, as a click on the page does.
+              onBlock={onMode ? (at) => onBlock(at) : undefined}
+              tab={tab}
+              onTab={setTab}
+              tm={history ? tm : null}
+            />
+          </div>
+        </aside>
+      )}
       </div>
 
       {onSimilar && (
@@ -432,7 +553,7 @@ function FullPage({
   // Only the thumbnail to show: 600 pixels wide, the top of the page. On
   // desktop the frame takes the picture's own width, so it is not blown up.
   const thumbOnly = blocks !== null && !capture && blocks.length === 0 && Boolean(thumb);
-  const label = `${PAGE_TYPE_LABEL[page.type] ?? page.type} page, ${viewport}`;
+  const label = `${asPage(page)}, ${viewport}`;
 
   // Back from the Blocks view, rebuilt from blocks: the page where it was
   // left, or the block the Blocks view moved on to, brought into view.
@@ -614,9 +735,31 @@ function PageCapture({
             className="block h-auto w-full"
           />
         ))}
+        {shots && seen && <PageClips blocks={blocks} shots={shots} />}
       </div>
     </div>
   );
+}
+
+/**
+ * The page's moving parts over its screenshot: each block's clip (a hero video, a slideshow, a hover the crawler
+ * recorded) drawn where the block is, playing while it is on screen, as in the block viewer. Only where the place is
+ * known exactly: the capture measured the block's top, the files' sizes are known (`shots`), and the block spans the
+ * page, since a block's left edge is not stored. Clicks go through to the page, which opens the block.
+ */
+function PageClips({ blocks, shots }: { blocks: Block[]; shots: Shot[] }) {
+  const pageW = shots[0].w / CAPTURE_SCALE;
+  const pageH = shots.reduce((sum, shot) => sum + shot.h, 0) / CAPTURE_SCALE;
+  if (!pageW || !pageH) return null;
+  return blocks.map((block) => {
+    const top = topOf(block);
+    if (!block.clip || top === undefined || block.w < pageW - 2) return null;
+    return (
+      <div key={block.id} className="pointer-events-none absolute left-0 w-full" style={{ top: `${(top / pageH) * 100}%`, height: `${(block.h / pageH) * 100}%` }}>
+        <BlockClip block={block} mode="view" label />
+      </div>
+    );
+  });
 }
 
 /**

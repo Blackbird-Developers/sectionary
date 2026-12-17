@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SendEmailAsGetblimpOnly",
+      "Effect": "Allow",
+      "Action": "ses:SendEmail",
+      "Resource": "arn:aws:ses:eu-west-1:944851228389:identity/getblimp.ai",
+      "Condition": { "StringLike": { "ses:FromAddress": "*@getblimp.ai" } }
+    }
+  ]
+}

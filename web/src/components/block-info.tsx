@@ -7,19 +7,24 @@ import { BriefPanel } from "@/components/brief-panel";
 import { ProOnly } from "@/components/view-limit";
 import { useAccess } from "@/lib/account";
 import { TimeMachineControls, type TimeMachine } from "@/components/time-machine";
+import { BlockTestsPanel } from "@/components/block-tests";
+import type { BlockTests } from "@/contracts/api";
 import { cn } from "@/lib/utils";
-import { labelFor, PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { labelFor, type Block } from "@/lib/blocks";
+import { pageLabel } from "@/lib/page-names";
 import { useBlockType } from "@/lib/reviews";
 import { platformLabel } from "@/lib/stores";
 import { bucketFor, COLOUR_LABEL } from "@/lib/colour";
 import { countOf, type TechCounts, type TechKey } from "@/lib/tech";
 import { capturedAtOf } from "@/lib/block-detail";
+import { PraiseMark } from "@/components/block-card";
 
 // What the block viewer's "More info" panel shows, and the two helpers the
 // viewer needs for its screenshot (zoom and copy). Taken out of the detail
 // dialog (SEC-18), which the viewer replaced.
 
-export type Tab = "details" | "brief" | "history";
+/** "tests" is the A/B test tab, added by the viewer only for a block whose store has a test to show. */
+export type Tab = "details" | "brief" | "history" | "tests";
 export const TABS: [Tab, string][] = [
   ["details", "Details"],
   ["brief", "Copy as brief"],
@@ -34,10 +39,11 @@ type TechProps = {
 };
 
 /**
- * What "More info" shows: the tabs (details, brief, time machine), then the
- * details list, tech stack and captures. The detail dialog and the block
- * viewer's side panel both use it. `tabs` narrows the tabs (a shared board
- * shows only the details); `children` goes at the end of the details.
+ * What "More info" shows: the tabs (details, brief, time machine, and A/B
+ * tests when the store has some to show), then the details list, tech stack
+ * and captures. The detail dialog and the block viewer's side panel both use
+ * it. `tabs` narrows the tabs (a shared board shows only the details);
+ * `children` goes at the end of the details.
  */
 export function BlockInfoPanel({
   block: focus,
@@ -50,6 +56,7 @@ export function BlockInfoPanel({
   counts,
   onFilter,
   tabs = TABS,
+  abTests = null,
   children,
 }: {
   block: Block;
@@ -61,11 +68,12 @@ export function BlockInfoPanel({
   captureAt: number;
   onCaptureAt: (at: number) => void;
   tabs?: [Tab, string][];
+  /** The store's A/B tests seen from this block; the tests tab needs it. */
+  abTests?: BlockTests | null;
   children?: React.ReactNode;
 } & TechProps) {
   const access = useAccess();
   const bucket = bucketFor(focus.bg);
-  const pageLabel = PAGE_TYPE_LABEL[focus.pageType] ?? focus.pageType;
   const kind = useBlockType(focus);
   return (
     <>
@@ -92,13 +100,23 @@ export function BlockInfoPanel({
       )}
       {tab === "brief" && (
         <div role="tabpanel" id="panel-brief" aria-labelledby="tab-brief" className="flex min-h-0 flex-1 flex-col">
-          {access.can("brief") ? (
+          {access.can("brief") && access.signedIn ? (
             <BriefPanel block={focus} />
+          ) : access.can("brief") ? (
+            // With the plan gates off everyone may write briefs, but each is a paid Claude call, so it takes an account.
+            <ProOnly title="Sign in to copy a brief" signedIn={false} action="Sign in">
+              A ready-to-paste brief of this block for Claude Code, Cursor or a designer.
+            </ProOnly>
           ) : (
             <ProOnly title="Copy as brief comes with Pro" signedIn={access.signedIn}>
               A ready-to-paste brief of this block for Claude Code, Cursor or a designer. Included in Pro and in the 7-day trial.
             </ProOnly>
           )}
+        </div>
+      )}
+      {tab === "tests" && abTests && (
+        <div role="tabpanel" id="panel-tests" aria-labelledby="tab-tests" className="flex min-h-0 flex-1 flex-col">
+          <BlockTestsPanel tests={abTests} host={focus.host} />
         </div>
       )}
       {tab === "history" && (
@@ -127,11 +145,14 @@ export function BlockInfoPanel({
             </dd>
             <dt className="text-muted-foreground">Page</dt>
             <dd className="min-w-0">
-              {pageLabel}
+              {pageLabel({ type: focus.pageType, name: focus.pageName })}
               {focus.pageTitle && <span className="block truncate text-[12px] text-muted-foreground">{focus.pageTitle}</span>}
             </dd>
             <dt className="text-muted-foreground">Block</dt>
-            <dd>{labelFor(kind)}</dd>
+            <dd className="flex flex-wrap items-center gap-2">
+              {labelFor(kind)}
+              <PraiseMark block={focus} className="border shadow-none" />
+            </dd>
             <dt className="text-muted-foreground">Style</dt>
             <dd>
               {platformLabel(focus.platform)}
@@ -238,7 +259,7 @@ function Captures({ captures, at, onAt }: { captures: Block[]; at: number; onAt:
 }
 
 /** Platform, theme and apps as chips with library-wide counts; a chip filters the wall to it. */
-function TechStack({ block, counts, onFilter }: { block: Block; counts: TechCounts | null; onFilter?: (key: TechKey, value: string) => void }) {
+export function TechStack({ block, counts, onFilter }: { block: Block; counts: TechCounts | null; onFilter?: (key: TechKey, value: string) => void }) {
   const chips: [TechKey, string, string][] = [
     ...(block.platform ? [["platform", block.platform, platformLabel(block.platform)] as [TechKey, string, string]] : []),
     ...(block.theme ? [["theme", block.theme, block.theme] as [TechKey, string, string]] : []),

@@ -71,6 +71,19 @@ export async function sendMagicLink(email: string, redirectTo?: string) {
   await gotrue(redirectTo ? `otp?redirect_to=${encodeURIComponent(redirectTo)}` : "otp", { email, create_user: true });
 }
 
+/**
+ * Google sign-in on our own address (server/google-sign-in.ts): Supabase checks
+ * Google's ID token against the Google provider's client ID and returns its
+ * own session for the same user as the old redirect flow. Only the access
+ * token is used, read by userFromAccessToken like any other.
+ */
+export async function accessTokenFromGoogle(idToken: string): Promise<string> {
+  if (!idToken || idToken.length > 8000) throw new AuthError("Google sign-in failed. Try again.", "INVALID");
+  const json = await gotrue("token?grant_type=id_token", { provider: "google", id_token: idToken });
+  if (typeof json.access_token !== "string" || !json.access_token) throw new AuthError("Google sign-in failed. Try again.", "UPSTREAM");
+  return json.access_token;
+}
+
 /** Ways a Supabase session can begin that prove nothing about who reads the address. */
 const UNPROVEN_METHODS = new Set(["password", "anonymous"]);
 

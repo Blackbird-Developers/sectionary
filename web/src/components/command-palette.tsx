@@ -8,9 +8,10 @@ import { labelFor, namedOnly } from "@/lib/blocks";
 import { SEARCH_KEY } from "@/lib/filters";
 import { wallSource } from "@/lib/load-blocks";
 import { StoreIcon } from "@/components/store-icon";
+import { rankStores } from "@/lib/store-match";
 
 /** The trigger's rotating hint: one of each thing the palette finds. */
-const TICKER = ["Search hero sections", "Search a store, like nike.com", "Search “free shipping”", "Search cart drawers"];
+const TICKER = ["Search hero sections", "Search a store, like nike.com", "Search “free shipping”", "Search product pages"];
 
 /** How many of each kind to offer: enough to choose from, short enough to scan. */
 const PER_GROUP = 6;
@@ -19,6 +20,7 @@ const PAGES = [
   { href: "/", label: "Blocks", hint: "Every page section" },
   { href: "/flows", label: "Flows", hint: "Home page to cart" },
   { href: "/sites", label: "Sites", hint: "Every store" },
+  { href: "/tests", label: "A/B tests", hint: "What stores are testing" },
   { href: "/boards", label: "Boards", hint: "What you saved" },
 ];
 
@@ -148,7 +150,8 @@ export function CommandPalette() {
         icon: "block",
       });
     }
-    const stores = (directory?.stores ?? []).filter((h) => !t || matches(t, h.value)).slice(0, PER_GROUP);
+    // Closest name first, then most blocks (lib/store-match.ts): "blackbird" lists blackbird.marketing first.
+    const stores = rankStores(directory?.stores ?? [], t, (h) => h.value).slice(0, PER_GROUP);
     for (const h of stores) {
       out.push({
         id: `store-${h.value}`,

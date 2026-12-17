@@ -11,8 +11,14 @@ One flow for both, as on Pixlpin: a new address simply gets an account.
 
 - **Header:** signed out, a **Log in** button; signed in, a round avatar (the
   Google photo, or the first letter of the name or email) that opens a menu:
-  name, email and plan, then Boards, Account & security, API keys & MCP, Plan &
+  name, email and plan, then Boards, Profile, Security, API keys & MCP, Plan &
   billing, Log out (`components/account-menu.tsx`).
+- **The account page** (`/account`) is five sections, each its own address
+  (`/account?tab=plan`, `security`, `emails`, `api-keys`; Profile is `/account`
+  itself; `lib/account-tabs.ts`). Only the one asked for is read and drawn. The
+  old anchors (`/account#emails`, in emails already sent) move to their tab.
+  Security lists the browsers the account is signed in on
+  (`components/sessions-card.tsx`) and can sign another one out.
 - **The popup** (`components/sign-in-dialog.tsx`) opens over the page from Log
   in, and from any link to `/account` while signed out, so every "Sign in"
   link in the app opens it in place. It has **Continue with Google** and
@@ -53,9 +59,13 @@ Plans, the trial and the gates are unchanged by these screens.
    cookie is `Secure` in production only, because Safari does not store Secure
    cookies on `http://localhost` or on a dev server opened by IP from a phone.
 
-**Before custom SMTP (today).** Supabase only lets you edit the email
+**The email today.** Since 1 Dec 2026 Supabase sends through Amazon SES
+(custom SMTP, below) as **Blimp `<login@getblimp.ai>`**, with our template:
+the six-digit code only, no link, valid 20 minutes.
+
+**Before custom SMTP (until 1 Dec 2026).** Supabase only lets you edit the email
 template once custom SMTP is set up, so until then it sends its default
-email: a link to Supabase and no code. That works too. The app asks Supabase
+email: a link to Supabase and no code. That still works for old emails. The app asks Supabase
 to send people back to `/auth/callback` (`redirect_to`, allowed by the
 `https://sectionary-pink.vercel.app/**` Redirect URL); Supabase verifies the
 link and redirects there with an access token in the URL fragment; the page
@@ -64,6 +74,28 @@ and starts our own session as above, two-step included. Two limits until SMTP:
 the default sender only reaches members of the Supabase organisation, a few
 emails an hour; and a mail scanner that opens links can use one up before the
 person clicks (our template's Continue button is what prevents that).
+
+**Continue with Google.** Through Supabase, Google's screen said "Sign in to
+`<project-ref>.supabase.co`", because it names the site it sends the person
+back to. So when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set on the
+server, Google sign-in runs on our own address
+(`web/src/server/google-sign-in.ts`):
+
+1. `/auth/google` sets a one-time state cookie (`sx_google_state`, 10 minutes,
+   path `/auth/google`) and sends the person to Google, which sends them back
+   to `/auth/google/callback`.
+2. The callback checks the state against the cookie (so nobody can plant a code
+   from their own sign-in in someone else's browser), swaps the code for
+   Google's ID token, and hands that token to Supabase
+   (`/auth/v1/token?grant_type=id_token`). Supabase checks it was made for the
+   Google provider's client and returns its session for the **same user** as
+   the old flow; the app reads the access token as in the email flow and
+   starts our own session, two-step included.
+3. Cancel on Google's screen, or any failure, lands on `/account` with a short
+   note (`?sign_in=cancelled` / `failed`) and the buttons to try again.
+
+Without the two settings, `/auth/google` goes through Supabase as before and
+comes back to `/auth/callback`. GitHub always goes through Supabase.
 
 The app talks to Supabase Auth over plain HTTPS, with no Supabase client library,
 like the rest of the code.
@@ -75,7 +107,7 @@ sends the cookie again with a fresh 30 days, so the browser keeps it too.
 
 ## Two-step sign-in (authenticator app)
 
-Optional, per account, from the account page: after the email link, a
+Optional, per account, from the account page: after the email code, a
 six-digit code from an authenticator app (Google Authenticator, 1Password,
 Authy...). Standard TOTP (RFC 6238: SHA-1, 6 digits, 30 seconds), written on
 `node:crypto` in `web/src/server/totp.ts`; the database side is
@@ -214,9 +246,17 @@ cd platform && npm run db:migrate     # applies 0009 to 0012
   SES). Sender name **Blimp**, sender address e.g. `login@<our domain>` (the
   domain must be verified with the email provider first). Supabase's built-in sender only delivers to members of the Supabase
   organisation and a few emails an hour, so it is fine for testing and not for
-  users.
+  users. **Live setup (1 Dec 2026):** Amazon SES in eu-west-1, domain
+  `getblimp.ai` verified with Easy DKIM (three CNAMEs at GoDaddy; GoDaddy's own
+  `_dmarc` record stays, never add a second), production access granted;
+  host `email-smtp.eu-west-1.amazonaws.com`, port 587, an IAM SMTP user from
+  SES → SMTP settings → **IAM SMTP credentials** (not Mail Manager, which is
+  paid and for receiving). Sender `login@getblimp.ai` (no mailbox; replies bounce).
+- **Authentication → Rate Limits**: emails sent per hour 100 (the default 30
+  is too low once real users sign in).
 - **Authentication → Sign In / Providers → Email**: email provider on; OTP
-  length 6; OTP expiry 3600 seconds.
+  length 6; OTP expiry 1200 seconds (20 minutes, as the email says; also
+  `SIGN_IN_EMAIL_SECONDS` in `web/src/server/auth.ts`).
 - **Authentication → Emails → Templates** (unlocked by custom SMTP; until then
   Supabase's default email, a link, works): paste `docs/email/sign-in-code.html`
   into both **Magic Link** and **Confirm signup** (a new address gets the
@@ -230,6 +270,12 @@ cd platform && npm run db:migrate     # applies 0009 to 0012
   `NEXT_PUBLIC_AUTH_GOOGLE=on` (table below) and rebuild: the button only shows
   with it. Google sign-in comes back to `/auth/callback` like the default email
   link, so the Redirect URLs above already cover it.
+  To run it on our own address instead (How sign-in works, above): add
+  `https://<site>/auth/google/callback` to the same client's Authorized
+  redirect URIs (keep the Supabase one, it is the fallback), then set
+  `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the server to **that same
+  client's** values. A different client fails: Supabase only accepts tokens
+  made for the client in its Google provider.
 - **Authentication → Sign In / Providers → GitHub** (for Continue with GitHub):
   on GitHub, Settings → Developer settings → OAuth Apps → New OAuth App (under
   the organisation), with Authorization callback URL
@@ -274,10 +320,13 @@ Server-only, none of them `NEXT_PUBLIC_`. Then redeploy.
 | `FREE_DAILY_VIEWS` | optional, default 3 |
 | `AUTH_ENCRYPTION_KEY` | a long random string (`openssl rand -base64 32`) for two-step secrets. Set once, never change it |
 | `NEXT_PUBLIC_AUTH_GOOGLE` | `on` once the Google provider is on in Supabase (above); unset hides Continue with Google. Build time, like every `NEXT_PUBLIC_` variable |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | optional: the Google provider's own client ID and secret, for Google sign-in on our address (above). Server only; unset goes through Supabase |
 | `NEXT_PUBLIC_AUTH_GITHUB` | `on` once the GitHub provider is on in Supabase (above); unset hides Continue with GitHub. Build time |
 | `NEXT_PUBLIC_SITE_URL` | the site's address, as in Supabase's Site URL. Sign-in links are built from it, not from the request |
 | `TRUSTED_PROXY_HOPS` | optional, default 1. See `web/.env.example` |
-| `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | optional, default 50 and 10 briefs a day |
+| `ORIGIN_SECRET` | optional: only requests carrying it in `x-origin-secret` (added by CloudFront) reach the app. See `web/.env.example` and docs/AWS.md |
+| `BRIEF_DAILY_LIMIT`, `BRIEF_TRIAL_DAILY_LIMIT` | optional, default 50 and 10 briefs a day per account. Briefs need an account, even with the plan gates off |
+| `BRIEF_GLOBAL_DAILY_LIMIT` | optional, default 300 briefs a day across all accounts |
 
 ### Rate limits
 

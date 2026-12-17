@@ -1,13 +1,16 @@
 import type postgres from "postgres";
-import { blockColumns, blockJoins, LATEST, toBlock, UUID } from "@/server/blocks";
-import { database, pgArray } from "@/server/db";
-import { refreshWallSoon } from "@/server/wall";
+import { anyBlockJoins, blockColumns, LIVE, toBlock, UUID } from "@/server/blocks";
+import { database, limited, pgArray } from "@/server/db";
+import { contentChanged } from "@/server/content-version";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
-  cleanReview, hiddenReason, hideChecks, isIssue,
-  type CaptureKey, type ReviewCheck, type ReviewRecord, type ReviewStatus,
+  AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, isMachineReviewer, issueLabel, RULES_REVIEWER,
+  markedLines, type CaptureKey, type ReviewAbout, type ReviewCheck, type ReviewRecord, type ReviewRegion, type ReviewStatus,
 } from "@/lib/review-rules";
-import type { QueueItem, QueueSource, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
+import type { QueueAges, QueueItem, QueueSource, RetakeWhen, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
+import { cleanRecipe, escalationNote, MAX_ATTEMPTS, recipeLine, RETAKE_RULES } from "@/lib/recipes";
+import { pageTries } from "@/server/retake-plan";
+import { retryFailed } from "@/server/retake-jobs";
 
 // Block reviews (migration 22): the one place a block is hidden from the wall or brought back by
 // the app. The routes under /api/reviews call these after the staff check (server/staff.ts); the
@@ -50,13 +53,17 @@ const json = (value: unknown) => database().json(value as never);
 export function toReview(r: Record<string, unknown>): ReviewRecord {
   return {
     id: r.id as string, blockId: (r.block_id as string | null) ?? null, key: r.capture_key as CaptureKey,
-    scope: r.scope as ReviewRecord["scope"], parentId: (r.parent_id as string | null) ?? null,
+    scope: r.scope as ReviewRecord["scope"], about: r.about as ReviewRecord["about"], parentId: (r.parent_id as string | null) ?? null,
     reviewer: { kind: r.reviewer_kind as "person" | "agent", label: r.reviewer_label as string },
     action: r.action as ReviewRecord["action"], issue: (r.issue as string | null) ?? null, score: (r.score as number | null) ?? null,
     comment: (r.comment as string | null) ?? null, proposedType: (r.proposed_type as string | null) ?? null,
     proposedTags: Array.isArray(r.proposed_tags) ? (r.proposed_tags as string[]) : null, status: r.status as ReviewStatus,
-    resolvedBy: (r.resolved_by as string | null) ?? null, resolvedAt: iso(r.resolved_at), resolutionNote: (r.resolution_note as string | null) ?? null,
+    resolvedBy: (r.resolved_by as string | null) ?? null, resolvedAt: iso(r.resolved_at), // Stored as "Sent for a page retake instead." (feedback_log and the learner match on it); said of the block it was about.
+    resolutionNote: (r.resolution_note as string | null)?.replace(/^Sent for a page retake instead\./, "Sent for a retake of this block instead.") ?? null,
     checks: Array.isArray(r.checks) ? (r.checks as ReviewCheck[]) : [], hid: Array.isArray(r.applied_blocks) ? r.applied_blocks.length : 0,
+    regions: Array.isArray(r.regions) ? (r.regions as ReviewRegion[]) : [],
+    later: r.retake_later === true,
+    attempt: (r.attempt as number | null | undefined) ?? null, recipe: r.recipe ? recipeLine(cleanRecipe(r.recipe)) : null,
     createdAt: iso(r.created_at)!,
   };
 }
@@ -67,22 +74,34 @@ const SECTION = (sql: Sql) => sql`regexp_replace(coalesce(b.block_type, b.type_h
 type Facts = {
   id: string; viewport: string; index: number; top: number; height: number; hidden: boolean; type: string; section: string;
   url: string; siteId: string; host: string; pageHeight: number | null;
+  /** The page's type (home, product…): what step of the store's flow the block is on. */
+  pageType: string;
   /** The tagger's or a reviewer's type (null when untagged), its style tags, and whose they are. */
   blockType: string | null; tags: string[]; tagSource: string;
 };
 
-/** What the rules need to know about a block, read inside the transaction that will change it. */
+/**
+ * A page's height for the hide rules (hideChecks): the capture's own full height, or where its last block
+ * ends when that is lower down; null when neither is known. The queue sends it too, so the review panel
+ * can say before Submit that a hide will also open a page retake.
+ */
+function pageHeightOf(full: unknown, cut: unknown): number | null {
+  const f = Number(full);
+  const h = Math.max(Number.isFinite(f) ? f : 0, Number(cut) || 0);
+  return h > 0 ? h : null;
+}
+
+/** What the rules need to know about a block, read inside the transaction that will change it. Any capture's block: staff also review the ones still waiting in Incoming. */
 async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null> {
   const [r] = await tx`SELECT b.id, b.viewport, b.block_index, b.top, b.height, b.wall_hidden, coalesce(b.block_type, b.type_hint) AS type, ${SECTION(sql)} AS section,
-      p.url, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
+      p.url, p.type AS page_type, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
       (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS cut_height,
       (CASE WHEN b.viewport='mobile' THEN c.mobile ELSE c.desktop END)->>'fullHeight' AS full_height
-    FROM ${blockJoins(sql)} WHERE b.id=${blockId}`;
+    FROM ${anyBlockJoins(sql)} WHERE b.id=${blockId}`;
   if (!r) return null;
-  const full = Number(r.full_height);
-  const pageHeight = Math.max(Number.isFinite(full) ? full : 0, Number(r.cut_height) || 0);
+  const pageHeight = pageHeightOf(r.full_height, r.cut_height);
   return { id: r.id, viewport: r.viewport, index: r.block_index, top: r.top, height: r.height, hidden: r.wall_hidden, type: r.type, section: r.section,
-    url: r.url, siteId: r.site_id, host: r.host, pageHeight: pageHeight > 0 ? pageHeight : null,
+    url: r.url, siteId: r.site_id, host: r.host, pageHeight, pageType: r.page_type as string,
     blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source as string };
 }
 
@@ -96,12 +115,12 @@ async function applyHide(sql: Sql, tx: Tx, f: Facts, issue: string | null, comme
   let targets = [f.id];
   if (scope === "section") {
     const rows = await tx`SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
-      WHERE p.site_id=${f.siteId} AND ${LATEST(sql)} AND b.viewport=${f.viewport} AND ${SECTION(sql)}=${f.section} AND NOT b.wall_hidden`;
+      WHERE p.site_id=${f.siteId} AND ${LIVE(sql)} AND b.viewport=${f.viewport} AND ${SECTION(sql)}=${f.section} AND NOT b.wall_hidden`;
     targets = [...new Set([f.id, ...rows.map((r) => r.id as string)])];
   }
   const [{ keeps }] = await tx`SELECT EXISTS (SELECT 1 FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
-      WHERE p.site_id=${f.siteId} AND ${LATEST(sql)} AND NOT b.wall_hidden AND b.id <> ALL(${pgArray(targets)}::uuid[])) AS keeps`;
-  const checks = hideChecks({ host: f.host, issue, blockHeight: f.height, pageHeight: f.pageHeight, storeKeepsOthers: keeps === true });
+      WHERE p.site_id=${f.siteId} AND ${LIVE(sql)} AND NOT b.wall_hidden AND b.id <> ALL(${pgArray(targets)}::uuid[])) AS keeps`;
+  const checks = hideChecks({ host: f.host, issue, blockHeight: f.height, pageHeight: f.pageHeight, storeKeepsOthers: keeps === true, pageType: f.pageType });
   const unconfirmed = checks.filter((c) => c.confirm && !confirmed.includes(c.code));
   if (unconfirmed.length) throw new ReviewError(unconfirmed.map((c) => c.message).join(" "), 409, "CONFIRM_REQUIRED", checks);
   const hidden = await tx`UPDATE blocks SET wall_hidden=true, wall_hidden_reason=${hiddenReason(issue, comment)}, wall_hidden_at=now(), updated_at=now()
@@ -141,28 +160,72 @@ async function bringBack(tx: Tx, ids: string[], by: Reviewer): Promise<string[]>
   return changed;
 }
 
-/** A page retake for the crawler, unless one is already waiting for that page. */
-async function openRetake(tx: Tx, by: Reviewer, of: { blockId: string | null; key: CaptureKey; issue: string | null; comment: string | null; parentId: string | null }) {
-  const [waiting] = await tx`SELECT id FROM block_reviews WHERE action='retake' AND status='open'
+/** A second complaint about a page that already waits for a retake, as a line for that retake's comment. Null when it says nothing. */
+function alsoAsked(about: ReviewAbout, key: CaptureKey, by: Reviewer, issue: string | null, comment: string | null, regions: ReviewRegion[]): string | null {
+  const what = [issue ? issueLabel(issue) : null, comment, ...markedLines(regions, key)].filter(Boolean).join(". ");
+  if (!what) return null;
+  return `(Also asked by ${by.label} about ${about === "block" ? `its ${key.type} block, ${key.viewport}, ${key.top}px down the page` : "the full page"}: ${what})`;
+}
+
+/**
+ * A page retake for the crawler, unless one is already waiting for that page (for the crawler or for a person).
+ * A page its retakes did not fix MAX_ATTEMPTS times waits for a person instead (migration 0030, lib/recipes.ts).
+ *
+ * `about`: the block the retake is asked for, or the full page, where `blockId` is only its first block (migration
+ * 0050). The crawler captures the page again either way. `said`: the reviewer's own complaint, which is written
+ * nowhere else. When the page already waits for a retake it is added to that one, so the crawler and the learner read it.
+ */
+export async function openRetake(tx: Tx, by: Reviewer, of: { about: "block" | "page"; said?: boolean; blockId: string | null; key: CaptureKey; issue: string | null; comment: string | null; parentId: string | null; regions?: ReviewRegion[];
+  /** Wait to be started (migration 0047): by Start all, or the night. */
+  later?: boolean }) {
+  const [waiting] = await tx`SELECT id, retake_later, comment FROM block_reviews WHERE action='retake' AND status IN ('open', 'needs_person')
     AND capture_key->>'host'=${of.key.host} AND capture_key->>'url'=${of.key.url} LIMIT 1`;
-  if (waiting) return null;
-  const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, parent_id, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment, status)
-    VALUES (${of.blockId}, ${json(of.key)}, 'page', ${of.parentId}, ${by.kind}, ${idOf(by)}, ${by.label}, 'retake', ${of.issue}, ${of.comment}, 'open') RETURNING *`;
+  if (waiting) {
+    // Asked for now while the page's retake waits for later: it starts now (clearing retake_later queues its job).
+    if (!of.later && waiting.retake_later) await tx`UPDATE block_reviews SET retake_later=false, updated_at=now() WHERE id=${waiting.id}`;
+    const also = of.said ? alsoAsked(of.about, of.key, by, of.issue, of.comment, of.regions ?? []) : null;
+    if (also && !String(waiting.comment ?? "").includes(also)) {
+      await tx`UPDATE block_reviews SET comment=left(concat_ws(' ', comment, ${also}::text), 6000), updated_at=now() WHERE id=${waiting.id}`;
+    }
+    // Its last try failed: the crawler takes it again, as if Try again was pressed.
+    if (!of.later) await retryFailed(tx, of.key.host, of.key.url, idOf(by));
+    return null;
+  }
+  const sql = database();
+  const tried = (await pageTries(tx, of.key.host, of.key.url)).length;
+  const spent = tried >= MAX_ATTEMPTS;
+  const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, parent_id, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment, status, regions,
+      resolved_by, resolved_at, resolution_note, retake_later)
+    VALUES (${of.blockId}, ${json(of.key)}, 'page', ${of.about}, ${of.parentId}, ${by.kind}, ${idOf(by)}, ${by.label}, 'retake', ${of.issue}, ${of.comment}, ${spent ? "needs_person" : "open"}, ${json(of.regions ?? [])},
+      ${spent ? RETAKE_RULES : null}, ${spent ? sql`now()` : null}, ${spent ? escalationNote(tried) : null}, ${Boolean(of.later) && !spent}) RETURNING *`;
   return toReview(row);
 }
 
 /**
- * A hide or a bring-back changed what the wall should show. The database already knows (a trigger
- * marks the wall's set stale); this only asks for the rebuild the way wall requests do, at most
- * every ten minutes (server/wall.ts). Not a rebuild per decision: one takes the production database
- * 7 to 26 s, and a reviewer working down the queue would keep it rebuilding the whole time.
+ * When a page retake that comes with a decision starts (migration 0047): "now" (the default, as before), "later"
+ * (it waits for Start all or the night), or "none", for the retake a hide would open by itself (hideChecks): the
+ * block is hidden and its page left as it is. A retake asked for in its own right cannot be "none".
  */
-const wallChanged = refreshWallSoon;
+export function retakeWhenOf(input: Record<string, unknown>): RetakeWhen {
+  return input.retake === "later" || input.retake === "none" ? input.retake : "now";
+}
+
+/**
+ * A hide or a bring-back changed what visitors see: every server drops its cached lists and the wall's
+ * set is rebuilt soon (server/content-version.ts). Not a rebuild per decision: one takes the production
+ * database 7 to 26 s, so a reviewer's run of decisions shares one, at most a minute after the first
+ * (rebuildWallNow, server/wall.ts).
+ */
+const wallChanged = contentChanged;
 
 /**
  * A new review of a block. `apply: false` only records a hide as a flag for someone to decide;
  * otherwise a hide is done at once (it is reversible), a keep brings a hidden block back, and a
  * retake waits for the crawler.
+ *
+ * A flag may come with nothing at all: one press of the flag on the wall. Pressed for a block that
+ * already has a flag waiting, it answers with that flag and writes nothing, so two tabs, two people
+ * or a slow first answer never leave the queue with the same block twice.
  */
 export async function createReview(by: Reviewer, input: Record<string, unknown>): Promise<ReviewOutcome> {
   const blockId = typeof input.blockId === "string" ? input.blockId : "";
@@ -171,19 +234,27 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
   if ("error" in clean) throw new ReviewError(clean.error, 400, "BAD_REQUEST");
   const apply = input.apply !== false;
   const confirmed = Array.isArray(input.confirm) ? input.confirm.map(String) : [];
+  const when = retakeWhenOf(input);
+  if (clean.action === "retake" && when === "none") throw new ReviewError('A retake cannot be "none": say now or later.', 400, "BAD_REQUEST");
   const sql = database();
   const outcome = await sql.begin(async (tx): Promise<ReviewOutcome> => {
     const f = await factsOf(sql, tx, blockId);
     if (!f) throw new ReviewError("Block not found", 404, "NOT_FOUND");
     const key = keyOf(f);
-    const insert = async (v: { scope: string; status: ReviewStatus; note: string | null; checks: ReviewCheck[]; ids: string[]; previous?: { type: string | null; tags: string[]; source: string } }) => {
+    if (clean.action === "hide" && !apply && !clean.issue && !clean.comment && !clean.regions.length) {
+      const [waiting] = await tx`SELECT * FROM block_reviews WHERE block_id=${f.id} AND status IN ('open', 'needs_person') AND action<>'retake' ORDER BY created_at LIMIT 1`;
+      if (waiting) return { review: toReview(waiting), retake: null, hidden: f.hidden, changed: false };
+    }
+    // `rules`: the status is the retake rules' doing, not the reviewer's (a page whose tries ran out).
+    const insert = async (v: { scope: string; status: ReviewStatus; note: string | null; checks: ReviewCheck[]; ids: string[]; previous?: { type: string | null; tags: string[]; source: string }; rules?: boolean }) => {
       const done = v.status !== "open";
-      const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
-          status, resolved_by, resolved_by_id, resolved_at, resolution_note, checks, applied_blocks, proposed_type, proposed_tags, previous_type, previous_tags, previous_source)
-        VALUES (${f.id}, ${json(key)}, ${v.scope}, ${by.kind}, ${idOf(by)}, ${by.label}, ${clean.action}, ${clean.issue}, ${clean.comment},
-          ${v.status}, ${done ? by.label : null}, ${done ? idOf(by) : null}, ${done ? sql`now()` : null}, ${v.note}, ${json(v.checks)}, ${pgArray(v.ids)}::uuid[],
+      const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
+          status, resolved_by, resolved_by_id, resolved_at, resolution_note, checks, applied_blocks, regions, proposed_type, proposed_tags, previous_type, previous_tags, previous_source, retake_later)
+        VALUES (${f.id}, ${json(key)}, ${v.scope}, 'block', ${by.kind}, ${idOf(by)}, ${by.label}, ${clean.action}, ${clean.issue}, ${clean.comment},
+          ${v.status}, ${done ? (v.rules ? RETAKE_RULES : by.label) : null}, ${done && !v.rules ? idOf(by) : null}, ${done ? sql`now()` : null}, ${v.note}, ${json(v.checks)}, ${pgArray(v.ids)}::uuid[], ${json(clean.regions)},
           ${clean.type}, ${clean.tags ? sql`${pgArray(clean.tags)}::text[]` : null},
-          ${v.previous?.type ?? null}, ${v.previous ? sql`${pgArray(v.previous.tags)}::text[]` : null}, ${v.previous?.source ?? null})
+          ${v.previous?.type ?? null}, ${v.previous ? sql`${pgArray(v.previous.tags)}::text[]` : null}, ${v.previous?.source ?? null},
+          ${clean.action === "retake" && v.status === "open" && when === "later"})
         RETURNING *`;
       return toReview(row);
     };
@@ -198,7 +269,10 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       const done = await applyHide(sql, tx, f, clean.issue, clean.comment, clean.scope, confirmed);
       const review = await insert({ scope: clean.scope, status: "applied", note: done.note, checks: done.checks, ids: done.ids });
       const cause = done.checks.find((c) => c.opensRetake);
-      const retake = cause ? await openRetake(tx, by, { blockId: f.id, key, issue: clean.issue, comment: `Opened automatically: ${cause.message}`, parentId: review.id }) : null;
+      // The parts marked on the hide go to the retake too: they say what the crawler got wrong.
+      const retake = cause && when !== "none"
+        ? await openRetake(tx, by, { about: "block", blockId: f.id, key, issue: clean.issue, comment: `Opened automatically: ${cause.message}`, parentId: review.id, regions: clean.regions, later: when === "later" })
+        : null;
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
     if (clean.action === "keep") {
@@ -206,8 +280,12 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       const review = await insert({ scope: "block", status: "applied", note: back.length ? "Brought back to the wall." : "Kept on the wall.", checks: [], ids: back });
       return { review, retake: null, hidden: false, changed: back.length > 0 };
     }
-    // A hide or a retag recorded as a flag, or a page retake: all wait.
-    const review = await insert({ scope: clean.action === "retake" ? "page" : clean.scope, status: "open", note: null, checks: [], ids: [] });
+    // A hide or a retag recorded as a flag, or a page retake: all wait. A retake of a page its retakes did not fix
+    // MAX_ATTEMPTS times waits for a person instead of the crawler (migration 0030, lib/recipes.ts).
+    const tried = clean.action === "retake" ? (await pageTries(tx, key.host, key.url)).length : 0;
+    const review = tried >= MAX_ATTEMPTS
+      ? await insert({ scope: "page", status: "needs_person", note: escalationNote(tried), checks: [], ids: [], rules: true })
+      : await insert({ scope: clean.action === "retake" ? "page" : clean.scope, status: "open", note: null, checks: [], ids: [] });
     return { review, retake: null, hidden: f.hidden, changed: false };
   });
   if (outcome.changed) wallChanged(sql);
@@ -218,13 +296,26 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
  * A decision on a review that is waiting: hide, keep, retake instead, or hand it to a person. Also
  * "undo", for the reviewer's last action: `to` says whether the review was waiting before it
  * ("open") or was made by that action ("rejected").
+ *
+ * "detail" is not a decision: it says what is wrong on a flag that came with nothing (one press on
+ * the wall) and leaves it waiting. `regions` on any of them are the parts of the block the reviewer
+ * marked; they are kept on the review, and on the page retake a "retake" or a hide opens.
  */
 export async function decideReview(by: Reviewer, id: string, input: Record<string, unknown>): Promise<ReviewOutcome> {
   if (!UUID.test(id)) throw new ReviewError("Review not found", 404, "NOT_FOUND");
   const decision = input.decision;
   const note = typeof input.note === "string" ? input.note.replace(/\s+/g, " ").trim().slice(0, 2000) || null : null;
-  const confirmed = Array.isArray(input.confirm) ? input.confirm.map(String) : [];
+  // An agent (the MCP review tools) cannot say "anyway" to a check, undo, or hide a whole section: those are a person's.
+  const agent = by.kind === "agent";
+  const confirmed = !agent && Array.isArray(input.confirm) ? input.confirm.map(String) : [];
+  if (agent && decision === "undo") throw new ReviewError("An agent cannot undo a review. A person does that in the review queue.", 403, "AGENT_NOT_ALLOWED");
+  const marked = cleanRegions(input.regions);
+  if ("error" in marked) throw new ReviewError(marked.error, 400, "BAD_REQUEST");
   const sql = database();
+  // The marked parts ride on whatever the decision writes; none given leaves the review's own.
+  const withRegions = marked.length ? sql`, regions=${json(marked)}` : sql``;
+  const when = retakeWhenOf(input);
+  if (decision === "retake" && when === "none") throw new ReviewError('A retake cannot be "none": say now or later.', 400, "BAD_REQUEST");
   const outcome = await sql.begin(async (tx): Promise<ReviewOutcome> => {
     const [row] = await tx`SELECT * FROM block_reviews WHERE id=${id} FOR UPDATE`;
     if (!row) throw new ReviewError("Review not found", 404, "NOT_FOUND");
@@ -243,7 +334,18 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const applied = (row.applied_blocks as string[] | null) ?? [];
       // A retake this review opened goes with it.
       await tx`UPDATE block_reviews SET status='rejected', resolution_note='Undone with the review that opened it.', updated_at=now()
-        WHERE parent_id=${id} AND action='retake' AND status='open'`;
+        WHERE parent_id=${id} AND action='retake' AND status IN ('open', 'needs_person')`;
+      // "One more try" taken back. Sending it back is the one decision that leaves a retake open, so a retake undone to
+      // waiting from open waits for a person again, as before (with the retake rules' note when its page's tries ran out).
+      if (row.action === "retake" && row.status === "open" && to === "open") {
+        const key = row.capture_key as CaptureKey;
+        const tried = (await pageTries(tx, key.host, key.url)).length;
+        const rules = tried >= MAX_ATTEMPTS;
+        const [next] = await tx`UPDATE block_reviews SET status='needs_person', resolved_by=${rules ? RETAKE_RULES : by.label}, resolved_by_id=${rules ? null : idOf(by)}, resolved_at=now(),
+            resolution_note=${rules ? escalationNote(tried) : `Waiting for a person again: ${by.label} took back sending it to the crawler.`}, attempt=NULL, updated_at=now()
+          WHERE id=${id} RETURNING *`;
+        return { review: toReview(next), retake: null, hidden: await hiddenNow(), changed: false };
+      }
       if (row.action === "hide" && row.status === "applied") {
         const back = await tx`UPDATE blocks SET wall_hidden=false, wall_hidden_reason=NULL, wall_hidden_at=NULL, updated_at=now()
           WHERE id=ANY(${pgArray(applied)}::uuid[]) AND wall_hidden RETURNING id`;
@@ -273,18 +375,47 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
     }
 
     if (row.status !== "open" && row.status !== "needs_person") throw new ReviewError("This review has already been decided.", 409, "ALREADY_DECIDED");
+    // A page its retakes did not fix waits for a person (the retake rules): whether it gets another try is theirs to say.
+    if (agent && row.action === "retake" && row.status === "needs_person" && row.resolved_by === RETAKE_RULES) {
+      throw new ReviewError("This page's retakes did not fix it, so a person decides whether it gets another try. Leave it for them.", 403, "AGENT_NOT_ALLOWED");
+    }
+    if (decision === "detail") {
+      if (row.action === "retake") throw new ReviewError("A page retake has nothing to add to. Flag the block itself.", 400, "BAD_REQUEST");
+      if (input.issue != null && input.issue !== "" && !isIssue(input.issue)) throw new ReviewError("Unknown issue.", 400, "BAD_REQUEST");
+      const issue = isIssue(input.issue) ? input.issue : ((row.issue as string | null) ?? null);
+      const comment = typeof input.comment === "string" ? input.comment.replace(/\s+/g, " ").trim().slice(0, 2000) || null : ((row.comment as string | null) ?? null);
+      if (issue === "other" && !comment) throw new ReviewError('"Other" needs a comment saying what is wrong.', 400, "BAD_REQUEST");
+      const [next] = await tx`UPDATE block_reviews SET issue=${issue}, comment=${comment}, updated_at=now() ${withRegions} WHERE id=${id} RETURNING *`;
+      return { review: toReview(next), retake: null, hidden: await hiddenNow(), changed: false };
+    }
     if (decision === "hide") {
       if (row.action === "retake") throw new ReviewError("A page retake cannot be turned into a hide. Flag the block itself.", 400, "BAD_REQUEST");
       const f = blockId ? await factsOf(sql, tx, blockId) : null;
       if (!f) throw new ReviewError("The block was replaced by a newer capture.", 409, "BLOCK_GONE");
       if (input.issue != null && input.issue !== "" && !isIssue(input.issue)) throw new ReviewError("Unknown issue.", 400, "BAD_REQUEST");
       const issue = isIssue(input.issue) ? input.issue : ((row.issue as string | null) ?? null);
-      const scope = input.scope === "section" ? "section" : "block";
-      const done = await applyHide(sql, tx, f, issue, (row.comment as string | null) ?? null, scope, confirmed);
+      // A flag made with one press says nothing: whoever hides it says what is wrong.
+      if (!issue) throw new ReviewError("Say what is wrong: pick an issue.", 400, "BAD_REQUEST");
+      // A machine's flag, a capture rule's or Blimp's model's, is a suspicion nobody has looked at: a person hides it,
+      // not a machine and an agent between them.
+      const flaggedBy = row.reviewer_label as string | null;
+      if (agent && isMachineReviewer(flaggedBy)) {
+        const who = flaggedBy === RULES_REVIEWER ? "a capture rule" : `Blimp's model (${flaggedBy})`;
+        throw new ReviewError(`This flag was made by ${who}, and a person decides those: an agent cannot hide it. Keep it, send its page for a retake, or mark it needs_person and say what you see.`, 403, "AGENT_NOT_ALLOWED");
+      }
+      if (agent && !(issue && AGENT_MAY_HIDE.includes(issue))) {
+        throw new ReviewError(`An agent may hide only ${AGENT_MAY_HIDE.map((i) => issueLabel(i).toLowerCase()).join(" and ")} blocks without a person. ` +
+          `This one is "${issue ? issueLabel(issue) : "no issue"}": mark it needs_person and say what you found.`, 403, "AGENT_NOT_ALLOWED");
+      }
+      const scope = input.scope === "section" && !agent ? "section" : "block";
+      // The flag's own words, or the decider's when the flag came with none (one press on the wall).
+      const done = await applyHide(sql, tx, f, issue, (row.comment as string | null) ?? note, scope, confirmed);
       const review = await close("applied", note ? `${done.note} ${note}` : done.note,
-        sql`, action='hide', issue=${issue}, scope=${scope}, checks=${json(done.checks)}, applied_blocks=${pgArray(done.ids)}::uuid[]`);
+        sql`, action='hide', issue=${issue}, scope=${scope}, checks=${json(done.checks)}, applied_blocks=${pgArray(done.ids)}::uuid[] ${withRegions}`);
       const cause = done.checks.find((c) => c.opensRetake);
-      const retake = cause ? await openRetake(tx, by, { blockId: f.id, key: keyOf(f), issue, comment: `Opened automatically: ${cause.message}`, parentId: id }) : null;
+      const retake = cause && when !== "none"
+        ? await openRetake(tx, by, { about: "block", blockId: f.id, key: keyOf(f), issue, comment: `Opened automatically: ${cause.message}`, parentId: id, regions: review.regions, later: when === "later" })
+        : null;
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
     if (decision === "retag") {
@@ -297,25 +428,38 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const done = await applyRetag(tx, f, clean.type!, clean.tags);
       const review = await close("applied", note ? `${done.note} ${note}` : done.note,
         sql`, action='retag', issue=${clean.issue}, scope='block', proposed_type=${clean.type}, proposed_tags=${clean.tags ? sql`${pgArray(clean.tags)}::text[]` : null},
-          previous_type=${done.previous.type}, previous_tags=${pgArray(done.previous.tags)}::text[], previous_source=${done.previous.source}, applied_blocks=${pgArray([f.id])}::uuid[]`);
+          previous_type=${done.previous.type}, previous_tags=${pgArray(done.previous.tags)}::text[], previous_source=${done.previous.source}, applied_blocks=${pgArray([f.id])}::uuid[] ${withRegions}`);
       return { review, retake: null, hidden: f.hidden, changed: done.changed };
     }
     if (decision === "keep") {
-      const review = await close("rejected", note ?? (row.action === "retake" ? "No retake needed." : row.action === "retag" ? "Type left as it is." : "Kept on the wall."));
+      const review = await close("rejected", note ?? (row.action === "retake" ? "No retake needed." : row.action === "retag" ? "Type left as it is." : "Kept on the wall."), withRegions);
       return { review, retake: null, hidden: await hiddenNow(), changed: false };
     }
     if (decision === "retake") {
-      if (row.action === "retake") throw new ReviewError("This is already a page retake.", 400, "BAD_REQUEST");
-      const review = await close("rejected", note ? `Sent for a page retake instead. ${note}` : "Sent for a page retake instead.");
-      const retake = await openRetake(tx, by, { blockId, key: row.capture_key as CaptureKey, issue: (row.issue as string | null) ?? null, comment: (row.comment as string | null) ?? null, parentId: id });
+      if (row.action === "retake") {
+        if (row.status !== "needs_person") throw new ReviewError("This is already a page retake.", 400, "BAD_REQUEST");
+        // A retake waiting for a person goes back to the crawler for one more try. Its try's number lets it past the
+        // retake rules once (lib/recipes.ts, planRetakes): the planner sends a page whose try is above its failed ones.
+        if (agent) throw new ReviewError("A person decides whether a retake waiting for them goes back to the crawler. Leave it for them.", 403, "AGENT_NOT_ALLOWED");
+        const key = row.capture_key as CaptureKey;
+        const attempt = (await pageTries(tx, key.host, key.url)).length + 1;
+        const review = await close("open", `Sent back to the crawler for one more try (try ${attempt}) by ${by.label}${note ? `: ${note}` : "."}`, sql`, attempt=${attempt}, retake_later=${when === "later"}`);
+        return { review, retake: null, hidden: await hiddenNow(), changed: false };
+      }
+      if (input.issue != null && input.issue !== "" && !isIssue(input.issue)) throw new ReviewError("Unknown issue.", 400, "BAD_REQUEST");
+      // What the decider said is wrong, or what the flag said.
+      const issue = isIssue(input.issue) ? input.issue : ((row.issue as string | null) ?? null);
+      const review = await close("rejected", note ? `Sent for a page retake instead. ${note}` : "Sent for a page retake instead.", withRegions);
+      const retake = await openRetake(tx, by, { about: "block", said: true, blockId, key: row.capture_key as CaptureKey, issue, comment: (row.comment as string | null) ?? note, parentId: id,
+        regions: marked.length ? marked : (Array.isArray(row.regions) ? (row.regions as ReviewRegion[]) : []), later: when === "later" });
       return { review, retake, hidden: await hiddenNow(), changed: false };
     }
     if (decision === "needs_person") {
       if (!note) throw new ReviewError("Say why a person needs to look.", 400, "BAD_REQUEST");
-      const review = await close("needs_person", note);
+      const review = await close("needs_person", note, withRegions);
       return { review, retake: null, hidden: await hiddenNow(), changed: false };
     }
-    throw new ReviewError("decision must be hide, keep, retake, retag, needs_person or undo", 400, "BAD_REQUEST");
+    throw new ReviewError("decision must be hide, keep, retake, retag, needs_person, detail or undo", 400, "BAD_REQUEST");
   });
   if (outcome.changed) wallChanged(sql);
   return outcome;
@@ -362,7 +506,9 @@ export async function flaggedBlockIds(): Promise<string[]> {
 }
 
 export const QUEUE_SOURCES: readonly QueueSource[] = ["open", "retakes", "hidden", "unreviewed", "ai-unsure"];
-export type QueueQuery = { source: QueueSource; host?: string; page?: string; block?: string; issue?: string; vp?: string; by?: string; limit?: number; offset?: number };
+export type QueueQuery = { source: QueueSource; host?: string; page?: string; block?: string; issue?: string; vp?: string; by?: string; limit?: number; offset?: number;
+  /** One block by its id, whatever pile it is in (or none): opened from a site's review to review that block alone. With its waiting flag, if it has one. */
+  id?: string };
 
 // The queue never reads the blocks table to decide what is in a pile. On production one pass over
 // blocks takes 3 to 19 s (the notes in migration 0018), and the first version made up to three at
@@ -370,11 +516,16 @@ export type QueueQuery = { source: QueueSource; host?: string; page?: string; bl
 // behind it (30 Nov 2026). A pile is picked from block_reviews or from wall_shown, both narrow, and
 // blocks is read by id for the twenty blocks on screen.
 
-/** An agent's answer it was not sure of, with no person's review of the block since. */
+/**
+ * An agent's answer it was not sure of, with no person's review of the block since. A retake the retake rules
+ * handed to a person is in Retakes waiting instead: no agent was unsure of it.
+ */
 const UNSURE = (sql: Sql) => sql`r.reviewer_kind='agent' AND (r.status='needs_person' OR (r.score=3 AND r.status<>'rejected'))
+  AND r.resolved_by IS DISTINCT FROM ${RETAKE_RULES}
   AND NOT EXISTS (SELECT 1 FROM block_reviews h WHERE h.block_id=r.block_id AND h.reviewer_kind='person' AND h.created_at>r.created_at)`;
 const WAITING = (sql: Sql) => sql`r.status IN ('open', 'needs_person') AND r.action<>'retake'`;
-const RETAKES = (sql: Sql) => sql`r.status='open' AND r.action='retake'`;
+/** Page retakes waiting: for the crawler, or for a person (their page's tries ran out, migration 0030; or an agent passed one on). */
+const RETAKES = (sql: Sql) => sql`r.status IN ('open', 'needs_person') AND r.action='retake'`;
 /** The hides in force. Their applied_blocks are the hidden blocks: the app and hide-blocks keep the two in step. */
 const HIDES = (sql: Sql) => sql`r.action='hide' AND r.status='applied'`;
 
@@ -390,11 +541,40 @@ export async function reviewCounts(): Promise<Record<QueueSource, number>> {
   return { open: c.open, retakes: c.retakes, hidden: c.hidden, unreviewed: c.unreviewed, "ai-unsure": c.unsure };
 }
 
+/** How long a review may wait before it counts as overdue, in days. */
+export const OVERDUE_DAYS = 7;
+/** How far back "came in" and "decided" are counted, in days. */
+const FLOW_DAYS = 14;
+
+/**
+ * How old the waiting piles are, and whether they grow: for each, the oldest review still waiting
+ * and how many have waited over a week; and over the last fortnight, how many flags came in and
+ * how many were decided. Read from block_reviews alone (its status index), with no table of its own:
+ * a review keeps when it was made and when it was closed.
+ *
+ * "Came in" is a review that had to wait: one decided the moment it was made (a hide from the
+ * queue, the 26 Nov AI review) is neither in nor out.
+ */
+export async function reviewAges(): Promise<QueueAges> {
+  const sql = database();
+  const waited = sql`(r.resolved_at IS NULL OR r.resolved_at > r.created_at)`;
+  const pile = (cond: postgres.Fragment) => sql`(SELECT jsonb_build_object('oldest', min(r.created_at), 'overdue', count(*) FILTER (WHERE r.created_at < now() - make_interval(days => ${OVERDUE_DAYS})))
+    FROM block_reviews r WHERE r.block_id IS NOT NULL AND ${cond})`;
+  const [a] = await sql`SELECT ${pile(WAITING(sql))} AS open, ${pile(RETAKES(sql))} AS retakes, ${pile(UNSURE(sql))} AS unsure,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.action<>'retake' AND r.created_at > now() - make_interval(days => ${FLOW_DAYS}) AND ${waited}) AS came_in,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.action<>'retake' AND r.status IN ('applied', 'rejected')
+      AND r.resolved_at > now() - make_interval(days => ${FLOW_DAYS}) AND r.resolved_at > r.created_at) AS decided,
+    (SELECT count(*)::int FROM block_reviews r WHERE r.block_id IS NOT NULL AND r.action='retake' AND r.status='needs_person') AS need_person`;
+  const age = (v: { oldest: string | null; overdue: number }) => ({ oldest: iso(v.oldest ? new Date(v.oldest) : null), overdue: Number(v.overdue) || 0 });
+  return { open: age(a.open), retakes: age(a.retakes), "ai-unsure": age(a.unsure), overdueDays: OVERDUE_DAYS, flow: { days: FLOW_DAYS, cameIn: a.came_in, decided: a.decided },
+    retakesNeedPerson: a.need_person };
+}
+
 /**
  * The review queue: blocks to look at one at a time, each with the block above and below it on its
  * page and its earlier reviews.
  *   open        flags waiting for a decision (an agent's "needs a person" included)
- *   retakes     page retakes waiting for the crawler
+ *   retakes     page retakes waiting for the crawler, or for a person when their page's tries ran out (lib/recipes.ts)
  *   hidden      blocks hidden from the wall, newest first: where one is brought back
  *   unreviewed  blocks on the wall nobody has reviewed, in the wall's own order
  *   ai-unsure   an agent's answers it was not sure of (a middle score, or "needs a person") with no person's review since
@@ -424,7 +604,8 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
   });
   const pile = {
     open: reviews(WAITING(sql)),
-    retakes: reviews(RETAKES(sql)),
+    // The ones that need a person (their tries ran out) first: the rest wait for the crawler, not for anyone here.
+    retakes: { ...reviews(RETAKES(sql)), order: sql`(r.status='needs_person') DESC, r.created_at, r.id` },
     "ai-unsure": reviews(UNSURE(sql)),
     hidden: {
       from: sql`FROM block_reviews r CROSS JOIN LATERAL unnest(r.applied_blocks) x WHERE ${HIDES(sql)} AND ${byReview}`,
@@ -439,10 +620,19 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
     },
   }[q.source];
   const limit = Math.min(Math.max(Math.trunc(q.limit ?? 20), 1), 50), offset = Math.max(Math.trunc(q.offset ?? 0), 0);
-  const [picked, [{ total }]] = await Promise.all([
-    sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
-    sql`SELECT count(*)::int AS total ${pile.from}`,
-  ]);
+  const one = q.id;
+  if (one !== undefined && !UUID.test(one)) return { items: [], total: 0 };
+  const [picked, [{ total }]] = one
+    ? await (async () => {
+        const row = await sql`SELECT b.id AS block_id,
+            (SELECT r.id FROM block_reviews r WHERE r.block_id=b.id AND ${WAITING(sql)} ORDER BY r.created_at, r.id LIMIT 1) AS review_id
+          FROM blocks b WHERE b.id=${one}::uuid`;
+        return [row, [{ total: row.length }]] as const;
+      })()
+    : await Promise.all([
+        limited(sql`SELECT ${pile.pick} ${pile.from} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`),
+        limited(sql`SELECT count(*)::int AS total ${pile.from}`),
+      ]);
   const ids = [...new Set(picked.map((r) => r.block_id as string))];
   if (!ids.length) return { items: [], total: total as number };
 
@@ -454,9 +644,11 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
     sql`SELECT ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, b.tags, b.tag_source, c.captured_at,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS page_blocks,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND x.block_index<=b.block_index) AS page_at,
+        (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS page_cut,
+        (CASE WHEN b.viewport='mobile' THEN c.mobile ELSE c.desktop END)->>'fullHeight' AS page_full,
         above.id AS a_id, above.thumbnail_key AS a_thumb, above.image_key AS a_src, above.width AS a_w, above.height AS a_h, above.background AS a_bg, above.type AS a_type,
         below.id AS z_id, below.thumbnail_key AS z_thumb, below.image_key AS z_src, below.width AS z_w, below.height AS z_h, below.background AS z_bg, below.type AS z_type
-      FROM ${blockJoins(sql)} ${near("above")} ${near("below")} WHERE b.id=ANY(${pgArray(ids)}::uuid[])`,
+      FROM ${anyBlockJoins(sql)} ${near("above")} ${near("below")} WHERE b.id=ANY(${pgArray(ids)}::uuid[])`,
     sql`SELECT * FROM block_reviews WHERE block_id=ANY(${pgArray(ids)}::uuid[]) OR applied_blocks && ${pgArray(ids)}::uuid[] ORDER BY created_at DESC LIMIT 400`,
   ]);
   const byId = new Map(rows.map((r) => [r.id as string, r]));
@@ -483,7 +675,7 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
       capturedAt: iso(r.captured_at),
       reviewId: (k.review_id as string | null) ?? null,
       reviews: history.filter((h) => h.block_id === r.id || ((h.applied_blocks as string[] | null) ?? []).includes(r.id as string)).slice(0, 8).map(toReview),
-      page: { at: r.page_at as number, of: r.page_blocks as number, above: mini(r, "a"), below: mini(r, "z") },
+      page: { at: r.page_at as number, of: r.page_blocks as number, height: pageHeightOf(r.page_full, r.page_cut), above: mini(r, "a"), below: mini(r, "z") },
     });
   }
   return { items, total: total as number };

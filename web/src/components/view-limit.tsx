@@ -84,7 +84,7 @@ export function ViewLimitPanel({ check, onClose }: { check: ViewCheck; onClose: 
         The Free plan opens {check.limit} blocks a day in full; the count starts again at midnight UTC. Pro shows the whole library in full and adds boards, Copy as brief and the time machine.
       </p>
       <div className="flex flex-wrap justify-center gap-2">
-        <Link href={signedIn ? "/account" : "/account?next=/"} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
+        <Link href={signedIn ? "/account?tab=plan" : "/account?next=/"} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
           {signedIn ? "See plans" : "Sign in"}
         </Link>
         <Button variant="outline" onClick={onClose}>
@@ -109,23 +109,27 @@ export function PreviewNotice() {
       <span className="text-pretty sm:truncate">
         {access.signedIn ? `Your Pro trial has ended, so these are previews. ${opens}, or upgrade to see everything.` : "These are previews. Start a free 7-day Pro trial to see every block in full."}
       </span>
-      <Link href={access.signedIn ? "/account" : "/account?next=/"} className="shrink-0 font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+      <Link href={access.signedIn ? "/account?tab=plan" : "/account?next=/"} className="shrink-0 font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
         {access.signedIn ? "Upgrade" : "Start free trial"}
       </Link>
     </p>
   );
 }
 
-/** In place of a Pro tool for Free (after the trial) and signed-out viewers. */
-export function ProOnly({ title, children, signedIn }: { title: string; children: React.ReactNode; signedIn: boolean }) {
+/**
+ * In place of a Pro tool for Free (after the trial) and signed-out viewers. `next` is where signing in comes
+ * back to: the wall, unless the tool has a page of its own. `action` replaces the button's words (a tool that
+ * needs only an account says "Sign in").
+ */
+export function ProOnly({ title, children, signedIn, next = "/", action }: { title: string; children: React.ReactNode; signedIn: boolean; next?: string; action?: string }) {
   return (
     <div className="flex flex-col items-start gap-2 px-4 py-4">
       <p className="inline-flex items-center gap-1.5 font-heading text-[14px] font-semibold">
         <Lock aria-hidden className="size-3.5 text-muted-foreground" /> {title}
       </p>
       <p className="text-[13px] text-muted-foreground text-pretty">{children}</p>
-      <Link href={signedIn ? "/account" : "/account?next=/"} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
-        {signedIn ? "See plans" : "Start free trial"}
+      <Link href={signedIn ? "/account?tab=plan" : `/account?next=${encodeURIComponent(next)}`} className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11">
+        {action ?? (signedIn ? "See plans" : "Start free trial")}
       </Link>
     </div>
   );

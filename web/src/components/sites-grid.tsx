@@ -4,24 +4,37 @@ import { BlimpLoader } from "@/components/blimp-loader";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Search, SlidersHorizontal, X } from "lucide-react";
+import { Award, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { StoreIcon } from "@/components/store-icon";
 import { Stack } from "@/components/site-profile";
+import { SiteFlagControl, SiteFlagMarker } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { loadSitesDirectory } from "@/lib/load-blocks";
 import { type SiteCard } from "@/lib/site-profile";
 import { labelFor } from "@/lib/blocks";
 import { industryLabel, platformLabel } from "@/lib/stores";
 
-type Sort = "captured" | "traffic" | "az";
+type Sort = "design" | "captured" | "traffic" | "az";
 
+/**
+ * "Best design" is the server's own order (migration 0028, /api/sites): the team's tier first, stores
+ * not rated yet between Strong and Standard, then traffic. A card only knows a tier when it is praise
+ * (3 or 4), so the order is read from `store.n`, never worked out here.
+ */
 const SORTS: { key: Sort; label: string }[] = [
+  { key: "design", label: "Best design" },
   { key: "captured", label: "Most captured" },
   { key: "traffic", label: "Top traffic" },
   { key: "az", label: "A–Z" },
 ];
+
+/** The design filter: the team's praise only, never the lower tiers. */
+const RATED = [
+  { value: "strong", label: "Staff rated: strong and above" },
+  { value: "exceptional", label: "Staff rated: exceptional" },
+] as const;
 
 /** Cards rendered per step; more join as the end of the grid scrolls into view. */
 const STEP = 48;
@@ -47,8 +60,10 @@ export function SitesGrid() {
   const platform = params.get("platform") ?? "";
   const country = params.get("country") ?? "";
   const q = params.get("q") ?? "";
-  const sort = (SORTS.find((s) => s.key === params.get("sort"))?.key ?? "captured") as Sort;
-  const [filtersOpen, setFiltersOpen] = useState(Boolean(country || q));
+  const sort = (SORTS.find((s) => s.key === params.get("sort"))?.key ?? "design") as Sort;
+  // The team's rating, praise only: "strong" is Strong and Exceptional, "exceptional" only the latter.
+  const rated = RATED.find((r) => r.value === params.get("rated"))?.value ?? "";
+  const [filtersOpen, setFiltersOpen] = useState(Boolean(country || rated || q));
 
   useEffect(() => {
     let alive = true;
@@ -89,6 +104,7 @@ export function SitesGrid() {
         (!industry || (c.listed && c.store.industry === industry)) &&
         (!platform || (c.store.platform !== null && platformLabel(c.store.platform) === platform)) &&
         (!country || c.store.country === country) &&
+        (!rated || (c.store.designTier ?? 0) >= (rated === "exceptional" ? 4 : 3)) &&
         (!needle ||
           c.store.brand.toLowerCase().includes(needle) ||
           c.store.host.includes(needle) ||
@@ -99,12 +115,14 @@ export function SitesGrid() {
     return list.sort((a, b) => {
       if (sort === "az") return a.store.brand.localeCompare(b.store.brand);
       if (sort === "traffic") return rank(a) - rank(b) || a.store.brand.localeCompare(b.store.brand);
+      if (sort === "design") return a.store.n - b.store.n || a.store.brand.localeCompare(b.store.brand);
       return b.blockCount - a.blockCount || rank(a) - rank(b) || a.store.brand.localeCompare(b.store.brand);
     });
-  }, [all, industry, platform, country, needle, sort]);
+  }, [all, industry, platform, country, rated, needle, sort]);
+  const anyRated = useMemo(() => all.some((c) => c.store.designTier), [all]);
 
   // Grow the grid as its end comes into view. Reset when the list changes.
-  const listKey = `${industry}|${platform}|${country}|${needle}|${sort}`;
+  const listKey = `${industry}|${platform}|${country}|${rated}|${needle}|${sort}`;
   const [limit, setLimit] = useState({ key: listKey, n: STEP });
   const n = limit.key === listKey ? limit.n : STEP;
   const sentinel = useRef<HTMLDivElement>(null);
@@ -121,7 +139,7 @@ export function SitesGrid() {
     return () => observer.disconnect();
   }, [listKey, n, shown.length]);
 
-  const active = Boolean(industry || platform || country || q);
+  const active = Boolean(industry || platform || country || rated || q);
 
   return (
     <div className="flex flex-col gap-6">
@@ -143,7 +161,7 @@ export function SitesGrid() {
                 key={s.key}
                 type="button"
                 aria-pressed={sort === s.key}
-                onClick={() => set("sort", s.key === "captured" ? "" : s.key)}
+                onClick={() => set("sort", s.key === "design" ? "" : s.key)}
                 className={cn(
                   "-mb-px shrink-0 border-b-2 py-3 text-[13px] font-medium whitespace-nowrap transition-colors duration-150 outline-none focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset touch:min-h-11 touch:min-w-11",
                   sort === s.key ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
@@ -188,6 +206,21 @@ export function SitesGrid() {
               triggerClassName="h-8 text-[13px]"
               options={[{ value: "", label: "All countries" }, ...countries.map((c) => ({ value: c.value, label: c.value, count: c.count }))]}
             />
+            {(anyRated || rated) && (
+              <Select
+                label="Design"
+                value={rated}
+                onChange={(v) => set("rated", v)}
+                active={Boolean(rated)}
+                triggerClassName="h-8 text-[13px]"
+                options={[{ value: "", label: "Any design" }, ...RATED]}
+              />
+            )}
+            {(anyRated || rated) && (
+              <Link href="/design-ratings" className="text-[12px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+                How we rate design
+              </Link>
+            )}
             {[
               industry && { key: "industry", label: industryLabel(industry) },
               platform && { key: "platform", label: platform },
@@ -323,6 +356,16 @@ function SiteCardView({ card }: { card: SiteCard }) {
   // a voice-control user reads off the card are the same words. The status is
   // drawn over the cover but read last: "My ZOO Box, Shopify, 84 blocks".
   return (
+    // The flag sits beside the link, not in it: a button inside a link is not one a keyboard or a screen reader can use.
+    <div className="group/site relative">
+    {/* Staff only: at rest, a marker when the site has a review waiting; on hover or focus, the flag itself. */}
+    <SiteFlagMarker host={store.host} className="absolute top-3 right-3 z-20 transition-opacity duration-150 group-focus-within/site:opacity-0 group-hover/site:opacity-0" />
+    <SiteFlagControl
+      host={store.host}
+      brand={store.brand}
+      variant="card"
+      className="absolute top-2.5 right-2.5 z-20 opacity-0 group-focus-within/site:opacity-100 group-hover/site:opacity-100 focus-visible:opacity-100"
+    />
     <Link
       href={`/sites/${encodeURIComponent(store.host)}`}
       className="group block rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -361,7 +404,10 @@ function SiteCardView({ card }: { card: SiteCard }) {
       <div className="mt-3 flex items-center gap-3 px-0.5">
         <StoreIcon host={store.host} brand={store.brand} size={36} className="rounded-[10px]" />
         <div className="min-w-0">
-          <p className="truncate text-[14px] font-semibold group-hover:text-link">{store.brand}</p>
+          <p className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-[14px] font-semibold group-hover:text-link">{store.brand}</span>
+            {store.designTier === 4 && <ExceptionalMark />}
+          </p>
           <p className="truncate text-[12px] text-muted-foreground">
             {facts || store.host}
             <span className="sr-only">, {status}</span>
@@ -369,6 +415,7 @@ function SiteCardView({ card }: { card: SiteCard }) {
         </div>
       </div>
     </Link>
+    </div>
   );
 }
 
@@ -419,5 +466,24 @@ function GridSkeleton() {
         </div>
       ))}
     </div>
+  );
+}
+
+/**
+ * The public mark for the team's top tier (design quality ranking brief, section 6): praise only, so
+ * it is the one tier anyone sees named. What it means, and that it is not for sale, is at /design-ratings.
+ */
+export function ExceptionalMark({ className }: { className?: string }) {
+  return (
+    <span
+      title="Rated exceptional by Blimp's team"
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary",
+        className,
+      )}
+    >
+      <Award aria-hidden className="size-3" />
+      Exceptional
+    </span>
   );
 }

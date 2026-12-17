@@ -1,10 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { STORE_SHOWN } from "@/server/sites";
 import type { Board, BoardItem, BoardPatch, SharedBoard } from "@/contracts/api";
 import { database, pgArray } from "@/server/db";
-import { blockColumns, blockJoins, toBlock, UUID } from "@/server/blocks";
+import { blockColumns, blockJoins, replacementFor, toBlock, UUID } from "@/server/blocks";
 import { toStore } from "@/server/sites";
 import { userForRequest, type SessionUser } from "@/server/accounts";
 import { accessOf, canUseBoards } from "@/server/plans";
+import { RateLimitError } from "@/server/rate-limit";
+import { fromAnotherSite } from "@/server/staff";
 
 // Who may touch a board. A board with an owner (owner_id, SEC-27) belongs to
 // that signed-in account and nobody else. A board from before accounts belongs
@@ -30,7 +33,15 @@ export class BoardError extends Error {
 
 export function boardErrorResponse(error: unknown) {
   if (error instanceof BoardError) return Response.json({ error: error.message, code: error.code }, { status: error.status });
+  if (error instanceof RateLimitError) {
+    return Response.json({ error: error.message, code: error.code }, { status: 429, headers: { "retry-after": String(error.retryAfter) } });
+  }
   return null;
+}
+
+/** Board changes come only from Blimp's own pages: 403 for a request another site's page sent (fromAnotherSite, server/staff.ts). */
+export function crossSiteWrite(request: Request): Response | null {
+  return fromAnotherSite(request) ? Response.json({ error: "Change boards from Blimp itself", code: "FORBIDDEN" }, { status: 403 }) : null;
 }
 
 export type Actor = { token: string; user: SessionUser | null };
@@ -60,8 +71,10 @@ function keyOf(key: string): { column: "block_id" | "site_host"; value: string }
 async function items(boardId: string): Promise<BoardItem[]> {
   const sql = database();
   // LEFT JOIN: a site item has no block, and a block item whose block left the library keeps its place.
+  // A block a newer capture of its page replaced shows as the block now in its place (migration 0045): approvals
+  // move items there (follow_board_items), and this covers what moved back since (a takedown brings an older capture back).
   const rows = await sql`SELECT i.block_id, i.site_host, i.note, i.position, ${blockColumns(sql)}
-    FROM board_items i LEFT JOIN (${blockJoins(sql)}) ON b.id=i.block_id
+    FROM board_items i LEFT JOIN (${blockJoins(sql)}) ON b.id=(CASE WHEN i.block_id IS NULL THEN NULL ELSE coalesce(live_block_for(i.block_id), i.block_id) END)
     WHERE i.board_id=${boardId} ORDER BY i.position, i.created_at`;
   const hosts = rows.map((r) => r.site_host as string | null).filter((h): h is string => Boolean(h));
   const sites = hosts.length ? await sql`SELECT * FROM sites WHERE host = ANY(${pgArray(hosts)}::text[])` : [];
@@ -176,7 +189,7 @@ export async function addItem(id: string, actor: Actor, input: { blockId?: unkno
   if (input.host !== undefined) {
     const host = hostOf(input.host);
     if (!HOST.test(host)) throw new BoardError("Unknown site", 400, "INVALID");
-    const [site] = await sql`SELECT 1 FROM sites WHERE host=${host}`;
+    const [site] = await sql`SELECT 1 FROM sites WHERE host=${host} AND ${STORE_SHOWN(sql)}`;
     if (!site) throw new BoardError("Unknown site", 404, "NOT_FOUND");
     await sql`INSERT INTO board_items (board_id, site_host, note, position, added_by)
       VALUES (${id}, ${host}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})
@@ -186,10 +199,14 @@ export async function addItem(id: string, actor: Actor, input: { blockId?: unkno
   }
   const blockId = typeof input.blockId === "string" ? input.blockId : "";
   if (!UUID.test(blockId)) throw new BoardError("Unknown block", 400, "INVALID");
-  const [exists] = await sql`SELECT 1 FROM blocks WHERE id=${blockId}`;
-  if (!exists) throw new BoardError("Unknown block", 404, "NOT_FOUND");
+  // Only a block users can see: one of a live capture. One a newer capture replaced is saved as the block now in its place;
+  // one of a capture still waiting for approval (or rejected) is unknown here.
+  const [found] = await sql`SELECT b.id FROM ${blockJoins(sql)} WHERE b.id=${blockId}`;
+  const now = found ? null : await replacementFor(blockId);
+  const saved = (found?.id as string | undefined) ?? (now && now !== "gone" ? now.id : null);
+  if (!saved) throw new BoardError("Unknown block", 404, "NOT_FOUND");
   await sql`INSERT INTO board_items (board_id, block_id, note, position, added_by)
-    VALUES (${id}, ${blockId}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})
+    VALUES (${id}, ${saved}, ${clean(input.note, 2000) || null}, (SELECT coalesce(max(position) + 1, 0) FROM board_items WHERE board_id=${id}), ${actor.user?.id ?? null})
     ON CONFLICT (board_id, block_id) DO NOTHING`;
   await touch(id);
   return load(id);

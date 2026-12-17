@@ -16,7 +16,7 @@ import type { BlocksQuery, BlocksResponse } from "@/contracts/api";
 // Relative, not "@/lib/colour": this is a value import, so Node cannot strip
 // it the way it strips the type imports above, and it does not know the alias.
 import { bucketFor } from "./colour.ts";
-import { shownBlocks, typeOf } from "./blocks.ts";
+import { isCartBlock, shownBlocks, typeOf } from "./blocks.ts";
 
 /**
  * BlocksQuery as SEC-16 needs it. Three gaps against contract v1, all of them
@@ -40,6 +40,8 @@ export type WallQuery = Omit<BlocksQuery, "vp"> & {
   video?: string;
   /** Comma-separated colour buckets. */
   color?: string;
+  /** "live", "ended", or both: blocks an A/B test changes (the API's only: the sample records no tests). */
+  ab?: string;
 };
 
 export const DEFAULT_LIMIT = 60;
@@ -63,7 +65,7 @@ export type WallResponse = BlocksResponse & { nearMiss?: Record<string, number> 
 export type BlockIndex = { blocks: Block[]; wall: Block[]; storeByHost: Map<string, Store> };
 
 export function buildIndex(blocks: Block[], stores: Store[]): BlockIndex {
-  return { blocks, wall: shownBlocks(blocks), storeByHost: new Map(stores.map((s) => [s.host, s])) };
+  return { blocks, wall: shownBlocks(blocks).filter((b) => !isCartBlock(b)), storeByHost: new Map(stores.map((s) => [s.host, s])) };
 }
 
 /** "shopify,woocommerce" -> ["shopify", "woocommerce"]; empty means no filter. */
@@ -107,6 +109,8 @@ function dimensions(query: WallQuery): Dimension[] {
         return bucket ? [bucket] : [];
       },
     },
+    // No A/B tests are recorded in the sample: asked for, no block matches.
+    { key: "ab", wanted: values(query.ab), faceted: true, of: () => [] },
     {
       key: "q",
       wanted: q ? [q] : [],

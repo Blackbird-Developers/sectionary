@@ -10,9 +10,11 @@
 import { PAGE_TYPE_LABEL, labelFor } from "@/lib/blocks";
 import { platformLabel, industryLabel } from "@/lib/stores";
 import { COLOUR_BUCKETS, COLOUR_LABEL, COLOUR_SWATCH } from "@/lib/colour";
+import { API_MODE } from "@/lib/data-source";
 import type { WallQuery } from "@/lib/block-source";
+import type { Feature } from "@/contracts/api";
 
-export type FilterKey = "host" | "page" | "block" | "vp" | "platform" | "theme" | "app" | "industry" | "country" | "video" | "color";
+export type FilterKey = "host" | "page" | "block" | "vp" | "platform" | "theme" | "app" | "industry" | "country" | "video" | "color" | "ab";
 
 export type FilterSpec = {
   key: FilterKey;
@@ -68,12 +70,43 @@ export const FILTERS: FilterSpec[] = [
     // to Blue and read as noise.
     order: COLOUR_BUCKETS.map((b) => b.key),
   },
+  // The blocks stores are A/B testing (A/B test tracking brief: "findable on the wall"):
+  // what the block viewer's badge says of the block itself (server/ab-tests.ts, withAbTests).
+  { key: "ab", label: "A/B test", format: (v) => AB_LABEL[v] ?? v, order: ["live", "ended"] },
 ];
+
+const AB_LABEL: Record<string, string> = { live: "In a live test", ended: "In a test that ended" };
 
 export const FILTER_KEYS = FILTERS.map((f) => f.key);
 
-/** The filters that are chips in the filter bar. */
-export const BAR_FILTERS = FILTERS.filter((f) => !f.ownControl);
+/** The filters that are chips in the filter bar. Not A/B test on the sample, which records no tests. */
+export const BAR_FILTERS = FILTERS.filter((f) => !f.ownControl && (API_MODE || f.key !== "ab"));
+
+/** One option of a filter: its value, and how many blocks it leaves (null when not counted). */
+export type FilterOption = { value: string; count: number | null };
+
+/**
+ * A filter's options, from the facets. The A/B test filter offers both its states always, so a picked one can be taken off
+ * even when nothing is left in it. Their counts come only with an answer that uses it (server/ab-tests.ts, withAbTests), so
+ * no other answer says how many blocks are under test: until one is picked, the states are offered uncounted.
+ */
+export function optionsOf(spec: FilterSpec, facets: Record<string, { value: string; count: number }[]>): FilterOption[] {
+  const listed = facets[spec.key] ?? [];
+  if (spec.key !== "ab") return listed;
+  return (spec.order ?? []).map((value) => ({ value, count: listed.length ? (listed.find((f) => f.value === value)?.count ?? 0) : null }));
+}
+
+/** The filters Free and signed-out viewers keep (the API drops the rest; server/plans.ts). The viewport is the Web / Mobile switch, open to everyone. */
+const FREE_FILTERS: ReadonlySet<FilterKey> = new Set<FilterKey>(["host", "block", "vp"]);
+
+/**
+ * Whether the viewer is kept from a filter, as /api/blocks keeps them (app/api/blocks/route.ts): every filter but the free
+ * ones needs Pro, and the A/B test filter, which says which blocks stores are testing, a plan with A/B tests, as every
+ * A/B test answer does.
+ */
+export function filterLocked(key: FilterKey, access: { can: (feature: Feature) => boolean }): boolean {
+  return !FREE_FILTERS.has(key) && !access.can(key === "ab" ? "ab-tests" : "filters");
+}
 
 /** Free-text search rides in the URL beside the filters. */
 export const SEARCH_KEY = "q";

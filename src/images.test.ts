@@ -7,7 +7,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 import {
   DEFAULT_SLICE_HEIGHT, THUMB_MAX_HEIGHT, WEBP_MAX_DIMENSION,
-  emptyAudit, encodeImage, planSlices, processManifest, type PageImages, type Storage,
+  captureFolder, emptyAudit, encodeImage, planSlices, processManifest, type PageImages, type Storage,
 } from "./images.js";
 
 /** A JPEG `width` x `height`, each horizontal band of `band` rows one solid colour from `colours`, in order. */
@@ -185,6 +185,41 @@ test("a page uploads every asset and an images.json consumers can rebuild it fro
   assert.equal(local.images["blocks/d-00-hero.jpg"].webpKey, "shop.com/home/blocks/d-00-hero.webp");
 });
 
+test("each capture of a page uploads into its own folder, so a retake never overwrites the capture users see", async () => {
+  const { storage, objects } = memoryStorage();
+  const keysOf = async (capturedAt: string) => {
+    const { root, manifestPath, page } = await captureDir({ "desktop.jpg": await plainJpeg(400, 900), "blocks/d-02-hero.jpg": await plainJpeg(1440, 600), "blocks/d-02-hero.mp4": Buffer.from("clip") }, ["blocks/d-02-hero.jpg"], "desktop.jpg");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+    manifest.page.capturedAt = capturedAt;
+    manifest.blocks[0].clip = { kind: "video", file: "blocks/d-02-hero.mp4", width: 1080, height: 450, durationMs: 5000, bytes: 4 };
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const audit = emptyAudit(DEFAULT_SLICE_HEIGHT);
+    await processManifest(manifestPath, root, storage, audit);
+    assert.deepEqual(audit.failures, []);
+    return JSON.parse(await readFile(join(page, "images.json"), "utf8")) as PageImages;
+  };
+  const first = await keysOf("2026-11-24T11:39:13.476Z");
+  const retake = await keysOf("2026-12-08T10:52:50.406Z");
+  assert.equal(first.images["blocks/d-02-hero.jpg"].webpKey, "shop.com/home/20261124T113913476Z/blocks/d-02-hero.webp");
+  assert.equal(retake.images["blocks/d-02-hero.jpg"].webpKey, "shop.com/home/20261208T105250406Z/blocks/d-02-hero.webp");
+  assert.equal(retake.images["blocks/d-02-hero.jpg"].thumbnailKey, "shop.com/home/20261208T105250406Z/blocks/d-02-hero_thumb.webp");
+  assert.equal(retake.images["desktop.jpg"].thumbnailKey, "shop.com/home/20261208T105250406Z/desktop_thumb.webp");
+  assert.equal(retake.clips?.["blocks/d-02-hero.mp4"].key, "shop.com/home/20261208T105250406Z/blocks/d-02-hero.mp4");
+  // The source is still the file under the capture root; only the keys moved.
+  assert.equal(retake.images["blocks/d-02-hero.jpg"].source, "shop.com/home/blocks/d-02-hero.jpg");
+  // Both captures' pictures are in storage side by side.
+  assert.ok(objects.has("shop.com/home/20261124T113913476Z/blocks/d-02-hero.webp"));
+  assert.ok(objects.has("shop.com/home/20261208T105250406Z/blocks/d-02-hero.webp"));
+  assert.ok(!objects.has("shop.com/home/blocks/d-02-hero.webp"));
+});
+
+test("captureFolder names a capture's folder by its time, and gives none without one", () => {
+  assert.equal(captureFolder("2026-12-08T10:52:50.406Z"), "20261208T105250406Z");
+  assert.equal(captureFolder("2026-12-08T11:52:50.406+01:00"), "20261208T105250406Z");
+  assert.equal(captureFolder(undefined), null);
+  assert.equal(captureFolder("not a date"), null);
+});
+
 test("a block's clip goes up as an MP4 beside its picture and is listed under clips", async () => {
   const { root, manifestPath, page } = await captureDir({ "blocks/d-02-hero.jpg": await plainJpeg(1440, 600), "blocks/d-02-hero.mp4": Buffer.from("not really a video") }, ["blocks/d-02-hero.jpg"], null);
   // The helper names only the picture; give the block its clip, as capture-page.ts attachClips does.
@@ -199,6 +234,26 @@ test("a block's clip goes up as an MP4 beside its picture and is listed under cl
   assert.equal(objects.get("shop.com/home/blocks/d-02-hero.mp4")?.contentType, "video/mp4");
   const local = JSON.parse(await readFile(join(page, "images.json"), "utf8")) as PageImages;
   assert.deepEqual(local.clips, { "blocks/d-02-hero.mp4": { source: "shop.com/home/blocks/d-02-hero.mp4", key: "shop.com/home/blocks/d-02-hero.mp4", bytes: 18 } });
+});
+
+test("pictures of an A/B test's versions are encoded and listed like block pictures; a failed one is skipped", async () => {
+  const { root, manifestPath, page } = await captureDir({ "blocks/d-03-hero.jpg": await plainJpeg(1440, 600) }, ["blocks/d-03-hero.jpg"], null);
+  await mkdir(join(page, "versions"), { recursive: true });
+  for (const n of [1, 2]) await writeFile(join(page, `versions/d-03-0a1b2c3d-${n}.jpg`), await plainJpeg(1440, 600));
+  // As src/ab-versions.ts writes them: one per version of the block, and a picture that failed has no file.
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const version = (variationId: string, file: string | null) => ({ tool: "intelligems", experimentId: "e1", variationId, viewport: "desktop", ref: "b3", captured: false, file, width: 1440, height: 600, text: "" });
+  manifest.abVersions = [version("v1", "versions/d-03-0a1b2c3d-1.jpg"), version("v2", "versions/d-03-0a1b2c3d-2.jpg"), version("v3", null)];
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const { storage, objects } = memoryStorage();
+  const audit = emptyAudit(DEFAULT_SLICE_HEIGHT);
+  await processManifest(manifestPath, root, storage, audit);
+  assert.deepEqual(audit.failures, []);
+  assert.deepEqual(audit.images, { total: 3, ok: 3, failed: 0, sliced: 0, slices: 0 });
+  assert.ok(objects.has("shop.com/home/versions/d-03-0a1b2c3d-2.webp"));
+  assert.ok(objects.has("shop.com/home/versions/d-03-0a1b2c3d-2_thumb.webp"));
+  const local = JSON.parse(await readFile(join(page, "images.json"), "utf8")) as PageImages;
+  assert.deepEqual(Object.keys(local.images).sort(), ["blocks/d-03-hero.jpg", "versions/d-03-0a1b2c3d-1.jpg", "versions/d-03-0a1b2c3d-2.jpg"]);
 });
 
 test("read, conversion and upload failures are counted and reported, the rest still upload", async () => {

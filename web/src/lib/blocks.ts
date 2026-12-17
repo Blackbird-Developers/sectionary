@@ -2,17 +2,7 @@
 import type { Block } from "@/contracts/block";
 export type { Block, BlockSet } from "@/contracts/block";
 
-export const PAGE_TYPE_LABEL: Record<string, string> = {
-  home: "Home",
-  collection: "Collection",
-  product: "Product",
-  cart: "Cart",
-  checkout: "Checkout",
-  page: "Page",
-  blog: "Blog",
-  article: "Article",
-  other: "Other",
-};
+export { PAGE_TYPE_LABEL } from "./page-names.ts";
 
 /**
  * What makes two blocks the same section of a store: a product grid is
@@ -52,6 +42,17 @@ export function shownBlocks(blocks: Block[]): Block[] {
   }
   const shown = new Set(keep.values());
   return blocks.filter((b) => shown.has(b) || (b as Block & { mock?: boolean }).mock);
+}
+
+/**
+ * A cart, kept off the wall for now: a cart page's blocks, or a block that is a
+ * cart on any page. Every cart we capture is empty, and filled ones are not
+ * shown. Same rule as NO_CARTS in server/blocks.ts.
+ */
+export const CART_TYPES: readonly string[] = ["cart-page", "cart-drawer", "empty-cart"];
+
+export function isCartBlock(b: Block): boolean {
+  return b.pageType === "cart" || CART_TYPES.includes(typeOf(b));
 }
 
 /**
@@ -109,10 +110,13 @@ export const CLIP_MIN_COVER = 0.9;
  * 2026, 246 of the 886 clips on the wall covered under 90% of their block's
  * height, nearly all cut at exactly one screen. A clip without `rect` covers the
  * whole block.
+ *
+ * A clip the crawler made move (`action`: a product card hovered, an FAQ question opened) covers the part it acted on
+ * by design, placed where that part is in the block, so it plays whatever its height.
  */
 export function playableClip(block: Pick<Block, "h" | "clip">): Block["clip"] {
   const clip = block.clip;
-  if (!clip?.rect || !(block.h > 0)) return clip;
+  if (!clip?.rect || !(block.h > 0) || clip.action) return clip;
   return clip.rect.h >= block.h * CLIP_MIN_COVER ? clip : undefined;
 }
 
@@ -184,7 +188,7 @@ export function captureFiles(thumb: string): { whole: string; slice: (n: number)
 }
 
 /** How far down its page a block starts, in CSS pixels, when the source says (/api/sites/[host]/page does, ahead of the contract). */
-function topOf(block: Block): number | undefined {
+export function topOf(block: Block): number | undefined {
   const top = (block as Block & { top?: number }).top;
   return typeof top === "number" && Number.isFinite(top) ? top : undefined;
 }

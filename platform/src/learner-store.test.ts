@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
-import { claimDailyRun, latestLessons, recentRuns, runLearner, type FetchShot } from "../../web/src/server/learner-run.ts";
+import { claimDailyRun, incomingCounts, latestLessons, loadDecisions, recentRuns, runLearner, type FetchShot } from "../../web/src/server/learner-run.ts";
 import type { Answer } from "../../web/src/lib/learner.ts";
 
 let local: LocalDb;
@@ -122,4 +122,93 @@ test("the cap stops a run before it spends past it", async () => {
   assert.equal(m.asked.length, 0);
   assert.equal(run.status, "skipped");
   assert.match(run.message, /cap/);
+});
+
+test("it reads the parts people marked, whether a retake worked, the pages rejected in Incoming and the verdicts on stores", async () => {
+  const settings = { crawler: "SectionaryBot/0.8", commit: "1a2b3c4", options: { only: null, maxBlocks: 40, moments: [], clips: true, styles: false } };
+  const [{ page_id: pageId, site_id: siteId }] = await sql`SELECT c.page_id, p.site_id FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id WHERE b.id = ${blockId}`;
+  await sql`UPDATE captures SET settings = ${sql.json(settings)} WHERE page_id = ${pageId}`;
+  // Three newer captures of the page: one a person rejected (the answer to the retake below), one a person
+  // approved, and one the importer set aside for a newer one (nobody's decision).
+  const capture = async (hours: number, status: string, by: string, note: string | null) => (await sql`
+    INSERT INTO captures (page_id, captured_at, desktop, settings, review_status, reviewed_by, reviewed_at, review_note)
+    VALUES (${pageId}, now() + make_interval(hours => ${hours}), ${sql.json({ strategy: "shopify-sections", fullHeight: 5800 })}, ${sql.json(settings)},
+      ${status}, ${by}, now() - interval '3 minutes', ${note})
+    RETURNING id`)[0].id as string;
+  const rejected = await capture(1, "rejected", "leke@blimp.test", "Still blank");
+  const superseded = await capture(2, "rejected", "import", "Superseded before anyone reviewed it.");
+  await capture(3, "approved", "leke@blimp.test", null);
+  const [retake] = await sql`
+    INSERT INTO block_reviews (block_id, capture_key, reviewer_kind, reviewer_label, action, issue, status, comment, regions, resolved_by, outcome, answer_capture_id, updated_at)
+    VALUES (${blockId}, ${sql.json({ host: "l-r-g.com", url: "https://l-r-g.com/collections/new-tees", viewport: "desktop", index: 3, top: 320, height: 88, type: "collection-grid" })},
+      'person', 'leke@blimp.test', 'retake', 'blank', 'applied', 'the grid did not load',
+      ${sql.json([{ x: 0, y: 0, w: 0.5, h: 1, element: "button", issue: "cut-off", note: "Half a button" }])}, 'import', 'failed', ${rejected}, now() - interval '3 minutes')
+    RETURNING id`;
+  await sql`INSERT INTO site_reviews (site_id, host, reviewer_kind, reviewer_label, verdict, comment, status, updated_at)
+    VALUES (${siteId}, 'l-r-g.com', 'person', 'leke@blimp.test', 'not-valuable', 'Only a logo and a grid', 'applied', now() - interval '3 minutes')`;
+  // An agent's flag nobody has decided is not a person's decision.
+  await sql`INSERT INTO site_reviews (site_id, host, reviewer_kind, reviewer_label, issue, status) VALUES (${siteId}, 'l-r-g.com', 'agent', 'claude', 'overlay', 'open')`;
+
+  const all = await loadDecisions(sql);
+  const r = all.find((d) => d.id === retake.id)!;
+  assert.deepEqual(r.marked, ["Button, cut off: desktop, 320 to 408px down the page, 0% to 50% across. Half a button"]);
+  assert.equal(r.outcome, "failed");
+  assert.equal(r.outcomeNote, "Still blank", "why the capture that answered it was turned down");
+  assert.equal(r.settings, "crawler SectionaryBot/0.8 (1a2b3c4) with clips");
+  const page = all.find((d) => d.id === rejected)!;
+  assert.deepEqual([page.source, page.action, page.by, page.comment, page.host, page.pageType, page.pageHeight, page.settings],
+    ["capture", "reject", "leke", "Still blank", "l-r-g.com", "collection", 5800, "crawler SectionaryBot/0.8 (1a2b3c4) with clips"]);
+  assert.ok(!all.some((d) => d.id === superseded), "the importer setting a capture aside is nobody's decision");
+  assert.deepEqual(all.filter((d) => d.source === "site").map((d) => [d.action, d.verdict, d.kind, d.by, d.comment, d.scope]),
+    [["verdict", "not-valuable", "own", "leke", "Only a logo and a grid", "site"]]);
+  assert.deepEqual(await incomingCounts(sql), [["approved", 1], ["rejected", 1]], "only what people decided; approvals are counted, not read");
+
+  const m = model(answer);
+  const run = await runLearner(sql, { trigger: "manual", fetchShot: shot, client: m.client });
+  assert.equal(run.status, "done");
+  const sent = JSON.stringify((m.asked[0] as { messages: unknown }).messages);
+  assert.match(sent, /asked for a retake of this block \(the crawler captures its page again\), and it did not work: the new capture was turned down/);
+  assert.match(sent, /why the new capture was turned down: \\"Still blank\\"/);
+  assert.match(sent, /marked: Button, cut off/);
+  assert.match(sent, /c:[0-9a-f]{8} · leke rejected the page's new capture in Incoming/);
+  assert.match(sent, /s:[0-9a-f]{8} · leke judged the store not valuable/);
+  assert.match(sent, /crawler SectionaryBot\/0\.8 \(1a2b3c4\) with clips/);
+  const stats = (await latestLessons(sql))!.stats;
+  assert.deepEqual(stats.incoming, [["approved", 1], ["rejected", 1]]);
+  assert.deepEqual(stats.retakeOutcomes, [["did not work", 1]]);
+  assert.deepEqual(stats.failedRetakesByIssue, [["blank", 1]]);
+  assert.deepEqual(stats.markedParts, [["Button, cut off", 1]]);
+  assert.deepEqual(stats.siteVerdicts, [["not-valuable", 1]]);
+});
+
+test("a decision about a full page or a whole site does not carry the block it names, and a page hidden whole is read once (migration 50)", async () => {
+  await sql`DELETE FROM block_reviews`;
+  const key = { host: "l-r-g.com", url: "https://l-r-g.com/collections/new-tees", viewport: "desktop", index: 3, top: 320, height: 88, type: "collection-grid" };
+  const put = async (scope: string, about: string | null, action: string, issue: string | null, comment: string | null, parent: string | null = null) => (await sql`
+    INSERT INTO block_reviews (block_id, capture_key, scope, about, parent_id, reviewer_kind, reviewer_label, action, issue, status, comment)
+    VALUES (${blockId}, ${sql.json(key)}, ${scope}, ${about}, ${parent}, 'person', 'leke@blimp.test', ${action}, ${issue}, ${action === "hide" ? "applied" : "open"}, ${comment}) RETURNING id, about`)[0];
+
+  // Left out, the database says it from the rest of the row: a script, or the app as it was before the migration.
+  const block = await put("block", null, "hide", "blank", "block hide");
+  assert.equal(block.about, "block");
+  assert.equal((await put("page", null, "retake", "blank", "opened by a hide", block.id as string)).about, "block");
+  assert.equal((await put("page", null, "retake", null, "page retake")).about, "page");
+  assert.equal((await put("page", null, "retake", "whole-site", "site retake")).about, "site");
+  assert.equal((await put("site", null, "hide", "whole-site", "site hide")).about, "site");
+  assert.equal((await put("page", "block", "retake", "blank", "asked from the block's panel")).about, "block", "what the app says stands");
+  await assert.rejects(put("block", "store", "hide", "blank", null));
+  // One page hidden whole: a review per block, written in one statement here as in one transaction by the app.
+  await sql`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_label, action, issue, status, comment)
+    SELECT ${blockId}, ${sql.json(key)}, 'block', 'page', 'person', 'leke@blimp.test', 'hide', 'site-review', 'applied', 'page hide' FROM generate_series(1, 3)`;
+
+  const all = await loadDecisions(sql);
+  const of = (comment: string) => all.filter((d) => d.comment === comment);
+  assert.deepEqual(of("page retake").map((d) => [d.about, d.blockType, d.top, d.blockId, d.thumbKey, d.viewport]), [["page", null, null, null, null, ""]]);
+  assert.deepEqual(of("site retake").map((d) => [d.about, d.blockType, d.thumbKey]), [["site", null, null]]);
+  assert.deepEqual(of("asked from the block's panel").map((d) => [d.about, d.blockType, d.thumbKey]), [["block", "collection-grid", "https://cdn.test/g_thumb.webp"]]);
+  assert.deepEqual(of("page hide").map((d) => [d.about, d.covers]), [["page", 3]], "one decision, not three");
+
+  const log = await sql`SELECT comment, about_block FROM feedback_log WHERE source = 'block'`;
+  const about = new Map(log.map((r) => [r.comment as string, r.about_block as boolean]));
+  assert.deepEqual(["block hide", "opened by a hide", "asked from the block's panel", "page retake", "site retake", "site hide", "page hide"].map((c) => about.get(c)), [true, true, true, false, false, false, false]);
 });

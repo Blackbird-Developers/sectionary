@@ -85,9 +85,18 @@ export type ManifestMoment = {
 /** Why a block was considered for a clip. */
 export type MotionKind = "video" | "embed" | "carousel" | "marquee" | "animation";
 
+/**
+ * What the crawler did to make a clip move, when it was not moving by itself: hovered a product card, opened an FAQ
+ * question, a quick view or the filters, pressed a slider, pressed play, went through the product gallery, the product
+ * options or the size guide. Absent on a clip of a block that moves by itself.
+ */
+export type ClipAction = "hover" | "faq" | "quickview" | "filters" | "slider" | "play" | "gallery" | "options" | "size-guide";
+
 /** A short, silent, looping recording of a block that moves by itself. The block's screenshot is its poster. */
 export type ManifestClip = {
   kind: MotionKind;
+  /** What made it move, when the crawler did (additive: absent on manifests from before 8 Dec 2026). */
+  action?: ClipAction;
   /** Path relative to the manifest's folder (blocks/d-02-hero.mp4), or null when recording or encoding failed. */
   file: string | null;
   /** Pixels of the encoded file. */
@@ -134,6 +143,100 @@ export type ManifestBlock = {
   clip?: ManifestClip;
 };
 
+/**
+ * How the crawler made this capture (additive, docs/CONTRACTS.md): which crawler, and the options that
+ * change what a capture looks like. The importer keeps it on the capture (captures.settings, migration
+ * 0029), so a review of the page can be read beside how the page was captured, and the review learner
+ * can tell a cause that a crawler change fixed from one that stayed.
+ */
+export type ManifestCapture = {
+  /** The crawler's name and version, as its user agent gives them: "SectionaryBot/0.8". */
+  crawler: string;
+  /** Its commit (git, short), from CRAWLER_COMMIT or the checkout it ran from; null when neither says. */
+  commit: string | null;
+  /** The crawler's own option names (CaptureOptions in src/capture-page.ts) and their values for this page. */
+  options: Record<string, string | number | boolean | string[] | null>;
+  /** The recipe the crawler was given for this page (a page retake's, or the store's). Absent when it had none. */
+  recipe?: CaptureRecipe;
+};
+
+// ---------------------------------------------------------------------------
+// Recipes and retake plans (additive, docs/CONTRACTS.md "Recipes and retake plans").
+//
+// What the crawler is told to do differently for a store or a page, in files it reads (it has no
+// database): npm run retakes (platform) writes the pages to capture again, each with its recipe
+// (npm run crawl -- --retakes FILE); npm run recipes writes every store's recipe for an ordinary crawl
+// (npm run crawl -- --recipes FILE). The capture records the recipe it was made with (ManifestCapture).
+// Every field of a recipe is optional, and an empty recipe changes nothing about a capture.
+// ---------------------------------------------------------------------------
+
+/** The ways the crawler cuts a page into blocks (collectBlocks in src/page-script.ts). */
+export type CutWay = "shopify-sections" | "semantic" | "flow";
+
+/** A place on one page where people marked a popup or a banner over a block. */
+export type HidePoint = {
+  viewport: Viewport;
+  /** Across the page, as a fraction of its width (0 to 1). */
+  x: number;
+  /** Down the page, in CSS pixels at that viewport. */
+  y: number;
+};
+
+export type CaptureRecipe = {
+  /** Wait this much longer (ms, at most 20,000) once the page has loaded, before anything is closed or scrolled, and half as much again after scrolling. */
+  settleMs?: number;
+  /** "slow": scroll down in smaller steps with longer pauses, then once more, so content that loads late comes in. */
+  scroll?: "slow";
+  /** Wait up to this long (ms, at most 20,000; 3,000 without a recipe) for each block's pictures before its shot. */
+  imageWaitMs?: number;
+  /** Close popups and look for what floats over the page again before every block's shot, not only once. */
+  recheckOverlays?: boolean;
+  /** CSS selectors of elements to hide, as a person wrote them for a store (npm run recipes -- --set). Instructions to the crawler, never read from a store. */
+  hide?: string[];
+  /** For one page only: where people marked a popup or a banner. The crawler hides the layer floating there (a popup, a dialog, a pinned bar), never the page's own content. */
+  hideAt?: HidePoint[];
+  /** Cut the page this way when it finds blocks there; the usual choice otherwise. */
+  cut?: CutWay;
+  /** The thinnest block in CSS pixels (80 without a recipe): thinner strips are left out. */
+  minHeight?: number;
+};
+
+/** One page to capture again, and how: what npm run retakes hands the crawler for a page retake. */
+export type RetakePlanPage = {
+  host: string;
+  url: string;
+  /** home, product…: the page's type as its last capture had it. */
+  pageType: string;
+  /** The store's platform when known ("shopify"), for the robots lane the crawler queues it in. */
+  platform: string | null;
+  /** Which try at the page this is: 1, then 2 after one that did not work. */
+  attempt: number;
+  /** Why, in words: what is wrong and what this try does about it. */
+  why: string;
+  recipe: CaptureRecipe;
+  /** The page retakes (block_reviews ids) this try answers. */
+  retakes: string[];
+  /**
+   * A home page's retake that also looks for pages the store does not have yet (lib/review-rules.ts, RETAKE_REACH):
+   * the crawler follows the home page's links to shop pages ("more"), landing pages ("landing") or both ("whole"),
+   * and captures those beside it. Absent on an ordinary retake (additive).
+   */
+  explore?: "more" | "landing" | "whole";
+  /** With explore: the pages the store has already, which are not captured again. */
+  known?: string[];
+  /**
+   * With explore: the templates of the collection and product pages the store has already, as src/discover.ts
+   * templateOf writes them ("shopify:27844559667294", from the section ids its blocks keep), so a new collection or
+   * product on one of them is not captured. Absent or empty: nothing to compare with (additive).
+   */
+  knownTemplates?: string[];
+};
+
+export type RetakePlan = { version: 1; madeAt: string; pages: RetakePlanPage[] };
+
+/** Every store's recipe, for an ordinary crawl. pageType null: every page of the store; set, that type on top. */
+export type RecipeBook = { version: 1; madeAt: string; recipes: { host: string; pageType: string | null; recipe: CaptureRecipe }[] };
+
 export type Manifest = {
   site: ManifestSite;
   page: ManifestPage;
@@ -143,6 +246,73 @@ export type Manifest = {
   pageStyles?: Partial<Record<Viewport, PageStyles>>;
   /** What the store did when the crawler used it. Absent when moments were not asked for. */
   moments?: ManifestMoment[];
+  /** How the crawler made the capture. Absent on manifests written before it existed. */
+  capture?: ManifestCapture;
+  /** Pictures of each version of the store's A/B tests (additive, docs/CONTRACTS.md). Absent when none was made. */
+  abVersions?: ManifestAbVersion[];
+  /**
+   * The first screen of each version's page, for an A/B test that sends visitors to another address or shows another
+   * template of the page (additive, docs/CONTRACTS.md). Absent when none was made.
+   */
+  abPages?: ManifestAbPage[];
+};
+
+/**
+ * A picture of one version of a store's A/B test, made one of two ways, with the same fields. Either in the crawler's
+ * own browser, on the captured page (src/ab-versions.ts): when the page holds every version of a content test and the
+ * tool picks one with classes on <html> or <body>, the crawler puts each version's classes on the page it has open
+ * and pictures every block that changed, with no second visit. Or, for a test whose versions need the tool (AB-09,
+ * `ab-capture --pin`), by opening the page once per version with the tool's preview link and picturing the blocks of
+ * the capture that the version changes. One entry per block and version, the version the block's own screenshot
+ * shows included.
+ */
+export type ManifestAbVersion = {
+  tool: "intelligems";
+  /** The tool's own ids of the test and of this version, as the tests pass records them. Never shown. */
+  experimentId: string;
+  variationId: string;
+  viewport: Viewport;
+  /** The block the version changes: its `ref` in this manifest, at this viewport. */
+  ref: string;
+  /** True for the version the block's own screenshot shows (the one the tool gave the crawler). */
+  captured: boolean;
+  /** Path relative to the manifest's folder (versions/<d|m>-<NN>-<test>-<n>.jpg), or null when the picture failed. */
+  file: string | null;
+  /** CSS pixels. */
+  width: number;
+  height: number;
+  /** The block's visible text in this version, at most 400 characters. */
+  text: string;
+  error?: string;
+};
+
+/**
+ * The first screen of the page one version of a store's A/B test shows, when the test sends visitors to another
+ * address (a redirect) or shows another template or theme of the page, so no block of the capture stands for it
+ * (AB-09). Each version's page is opened by its own address in a browser of the crawler's own, with the testing tool's
+ * script kept off the page, so the tool deals no version and is told of no visit. One entry per version and viewport,
+ * on the manifest of the page the test runs on.
+ */
+export type ManifestAbPage = {
+  tool: "intelligems";
+  /** The tool's own ids of the test and of this version, as the tests pass records them. Never shown. */
+  experimentId: string;
+  variationId: string;
+  viewport: Viewport;
+  /** What the test changes: another address, another template of the page, or another theme. */
+  kind: "redirect" | "template" | "theme";
+  /** The address pictured: the captured page itself for a version that changes nothing, else the version's own. */
+  url: string;
+  /** True for a version that leaves the visitor on the captured page as it is (no redirect, its usual template). */
+  original: boolean;
+  /** Path relative to the manifest's folder (versions/<d|m>-page-<test>-<n>.jpg), or null when the picture failed. */
+  file: string | null;
+  /** CSS pixels: the screen's width and height at this viewport. */
+  width: number;
+  height: number;
+  /** The page's title in this version, at most 200 characters. */
+  title: string;
+  error?: string;
 };
 
 // ---------------------------------------------------------------------------

@@ -1,12 +1,14 @@
 "use client";
 
 import { BlimpLoader } from "@/components/blimp-loader";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ArrowRight, ExternalLink, Route } from "lucide-react";
 import { StoreIcon } from "@/components/store-icon";
 import { BlockViewer } from "@/components/block-viewer";
+import { LiveDot } from "@/components/block-tests";
+import { StoreTests, StoreTestsSkeleton, useSiteTests } from "@/components/store-tests";
 import { ViewportSwitch } from "@/components/viewport-switch";
 import { BackToPageButton, PageModeSwitch, PageViewer, preloadCapture, type PageBlocks, type PageMode } from "@/components/page-viewer";
 import { cn } from "@/lib/utils";
@@ -17,12 +19,18 @@ import { flowOf } from "@/lib/flows";
 import { markReturn } from "@/lib/return-to";
 import { BackLink } from "@/components/back-link";
 import { SaveToBoard } from "@/components/save-to-board";
-import { PAGE_TYPE_LABEL, type Block } from "@/lib/blocks";
+import { FollowButton } from "@/components/follow-button";
+import { SiteFlagControl } from "@/components/site-flag";
+import { samePage, useWaitingRetakes, WaitingRetakeBadge } from "@/components/later-retakes";
+import type { Block } from "@/lib/blocks";
+import { asPage, pageLabel } from "@/lib/page-names";
 import { industryLabel, platformLabel, rankLabel } from "@/lib/stores";
+import { CartRevealScope, CartVeil, useCartShown, useCartState } from "@/components/cart-cover";
 import type { ProfilePage, SiteView } from "@/lib/site-profile";
 import type { DetailIndex } from "@/lib/block-detail";
 import type { FilterKey } from "@/lib/filters";
 import type { Viewport } from "@/contracts/block";
+import type { AbTestBlock, SiteTests } from "@/contracts/api";
 
 const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" });
 const when = (iso: string | null) => (iso ? dateFormat.format(new Date(iso)) : "Date not recorded");
@@ -34,9 +42,17 @@ const THUMB_RATIO = 5 / 4;
  * A site's profile (SEC-19): who the store is, what it runs on, every page we
  * captured, and when. Loads on the client, like the wall, because the sample
  * set is only on the client; with NEXT_PUBLIC_SITES_SRC set it reads the API.
+ * A store with A/B tests on record gets a second tab beside its pages, kept in
+ * the URL (?tab=tests) so a link can open on it.
  */
 export function SiteProfileView({ host }: { host: string }) {
   const [state, setState] = useState<{ host: string; view: SiteView | null; error: string | null } | null>(null);
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const siteTests = useSiteTests(host);
+  // The test's block on its way to the block viewer (its page's blocks are loading).
+  const [opening, setOpening] = useState<string | null>(null);
   // The open page: whole ("page") or block by block in the block viewer
   // ("blocks"), at which viewport, and which block. Its blocks are null while
   // they load; the window opens at once and fills in.
@@ -106,6 +122,20 @@ export function SiteProfileView({ host }: { host: string }) {
     };
   }, [host]);
 
+  // Pages whose retake waits in Retakes to start (staff only): marked on their card and in the page window.
+  const waiting = useWaitingRetakes(host);
+  // ?page=<address>: open that page once the store is in (the Retakes to start list links here). Once per address.
+  const askedPage = params.get("page");
+  const openedAsked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!askedPage || !state?.view || state.host !== host || openedAsked.current === askedPage) return;
+    const page = state.view.pages.find((p) => samePage(p.url) === samePage(askedPage));
+    if (!page) return;
+    openedAsked.current = askedPage;
+    const timer = window.setTimeout(() => openPage(page, state.view!.store.host), 0);
+    return () => window.clearTimeout(timer);
+  }, [askedPage, state, host, openPage]);
+
   if (!state || state.host !== host) return <SiteProfileSkeleton />;
 
   if (state.error) {
@@ -132,7 +162,39 @@ export function SiteProfileView({ host }: { host: string }) {
   const blockTotal = pages.reduce((n, p) => n + p.blockCount, 0);
   const hasFlow = flowOf(pages).captured > 0;
 
+  // The tests tab is there once the store has a test on record, and while a link to it waits for them.
+  const askedForTests = params.get("tab") === "tests";
+  const testCount = siteTests.tests?.count ?? 0;
+  const tab: StoreTab = askedForTests && (siteTests.loading || testCount > 0) ? "tests" : "pages";
+  const tabs = testCount > 0 || tab === "tests";
+  const setTab = (next: StoreTab) => {
+    const query = new URLSearchParams(params.toString());
+    if (next === "tests") query.set("tab", "tests");
+    else query.delete("tab");
+    router.replace(query.size ? `${pathname}?${query}` : pathname, { scroll: false });
+  };
+
+  // A test's block: its page, block by block, opened at that block once the page's blocks are in. A block
+  // of an older capture is not on the page any more: the wall shows it on its own, and closing it comes back.
+  const openBlock = (found: AbTestBlock) => {
+    const toWall = () => {
+      markReturn(found.blockId);
+      router.push(`/?open=${encodeURIComponent(found.blockId)}`);
+    };
+    const page = pages.find((p) => p.url === found.pageUrl);
+    if (!page) return toWall();
+    setOpening(found.blockId);
+    blocksOf(page, store.host)
+      .then((blocks) => {
+        const at = sectionsAt(blocks, found.viewport).findIndex((b) => b.id === found.blockId);
+        if (at < 0) return toWall();
+        setOpen({ page, host: store.host, blocks, viewport: found.viewport, mode: "blocks", at });
+      }, toWall)
+      .finally(() => setOpening((o) => (o === found.blockId ? null : o)));
+  };
+
   return (
+    <CartRevealScope key={host}>
     <div className="flex flex-col gap-5">
       <header className="flex flex-col gap-3">
         {/* Back to wherever the person came from (a flow, a search, the wall); Sites when opened directly. */}
@@ -150,26 +212,32 @@ export function SiteProfileView({ host }: { host: string }) {
               {store.host} <ExternalLink className="size-3" />
             </a>
           </div>
-          {blockTotal > 0 && (
-            <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
-              {/* The whole site into Saved or a folder (Boards' Sites tab). */}
-              <SaveToBoard target={{ kind: "site", store }} variant="outline" className="h-8 rounded-lg px-2.5 text-[13px] touch:h-11" />
-              {hasFlow && (
+          {/* Staff only (it draws nothing for anyone else): flag the site, and judge it in the popup. Beside the other actions. */}
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <SiteFlagControl host={store.host} brand={store.brand} variant="button" />
+            {/* Hear when the store starts or ends an A/B test (A/B tests, Following; the email about followed stores). */}
+            <FollowButton host={store.host} brand={store.brand} className="h-8 rounded-lg px-2.5 text-[13px] touch:h-11" />
+            {blockTotal > 0 && (
+              <>
+                {/* The whole site into Saved or a folder (Boards' Sites tab). */}
+                <SaveToBoard target={{ kind: "site", store }} variant="outline" className="h-8 rounded-lg px-2.5 text-[13px] touch:h-11" />
+                {hasFlow && (
+                  <Link
+                    href={`/sites/${encodeURIComponent(store.host)}/flow`}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-[13px] font-medium transition-colors duration-150 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring dark:border-input dark:bg-input/30 dark:hover:bg-input/50 touch:h-11 touch:px-3.5"
+                  >
+                    <Route className="size-3.5" /> View flow
+                  </Link>
+                )}
                 <Link
-                  href={`/sites/${encodeURIComponent(store.host)}/flow`}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border bg-background px-2.5 text-[13px] font-medium transition-colors duration-150 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring dark:border-input dark:bg-input/30 dark:hover:bg-input/50 touch:h-11 touch:px-3.5"
+                  href={`/?host=${encodeURIComponent(store.host)}`}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-[13px] font-medium text-primary-foreground transition-colors duration-150 outline-none hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11 touch:px-3.5"
                 >
-                  <Route className="size-3.5" /> View flow
+                  See all {blockTotal.toLocaleString("en-US")} blocks <ArrowRight className="size-3.5" />
                 </Link>
-              )}
-              <Link
-                href={`/?host=${encodeURIComponent(store.host)}`}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-[13px] font-medium text-primary-foreground transition-colors duration-150 outline-none hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11 touch:px-3.5"
-              >
-                See all {blockTotal.toLocaleString("en-US")} blocks <ArrowRight className="size-3.5" />
-              </Link>
-            </div>
-          )}
+              </>
+            )}
+          </div>
         </div>
       </header>
 
@@ -218,25 +286,34 @@ export function SiteProfileView({ host }: { host: string }) {
           <Timeline captures={captures} className="hidden lg:block" />
         </aside>
 
-        <section className="min-w-0 flex-1 lg:order-1" aria-label="Captured pages">
-          <h2 className="mb-2.5 flex items-baseline gap-2 text-[13px] font-medium">
-            Pages
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{pages.length}</span>
-          </h2>
-          {pages.length === 0 ? (
-            <Empty>
-              <p>Not captured yet.</p>
-              <p className="mt-1 text-[12px]">This store is on the list; its pages will appear here after the next crawl.</p>
-            </Empty>
+        <section className="min-w-0 flex-1 lg:order-1" aria-label={tabs ? undefined : "Captured pages"}>
+          {/* The same row with one tab or two, so the A/B tests tab arriving moves nothing. */}
+          {tabs ? (
+            <StoreTabs tab={tab} onTab={setTab} pages={pages.length} tests={siteTests.tests} />
           ) : (
-            <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
-              {pages.map((page) => (
-                <li key={page.key}>
-                  <PageCard page={page} busy={open?.page.key === page.key && !open.blocks} onOpen={() => openPage(page, store.host)} />
-                </li>
-              ))}
-            </ul>
+            <h2 className="mb-3 flex h-9 items-center gap-2 border-b text-[13px] font-medium touch:h-11">
+              Pages
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{pages.length}</span>
+            </h2>
           )}
+          <div role={tabs ? "tabpanel" : undefined} id={tabs ? STORE_PANEL : undefined} aria-labelledby={tabs ? `${STORE_PANEL}-${tab}` : undefined}>
+            {tab === "tests" ? (
+              siteTests.tests ? <StoreTests tests={siteTests.tests} opening={opening} onOpenBlock={openBlock} /> : <StoreTestsSkeleton />
+            ) : pages.length === 0 ? (
+              <Empty>
+                <p>Not captured yet.</p>
+                <p className="mt-1 text-[12px]">This store is on the list; its pages will appear here after the next crawl.</p>
+              </Empty>
+            ) : (
+              <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+                {pages.map((page) => (
+                  <li key={page.key}>
+                    <PageCard page={page} host={store.host} busy={open?.page.key === page.key && !open.blocks} waiting={waiting.has(samePage(page.url))} onOpen={() => openPage(page, store.host)} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </section>
 
         {/* On one column the history reads after the pages, not before them. */}
@@ -257,6 +334,14 @@ export function SiteProfileView({ host }: { host: string }) {
         onClose={() => closeMode("page")}
         siteHost={store.host}
         pageHost={open?.host}
+        coverCarts
+        // Staff only (it draws nothing for anyone else): flag this one page of the store it belongs to, for the review queue.
+        actions={open && (
+          <>
+            {open.host === store.host && waiting.has(samePage(open.page.url)) && <WaitingRetakeBadge className="mr-1" />}
+            <SiteFlagControl key={`${open.host} ${open.page.url}`} host={open.host} brand={open.host === store.host ? store.brand : open.host} variant="button" page={{ url: open.page.url, type: open.page.type }} className="mr-1" />
+          </>
+        )}
         similar={similarPages.length > 0 ? <SimilarPages pages={similarPages} onOpen={openPage} /> : undefined}
       />
       <SectionViewer
@@ -275,6 +360,58 @@ export function SiteProfileView({ host }: { host: string }) {
         onClose={() => closeMode("blocks")}
       />
     </div>
+    </CartRevealScope>
+  );
+}
+
+type StoreTab = "pages" | "tests";
+const STORE_TABS: StoreTab[] = ["pages", "tests"];
+const STORE_PANEL = "store-panel";
+
+/**
+ * Pages and A/B tests, underlined like the tabs on Review. The tests tab counts them, with a dot while one
+ * is live; until they answer (a link asked for the tab) it has no number yet.
+ */
+function StoreTabs({ tab, onTab, pages, tests }: { tab: StoreTab; onTab: (tab: StoreTab) => void; pages: number; tests: SiteTests | null }) {
+  const count: Record<StoreTab, number | null> = { pages, tests: tests?.count ?? null };
+  return (
+    <div
+      role="tablist"
+      aria-label="What to show"
+      className="mb-3 flex h-9 gap-5 border-b touch:h-11"
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const next = STORE_TABS[(STORE_TABS.indexOf(tab) + 1) % STORE_TABS.length];
+        onTab(next);
+        document.getElementById(`${STORE_PANEL}-${next}`)?.focus();
+      }}
+    >
+      {STORE_TABS.map((t) => {
+        const on = t === tab;
+        return (
+          <button
+            key={t}
+            id={`${STORE_PANEL}-${t}`}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            aria-controls={STORE_PANEL}
+            tabIndex={on ? 0 : -1}
+            onClick={() => onTab(t)}
+            className={cn(
+              "-mb-px inline-flex items-center gap-2 border-b-2 text-[13px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+              on ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {t === "tests" && tests && tests.live > 0 && <LiveDot />}
+            {t === "pages" ? "Pages" : "A/B tests"}
+            {count[t] !== null && <span className="font-mono text-[11px] text-muted-foreground tabular-nums">{count[t]}</span>}
+            {t === "tests" && tests && tests.live > 0 && <span className="sr-only">, {tests.live} live</span>}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -289,10 +426,10 @@ function SimilarPages({ pages, onOpen }: { pages: SimilarPage[]; onOpen: (page: 
             onClick={() => onOpen(page, store.host)}
             onPointerEnter={() => preloadCapture(page.desktop ?? page.mobile)}
             onFocus={() => preloadCapture(page.desktop ?? page.mobile)}
-            aria-label={`${PAGE_TYPE_LABEL[page.type] ?? page.type} page from ${store.host}`}
+            aria-label={`${asPage(page)} from ${store.host}`}
             className="group block w-full overflow-hidden rounded-xl border border-white/10 bg-card text-left outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <PageThumb page={page} />
+            <PageThumb page={page} host={store.host} />
             <span className="flex items-center gap-2 border-t px-3 py-2 text-[12px]">
               <StoreIcon host={store.host} brand={store.brand} size={18} />
               <span className="truncate text-muted-foreground">{store.host}</span>
@@ -304,7 +441,7 @@ function SimilarPages({ pages, onOpen }: { pages: SimilarPage[]; onOpen: (page: 
   );
 }
 
-function PageCard({ page, busy, onOpen }: { page: ProfilePage; busy: boolean; onOpen: () => void }) {
+function PageCard({ page, host, busy, waiting = false, onOpen }: { page: ProfilePage; host: string; busy: boolean; waiting?: boolean; onOpen: () => void }) {
   const path = page.url.replace(/^https?:\/\/[^/]+/, "") || "/";
   return (
     <button
@@ -320,16 +457,17 @@ function PageCard({ page, busy, onOpen }: { page: ProfilePage; busy: boolean; on
         busy && "cursor-wait opacity-70",
       )}
     >
-      <PageThumb page={page} />
+      <PageThumb page={page} host={host} />
       <span className="flex flex-col gap-0.5 border-t px-2.5 py-2">
         <span className="flex items-baseline gap-2">
           <span className="text-[13px] font-medium">
-            {PAGE_TYPE_LABEL[page.type] ?? page.type}
+            {pageLabel(page)}
             <span className="sr-only"> page,</span>
           </span>
           <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">{page.blockCount} blocks</span>
         </span>
         <span className="truncate font-mono text-[11px] text-muted-foreground">{path}</span>
+        {waiting && <WaitingRetakeBadge className="mt-1" />}
       </span>
     </button>
   );
@@ -340,9 +478,15 @@ function PageCard({ page, busy, onOpen }: { page: ProfilePage; busy: boolean; on
  * otherwise the page's own blocks stacked in order, which is the page. The
  * mobile capture sits over the corner, so both viewports read at a glance.
  */
-function PageThumb({ page }: { page: ProfilePage }) {
+function PageThumb({ page, host }: { page: ProfilePage; host: string }) {
+  // A cart page is blurred under its note until it is shown in the page window (components/cart-cover.tsx).
+  const isCart = page.type === "cart";
+  const cart = useCartState(host, isCart ? page : null);
+  const [cartShown] = useCartShown(isCart ? page.url : null);
+  const covered = isCart && cart !== "not-a-cart" && !cartShown;
   return (
     <span className="relative block overflow-hidden bg-muted" style={{ aspectRatio: `1 / ${THUMB_RATIO}` }}>
+      {covered && <CartVeil revealable={false} />}
       <Stack src={page.desktop} blocks={page.desktopBlocks} ratio={THUMB_RATIO} />
       {(page.mobile || page.mobileBlocks.length > 0) && (
         <span

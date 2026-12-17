@@ -76,7 +76,7 @@ try {
       SELECT b.id, b.ai_description, b.block_type, b.type_hint, b.headline, left(b.text, ${MAX_INPUT_CHARS}) AS text, b.embedding_hash,
         b.outline, s.design_profile->>'summary' AS design_summary
       FROM blocks b JOIN captures c ON c.id = b.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id
-      WHERE b.id > ${after} ORDER BY b.id LIMIT ${Math.min(1000, limit - seen)}`;
+      WHERE b.id > ${after} AND c.review_status = 'approved' ORDER BY b.id LIMIT ${Math.min(1000, limit - seen)}`;
     if (!rows.length) break;
     after = rows[rows.length - 1].id;
     seen += rows.length;

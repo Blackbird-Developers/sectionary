@@ -13,6 +13,7 @@ import path from 'node:path';
 import { VIEWPORTS, pageSlug, type ViewportName } from './capture-page.js';
 import { collectBlocks, detectWall, hidePinned, restorePinned, type BlockInfo } from './page-script.js';
 import { Politeness } from './polite.js';
+import { blockTestReports } from './ab-guard.js';
 import type { MotionHint } from './clip-script.js';
 import { recordClips, type RawClip } from './clips.js';
 import { encodeClip, runFfmpeg } from './clip-encode.js';
@@ -173,6 +174,8 @@ async function runViewport(browser: Browser, url: string, vp: ViewportName, out:
     reducedMotion: 'no-preference',
     ignoreHTTPSErrors: true,
   });
+  // As in every capture: a testing tool on the page never hears of this visit (src/ab-guard.ts).
+  await blockTestReports(context);
   let timer: NodeJS.Timeout | undefined;
   const hardStop = new Promise<'timeout'>((resolve) => {
     timer = setTimeout(() => resolve('timeout'), HARD_VIEWPORT_MS);

@@ -9,6 +9,9 @@ import path from 'node:path';
 import { chromium, type Browser } from 'playwright';
 import { cartsStopped, clearPending, drainPending, emptyCart, emptyPending, notePending, noteTry, waitingCarts, MAX_TRIES } from './cart-session.js';
 
+// The fake store is on 127.0.0.1, which the crawler otherwise refuses (src/private-address.ts).
+process.env.CRAWLER_ALLOW_PRIVATE = '1';
+
 /** What the fake store answers to /cart/clear.js and /cart.js: empty, rate limited, or a cart that stays full. */
 let mode: 'ok' | '429' | 'full' = 'ok';
 /** After this many requests the store answers 'ok' (a rate limit that passes). */

@@ -321,7 +321,7 @@ function SaveMenu({
                   : "Sign in to save blocks and sites. New accounts get Pro free for 7 days."}
               </p>
               <Link
-                href={access.signedIn ? "/account" : "/account?next=/boards"}
+                href={access.signedIn ? "/account?tab=plan" : "/account?next=/boards"}
                 className="inline-flex h-7 items-center rounded-lg bg-primary px-2.5 text-[12px] font-medium text-primary-foreground outline-none transition-colors duration-150 hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11"
               >
                 {access.signedIn ? "See plans" : "Start free trial"}
@@ -406,7 +406,7 @@ function Row({ on, busy, onClick, icon, label, hint, count }: { on: boolean; bus
 function GateLink({ gate }: { gate: Gate | null }) {
   if (!gate) return null;
   return (
-    <Link href={gate === "SIGN_IN_REQUIRED" ? "/account?next=/boards" : "/account"} className="ml-1 text-link underline-offset-4 hover:underline">
+    <Link href={gate === "SIGN_IN_REQUIRED" ? "/account?next=/boards" : "/account?tab=plan"} className="ml-1 text-link underline-offset-4 hover:underline">
       {gate === "SIGN_IN_REQUIRED" ? "Sign in" : "See plans"}
     </Link>
   );

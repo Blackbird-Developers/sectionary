@@ -35,6 +35,13 @@ function siteHosts(): string[] {
 
 const nextConfig: NextConfig = {
   env: { SECTIONARY_MIGRATIONS: migrationNames() },
+  // Version skew (docs/AWS.md "Deploys and old pages"): a rollout runs the old
+  // and new servers side by side for about ten minutes, and CloudFront can keep
+  // an older page. With a deployment ID (the commit, a build argument) Next
+  // notices a browser on another build and loads the page in full instead of
+  // asking the wrong server for pages and scripts it does not have. Unset
+  // locally and in CI, which turns it off.
+  deploymentId: process.env.DEPLOYMENT_VERSION || undefined,
   experimental: { serverActions: { allowedOrigins: siteHosts() } },
   // A self-contained server in .next/standalone (server.js and only the
   // node_modules it uses), for the Docker image AWS ECS runs

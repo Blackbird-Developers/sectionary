@@ -67,7 +67,7 @@ export function devAs(): DevAs | null {
 }
 
 /** Mirrors can() in server/plans.ts with the gates on: Free and signed out get only "open" (signed out not even that). */
-const DEV_PRO: Feature[] = ["open", "brief", "history", "boards", "filters", "copy-image", "source-link", "full-images"];
+const DEV_PRO: Feature[] = ["open", "brief", "history", "boards", "filters", "copy-image", "source-link", "full-images", "ab-tests"];
 export const DEV_DAILY_VIEWS = 3;
 
 function devAccount(as: DevAs): AccountResponse {

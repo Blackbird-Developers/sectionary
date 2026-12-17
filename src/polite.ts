@@ -9,9 +9,29 @@
 //   * relaxes the rules only for config/own-sites.txt: stores we manage
 //     ourselves, where permission is ours to give
 import robotsParserModule from 'robots-parser';
-import { Agent, fetch as undiciFetch } from 'undici';
+import { Agent, buildConnector, fetch as undiciFetch } from 'undici';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { hostListed, parseHostList } from './host-list.js';
+import { socketRefusal } from './private-address.js';
+
+/**
+ * Opens each connection, then refuses it if it reached a private address
+ * (src/private-address.ts) before any HTTP is sent. Checked on the socket,
+ * not the name, so bare IPs, redirects and DNS that changes its answer are
+ * all caught.
+ */
+const baseConnect = buildConnector({ timeout: 10_000 });
+const publicOnly: buildConnector.connector = (opts, callback) =>
+  baseConnect(opts, (error, socket) => {
+    if (error || !socket) return callback(error ?? new Error('no socket'), null);
+    const refused = socketRefusal(socket.remoteAddress, opts.hostname);
+    if (refused) {
+      socket.destroy();
+      return callback(refused, null);
+    }
+    callback(null, socket);
+  });
 
 /**
  * One HTTP agent for every crawler request. Node's default caps response
@@ -19,7 +39,7 @@ import path from 'node:path';
  * surfaces as a "Headers Overflow" fetch failure. Timeouts are per phase so a
  * stalled body cannot hold a worker for longer than the fetch timeout.
  */
-const agent = new Agent({ maxHeaderSize: 64 * 1024, headersTimeout: 15_000, bodyTimeout: 15_000, connect: { timeout: 10_000 } });
+const agent = new Agent({ maxHeaderSize: 64 * 1024, headersTimeout: 15_000, bodyTimeout: 15_000, connect: publicOnly });
 
 /** fetch() through the crawler agent; the return type is the standard Response. */
 export function crawlerFetch(url: string, init: RequestInit = {}): Promise<Response> {
@@ -31,6 +51,7 @@ export function crawlerFetch(url: string, init: RequestInit = {}): Promise<Respo
 export type Robots = {
   isAllowed(url: string, ua?: string): boolean | undefined;
   getCrawlDelay(ua?: string): number | undefined;
+  getSitemaps(): string[];
 };
 export const robotsParser = robotsParserModule as unknown as (url: string, contents: string) => Robots;
 
@@ -38,7 +59,15 @@ export const BOT_NAME = 'SectionaryBot';
 // 0.5 (18 Nov 2026): records short clips of moving sections and moves slideshows to their next slide.
 // 0.6 (18 Nov 2026): on product pages, moves the photos, picks options and opens the size guide.
 // 0.7 (20 Nov 2026): presses play on videos that wait for it, records them and pauses them again.
-export const BOT_VERSION = '0.8';
+// 0.9 (4 Dec 2026): a daily A/B tests check (src/ab-pass.ts): the home page and the testing tool's configuration, two plain requests;
+// and, during a capture, a screenshot of each version of a test the page already holds (src/ab-versions.ts), with no request.
+// 1.0 (9 Dec 2026): ab-capture --pin may open a page once per version of a test with the testing tool's preview link,
+// marked as a preview so the store's results leave it out, and never reports the visit (AB-09, src/ab-pin-visit.ts).
+// 1.1 (14 Dec 2026): when a test runs on chosen products, the daily A/B tests check also reads the store's public
+// product list (/products.json, up to two requests) to find those products' pages (src/ab-products.ts).
+// 1.2 (15 Dec 2026): a site retake that looks for new pages also reads the store's sitemap (up to three files) and
+// each candidate page once as plain HTML (up to twenty), to see what kind of page it is and its template (src/discover.ts).
+export const BOT_VERSION = '1.2';
 /** Set SECTIONARY_BOT_URL once the /bot page exists on the real domain. */
 export const BOT_INFO_URL = process.env.SECTIONARY_BOT_URL || '';
 export const BOT_TOKEN = `${BOT_NAME}/${BOT_VERSION}${BOT_INFO_URL ? ` (+${BOT_INFO_URL})` : ''}`;
@@ -66,6 +95,8 @@ type Rule = {
   source: 'robots' | 'none' | 'error' | 'dead';
   isAllowed: (url: string) => boolean;
   delayMs: number | null;
+  /** The sitemaps robots.txt names (Sitemap: lines), for a site retake that looks for new pages. */
+  sitemaps?: string[];
 };
 
 /** A DNS failure is a dead host, not a transient problem on our side. */
@@ -157,14 +188,9 @@ export function hostOf(url: string): string {
   return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
 }
 
-/** Parse a hosts file: one host per line, # comments, www. stripped. */
-export function parseHostList(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((l) => l.trim().toLowerCase())
-    .filter((l) => l && !l.startsWith('#'))
-    .map((l) => l.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, ''));
-}
+// Reading and matching host lists lives in src/host-list.ts, which has no dependencies, so the
+// platform can apply the block list with the same rules.
+export { parseHostList } from './host-list.js';
 
 export class Politeness {
   private readonly rules = new Map<string, Promise<Rule>>();
@@ -189,19 +215,12 @@ export class Politeness {
     return new Politeness({ blocklist: await load('blocklist.txt'), ownSites: await load('own-sites.txt') });
   }
 
-  private static matches(set: Set<string>, host: string): boolean {
-    const h = host.toLowerCase().replace(/^www\./, '');
-    const parts = h.split('.');
-    for (let i = 0; i < parts.length - 1; i++) if (set.has(parts.slice(i).join('.'))) return true;
-    return false;
-  }
-
   isBlocked(host: string): boolean {
-    return Politeness.matches(this.blocked, host);
+    return hostListed(this.blocked, host);
   }
 
   isOwn(host: string): boolean {
-    return Politeness.matches(this.own, host);
+    return hostListed(this.own, host);
   }
 
   /** robots.txt for the origin, fetched once per run. */
@@ -253,6 +272,7 @@ export class Politeness {
           // the caller resolves the right origin first.
           isAllowed: (url) => robots.isAllowed(url, BOT_NAME) !== false,
           delayMs: typeof delay === 'number' ? Math.min(delay * 1000, MAX_CRAWL_DELAY_MS) : null,
+          sitemaps: robots.getSitemaps(),
         };
       }
       // No robots file, or one we may not read (any 4xx but 429): the
@@ -283,6 +303,11 @@ export class Politeness {
     if (rule.source === 'dead') return { ok: false, reason: 'dead' };
     if (rule.source === 'error') return { ok: false, reason: 'robots-unreachable' };
     return rule.isAllowed(url) ? { ok: true } : { ok: false, reason: 'robots' };
+  }
+
+  /** The sitemaps the origin's robots.txt names, read with its rules (no request of its own). */
+  async sitemaps(origin: string, lane: Lane = 'other'): Promise<string[]> {
+    return (await this.rule(new URL(origin).origin, lane)).sitemaps ?? [];
   }
 
   /** Block until this host may be hit again, then reserve the next slot. */

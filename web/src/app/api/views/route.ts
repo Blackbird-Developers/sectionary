@@ -3,6 +3,7 @@ import { apiError } from "@/server/db";
 import { userForRequest } from "@/server/accounts";
 import { accessOf, can, viewLimit } from "@/server/plans";
 import { checkView } from "@/server/views";
+import { fromAnotherSite } from "@/server/staff";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +15,8 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(request: Request) {
   try {
+    // Another site's page could otherwise use up a signed-in Free account's views.
+    if (fromAnotherSite(request)) return Response.json({ error: "Open blocks from Blimp itself", code: "FORBIDDEN" }, { status: 403 });
     const { blockId } = (await request.json().catch(() => ({}))) as { blockId?: unknown };
     const user = await userForRequest(request);
     const access = accessOf(user);

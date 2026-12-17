@@ -12,6 +12,7 @@ import type { Browser, BrowserContext, Page, Route } from 'playwright';
 import { appendFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { guardContext } from './private-address.js';
 
 export type CartScope = 'own' | 'optin' | 'all';
 /**
@@ -278,6 +279,7 @@ async function sweepNow(browser: Browser, out: string, opts: SweepOptions): Prom
       continue;
     }
     const context = await browser.newContext({ storageState: p.state, ignoreHTTPSErrors: true });
+    await guardContext(context);
     try {
       const r = await emptyCart(context, p.origin);
       if (r.ok) {

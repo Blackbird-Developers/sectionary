@@ -1,6 +1,7 @@
 // The crawl queue (SEC-7): one SQLite file, data/queue.sqlite, using the
 // SQLite that ships inside Node. No server, no install, survives a crash, and
-// can be read by `--report` while a run is going (WAL mode).
+// can be read by `--report` while a run is going (WAL mode; on a network file
+// system, such as the crawler's in AWS, the older journal: see journalMode).
 //
 // Deliberately NOT Postgres: the database is the platform lane's, and the
 // capture lane must be able to run with nothing but this repo and a disk.
@@ -39,16 +40,43 @@ export type PageRecord = { url: string; type: string; status: string; reason: st
 
 const now = () => new Date().toISOString();
 
+/**
+ * The queue's journal, from QUEUE_JOURNAL_MODE: WAL, the default, on a computer's own disk; DELETE where the queue is
+ * on a network file system, as in the crawler's task in AWS (EFS, docs/CRAWLER-AWS.md), because WAL works only when
+ * every process that opens the file is on one machine. DELETE writes each change through (synchronous FULL).
+ */
+export function journalMode(env: NodeJS.ProcessEnv = process.env): 'WAL' | 'DELETE' {
+  const mode = (env.QUEUE_JOURNAL_MODE || 'WAL').trim().toUpperCase();
+  if (mode !== 'WAL' && mode !== 'DELETE') throw new Error(`QUEUE_JOURNAL_MODE is WAL or DELETE, not "${env.QUEUE_JOURNAL_MODE}".`);
+  return mode;
+}
+
+/**
+ * Where the crawler runs in AWS (CRAWLER_STATE, docs/CRAWLER-AWS.md) its queue starts empty, and a --seed into it
+ * captures again every store of the list that a computer already captured: the computer's queue is copied in first
+ * (npm run queue-copy-in). Says why such a crawl stops, or null when it may go on: the queue has stores, --hosts names
+ * the stores, --empty-queue-ok says the empty queue is meant, or this is a computer.
+ */
+export function emptyQueueSeed(o: { seed: string | null; hosts: string[]; emptyQueueOk: boolean }, stores: number, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!o.seed || o.hosts.length || o.emptyQueueOk || stores > 0 || !env.CRAWLER_STATE) return null;
+  return [
+    'The queue here is empty, so --seed would capture again the stores of the list that the computer already captured, and their pages would fill Incoming as new captures.',
+    "Copy the computer's queue in first: queue-copy-in (docs/CRAWLER-AWS.md). Or seed only stores Blimp does not have yet: add --hosts a.com,b.com.",
+    'To fill the empty queue from the list on purpose, add --empty-queue-ok.',
+  ].join('\n');
+}
+
 export class Queue {
   private readonly db: DatabaseSync;
 
   constructor(file: string) {
     mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+    const journal = journalMode();
     this.db.exec(`
-      pragma journal_mode = WAL;
-      pragma synchronous = NORMAL;
       pragma busy_timeout = 5000;
+      pragma journal_mode = ${journal};
+      pragma synchronous = ${journal === 'WAL' ? 'NORMAL' : 'FULL'};
       create table if not exists stores (
         host text primary key,
         final_host text, brand text, platform text, rank integer,

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
-import { SiteProfileView } from "@/components/site-profile";
+import { Suspense } from "react";
+import { SiteProfileSkeleton, SiteProfileView } from "@/components/site-profile";
 
 // Params typed by hand rather than with the generated PageProps helper: CI
 // type-checks before `next build` has generated it.
@@ -13,5 +14,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function SiteRoute({ params }: Props) {
   const { host } = await params;
   // Hosts are stored lower-case, and a pasted link may not be.
-  return <SiteProfileView host={decodeURIComponent(host).toLowerCase()} />;
+  // Suspense: the view reads its tab from the URL (useSearchParams).
+  return (
+    <Suspense fallback={<SiteProfileSkeleton />}>
+      <SiteProfileView host={decodeURIComponent(host).toLowerCase()} />
+    </Suspense>
+  );
 }
