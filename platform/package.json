@@ -6,6 +6,7 @@
   "scripts": {
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/migrate.ts",
+    "db:ledger": "tsx src/migration-ledger.ts",
     "import": "tsx src/import.ts",
     "tag-blocks": "tsx src/tagger.ts",
     "rule-tag": "tsx src/rule-tagger.ts",
@@ -35,6 +36,7 @@
     "search:eval": "tsx src/search-eval.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
+    "test:pg": "tsx src/pg-test-run.ts",
     "test:trainer": "python -B -m unittest discover -s trainer -p \"test_*.py\""
   },
   "dependencies": {
