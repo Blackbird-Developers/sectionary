@@ -42,6 +42,8 @@ const SUPABASE_STUBS = `
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF;
   END $$;`;
 
+const SETUP_LOCK = 7_240_118; // any number: an advisory lock only this file takes
+
 export interface Migration { name: string; sql: string }
 
 /** Every migration file in this checkout, in the order migrate.ts runs them. */
@@ -79,7 +81,14 @@ export async function startPgDb(opts: { migrate?: boolean; files?: Migration[] }
   const connect = (max = 1) => { const c = postgres(url, { max, prepare: false, onnotice: () => {} }); open.push(c); return c; };
   const sql = connect();
   const migrations: string[] = [];
-  const apply = async (files: Migration[]) => {
+  // Roles and their settings belong to the whole server. Two test files that create a role or run ALTER ROLE ... SET
+  // at the same moment, each in its own database, collide on the server's catalog. So setting up and migrating take
+  // turns: one lock, held on the server's shared database, where every test process can see it.
+  const inTurn = async <T>(work: () => Promise<T>): Promise<T> => {
+    await admin`SELECT pg_advisory_lock(${SETUP_LOCK})`;
+    try { return await work(); } finally { await admin`SELECT pg_advisory_unlock(${SETUP_LOCK})`; }
+  };
+  const apply = (files: Migration[]) => inTurn(async () => {
     for (const file of files) {
       await sql.begin(async (tx) => {
         await tx.unsafe(file.sql);
@@ -87,7 +96,7 @@ export async function startPgDb(opts: { migrate?: boolean; files?: Migration[] }
       });
       migrations.push(file.name);
     }
-  };
+  });
   const stop = async () => {
     await Promise.all(open.map((c) => c.end({ timeout: 5 })));
     await admin.unsafe(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
@@ -95,7 +104,7 @@ export async function startPgDb(opts: { migrate?: boolean; files?: Migration[] }
   };
 
   try {
-    await sql.unsafe(SUPABASE_STUBS);
+    await inTurn(() => sql.unsafe(SUPABASE_STUBS));
     await sql`CREATE TABLE sectionary_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
     if (opts.migrate !== false) await apply(opts.files ?? await migrationFiles());
   } catch (err) { await stop(); throw err; }
