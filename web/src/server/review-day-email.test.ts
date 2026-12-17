@@ -9,7 +9,8 @@ test("one store: its name and the way to My day, escaped", () => {
   const e = settleEmail(["Tea & <Co>"], link);
   assert.equal(e.subject, "Two reviews disagree on Tea & <Co>");
   assert.ok(e.html.includes("Tea &amp; &lt;Co&gt;") && !e.html.includes("<Co>"));
-  for (const body of [e.html, e.text]) assert.ok(body.includes(link));
+  assert.equal(e.html.match(/<a href="([^"]*)"/)?.[1], link);
+  assert.equal(e.text.match(/Open My day: (.*)\n$/)?.[1], link);
 });
 
 test("several stores come in one email, the long list cut short", () => {
