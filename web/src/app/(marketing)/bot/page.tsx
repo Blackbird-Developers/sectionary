@@ -4,6 +4,7 @@ import { Check, X } from "lucide-react";
 import { Contact, LegalPage, type LegalSection } from "@/components/legal-page";
 import { CopyButton } from "@/components/copy-button";
 import { RemovalForm } from "@/components/removal-form";
+import { CONTACT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "SectionaryBot",
@@ -135,7 +136,8 @@ export default function BotPage() {
       body: (
         <>
           <p>
-            Use this form, or send the store address to <Contact subject="Removal request" />. The moment a request
+            {CONTACT_EMAIL ? <>Use this form, or send the store address to <Contact subject="Removal request" />.</> : "Use this form."}{" "}
+            The moment a request
             arrives, the store is hidden from Blimp and our crawler stops visiting it, before anyone has looked at it.
           </p>
           <p>

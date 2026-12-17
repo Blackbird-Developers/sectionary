@@ -146,7 +146,7 @@ age of the oldest, red from 24 hours. Every 15 minutes each web server
 ## Settings
 
 - `NEXT_PUBLIC_CONTACT_EMAIL` (GitHub Actions variable): the address the bot
-  page, the terms and the emails give. The deploy stops without it (RM-01).
+  page, the terms and the emails give. The deploy warns without it, and the removal form works either way (RM-01).
 - `EMAIL_SENDING=ses`: the reply and the confirm link go out through SES, like
   the account emails. Without it the request is still saved and the store
   hidden, but no reply is sent.
