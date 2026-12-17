@@ -1,5 +1,5 @@
 // Runs once when a server starts. On AWS it starts the review learner's daily
-// run (server/learner-daily.ts) and the review team's daily list
+// run (server/learner-daily.ts), the removal queue's clock (server/removal-daily.ts) and the review team's daily list
 // (server/review-day-daily.ts), and fills the server's answer cache
 // (server/response-cache.ts) before the first visitor needs it, so a fresh
 // task, after a deploy or a scale-out, does not make the first people to open
@@ -12,6 +12,9 @@ export async function register() {
   // One server a day runs the learner; the others find the day taken.
   const { startDailyLearner } = await import("./server/learner-daily");
   startDailyLearner();
+  // The removal queue's clock: the 24-hour warning and closing requests unverified after 14 days (docs/STORE-REMOVAL.md).
+  const { startRemovalClock } = await import("./server/removal-daily");
+  startRemovalClock();
   const { startReviewDay } = await import("./server/review-day-daily");
   startReviewDay();
   if (!process.env.NEXT_PUBLIC_BLOCKS_SRC?.startsWith("/api/")) return;
