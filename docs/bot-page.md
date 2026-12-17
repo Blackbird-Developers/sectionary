@@ -79,7 +79,8 @@ Disallow: /
 ```
 
 **Opt out or ask for removal.** Use the form on this page, or send the store
-address to [the contact address, NEXT_PUBLIC_CONTACT_EMAIL]. The moment a
+address to [the contact address, NEXT_PUBLIC_CONTACT_EMAIL; while it is not set,
+only "Use this form."]. The moment a
 request arrives, the store is hidden from Blimp and our crawler stops visiting
 it, before anyone has looked at it.
 
