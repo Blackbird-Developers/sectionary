@@ -4,12 +4,12 @@
 
 export type ComposedEmail = { subject: string; html: string; text: string };
 
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
-const P = "margin:0 0 20px;font-size:15px;line-height:1.5;color:#555;";
+export const P = "margin:0 0 20px;font-size:15px;line-height:1.5;color:#555;";
 const SMALL = "margin:0;font-size:13px;line-height:1.5;color:#777;";
 
-function frame(heading: string, body: string): string {
+export function frame(heading: string, body: string): string {
   return `<!doctype html><html><body style="margin:0;padding:0;">
 <div style="margin:0;padding:32px 16px;background:#f6f6f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111;">
   <div style="max-width:440px;margin:0 auto;background:#ffffff;border-radius:16px;padding:32px 28px;">

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, customType, date, index, integer, jsonb, numeric, pgTable, primaryKey, real, smallint, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, customType, date, index, integer, jsonb, numeric, pgTable, primaryKey, real, smallint, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 const vector = customType<{ data: number[] | null; driverData: string | null }>({
   dataType: () => "vector(1024)",
@@ -373,3 +373,35 @@ export const retakeJobs = pgTable("retake_jobs", {
   uniqueIndex("retake_jobs_active_uidx").on(t.host, t.url).where(sql`state NOT IN ('done', 'failed')`),
   index("retake_jobs_queued_idx").on(t.requestedAt).where(sql`state = 'queued'`), index("retake_jobs_updated_idx").on(t.updatedAt),
 ]);
+
+// My day, the review team's daily list (migration 0056, web/src/server/review-day-store.ts). Nothing reads or writes these while REVIEW_DAY is not "on".
+export const reviewPeople = pgTable("review_people", {
+  userId: uuid("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }), active: boolean("active").notNull().default(true),
+  canSites: boolean("can_sites").notNull().default(false), canDesign: boolean("can_design").notNull().default(false), canSettle: boolean("can_settle").notNull().default(false),
+  seesTeam: boolean("sees_team").notNull().default(false), storesADay: smallint("stores_a_day").notNull().default(2), boardMember: text("board_member"),
+}, (t) => [check("review_people_check", sql`NOT (${t.canSettle} AND ${t.canDesign})`)]);
+export const reviewTasks = pgTable("review_tasks", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+  // 'site' | 'design' | 'second' | 'settle'; status 'open' | 'blocked' | 'done' | 'replaced'.
+  kind: text("kind").notNull(), siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }),
+  workDate: date("work_date").notNull(), firstDate: date("first_date").notNull(), status: text("status").notNull().default("open"), note: text("note"),
+  evidence: text("evidence"), decisionId: uuid("decision_id"), doneAt: timestamp("done_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("review_tasks_one_open_idx").on(t.siteId, t.kind).where(sql`status IN ('open', 'blocked')`),
+  uniqueIndex("review_tasks_decision_idx").on(t.decisionId).where(sql`status = 'done'`), index("review_tasks_day_idx").on(t.userId, t.workDate)]);
+export const reviewTaskEvents = pgTable("review_task_events", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(), taskId: uuid("task_id").notNull().references(() => reviewTasks.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }), event: text("event").notNull(), detail: text("detail"),
+  at: timestamp("at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, (t) => [index("review_task_events_task_idx").on(t.taskId, t.id)]);
+export const reviewTime = pgTable("review_time", {
+  id: uuid("id").primaryKey().defaultRandom(), taskId: uuid("task_id").notNull().references(() => reviewTasks.id, { onDelete: "cascade" }),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(), endedAt: timestamp("ended_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("review_time_one_running_idx").on(t.userId).where(sql`ended_at IS NULL`), index("review_time_task_idx").on(t.taskId), index("review_time_started_idx").on(t.startedAt)]);
+export const reviewDaySync = pgTable("review_day_sync", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), workDate: date("work_date").notNull(),
+  version: integer("version").notNull().default(1), sentVersion: integer("sent_version").notNull().default(0), boardRef: text("board_ref"),
+  attempts: smallint("attempts").notNull().default(0), nextTryAt: timestamp("next_try_at", { withTimezone: true }).notNull().defaultNow(),
+  problem: text("problem"), sentAt: timestamp("sent_at", { withTimezone: true }),
+}, (t) => [uniqueIndex("review_day_sync_user_id_work_date_key").on(t.userId, t.workDate)]);
