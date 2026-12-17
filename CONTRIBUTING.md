@@ -93,7 +93,7 @@ it in your head.
   object storage; a deploy from another machine would ship a site with no
   images.
 - **Only Lane B writes database migrations.** Numbered files, never edited
-  after they merge.
+  after they merge. How they are checked and released: docs/MIGRATIONS.md.
 - **Add dependencies only to your own package** (`/`, `web/`, `platform/`).
   A dependency the other web lane needs goes through a PR they review.
 
