@@ -17,6 +17,7 @@ import { pokeRetakes, SiteRetakeProgress } from "@/components/retake-watcher";
 import { nextReach, RETAKE_BUTTON, RetakeReachPills } from "@/components/retake-reach";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
+import { DayTimer } from "@/components/review-day";
 import { PileCards, type Pile } from "@/components/pile-cards";
 import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
 import { SingleBlockReview } from "@/components/review-queue";
@@ -119,10 +120,11 @@ const pathOf = (url: string) => {
 const keyOfEntry = (e: SiteQueueItem) => `${e.store.host}:${e.reviewId ?? ""}`;
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
 
-export function SiteQueue() {
-  const [source, setSource] = useState<SiteQueueSource>("open");
-  const [host, setHost] = useState("");
-  const [draft, setDraft] = useState("");
+/** `task`: opened from My day on one store, with its timer (components/review-day.tsx). */
+export function SiteQueue({ task }: { task?: { id: string; host: string; source: SiteQueueSource } }) {
+  const [source, setSource] = useState<SiteQueueSource>(task?.source ?? "open");
+  const [host, setHost] = useState(task?.host ?? "");
+  const [draft, setDraft] = useState(task?.host ?? "");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<SiteQueueCounts | null>(null);
@@ -175,7 +177,7 @@ export function SiteQueue() {
         setEntries(r.items);
         setTotal(r.total);
         setAt(0);
-        setViewing(false);
+        setViewing(Boolean(task) && host === task?.host && r.items.length === 1);
         setLast(null);
         setNotice(null);
         setLoaded({ key: queryKey });
@@ -186,7 +188,7 @@ export function SiteQueue() {
       alive = false;
       leave.abort();
     };
-  }, [query, queryKey]);
+  }, [query, queryKey, task, host]);
 
   // The next sites of the pile, after those still undecided here.
   const fetching = useRef(false);
@@ -339,6 +341,7 @@ export function SiteQueue() {
                   chosen={picked.key === entryKey ? picked.ids : []} onChosen={(ids) => setPicked({ key: entryKey, ids })} />
                 <Verdict
                   key={entryKey}
+                  taskId={entry.store.host === task?.host ? task.id : undefined}
                   entry={entry}
                   entryKey={entryKey}
                   chosen={picked.key === entryKey ? picked.ids : []}
@@ -427,8 +430,9 @@ type SiteKind = SiteVerdict | SiteAction | "dismiss" | "show";
 
 /** The side of the queue where one site is judged, step by step, and the keyboard for all of it. */
 function Verdict({
-  entry, entryKey, chosen, paused, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo,
+  taskId, entry, entryKey, chosen, paused, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo,
 }: {
+  taskId?: string;
   entry: Entry;
   entryKey: string;
   /** The blocks ticked in the list under the site's pages: a hide takes only these, when there are any. */
@@ -688,6 +692,7 @@ function Verdict({
 
   return (
     <aside aria-label="Verdict" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
+      {taskId && <DayTimer id={taskId} decided={Boolean(entry.result)} />}
       <div className="flex h-14 shrink-0 items-center gap-2 border-b px-4 pr-14">
         <Button size="icon-sm" variant="outline" aria-label="Previous site" disabled={ends.first} onClick={() => onMove(-1)}>
           <ArrowLeft />

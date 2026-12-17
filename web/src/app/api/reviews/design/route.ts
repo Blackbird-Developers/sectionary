@@ -15,10 +15,11 @@ const NO_STORE = { "cache-control": "no-store" };
  */
 export async function GET(request: Request) {
   try {
-    if (!(await staffFor(request))) return notStaff();
+    const staff = await staffFor(request);
+    if (!staff) return notStaff();
     const q = new URL(request.url).searchParams;
-    if (q.get("anchors")) return Response.json({ anchors: await designAnchors() }, { headers: NO_STORE });
-    const state = await designStateOf(q.get("host") ?? "");
+    if (q.get("anchors")) return Response.json({ anchors: await designAnchors(staff.id) }, { headers: NO_STORE });
+    const state = await designStateOf(q.get("host") ?? "", staff.id);
     return state ? Response.json(state, { headers: NO_STORE }) : Response.json({ error: "Site not found", code: "NOT_FOUND" }, { status: 404, headers: NO_STORE });
   } catch (error) { return apiError(error); }
 }

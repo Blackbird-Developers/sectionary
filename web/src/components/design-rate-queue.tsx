@@ -11,6 +11,7 @@ import { useSiteBlocks } from "@/components/site-block-picker";
 import { ViewportSwitch } from "@/components/viewport-switch";
 import type { Viewport } from "@/contracts/block";
 import { cn } from "@/lib/utils";
+import { DayTimer } from "@/components/review-day";
 import { PileCards, type Pile } from "@/components/pile-cards";
 import { StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
 import { labelFor, PAGE_TYPE_LABEL } from "@/lib/blocks";
@@ -94,11 +95,12 @@ type Undo = { kind: "rating"; key: string; id: string } | { kind: "pick"; blockI
 const keyOf = (e: DesignQueueItem) => e.store.host;
 const tierChip = (tier: DesignTier) => `${tier} · ${tierLabel(tier)}`;
 
-export function DesignRateQueue() {
+/** `task`: opened from My day on one store, with its timer (components/review-day.tsx). */
+export function DesignRateQueue({ task }: { task?: { id: string; host: string; source: DesignQueueSource } }) {
   const [view, setView] = useState<"pile" | "report">("pile");
-  const [source, setSource] = useState<DesignQueueSource>("rate");
-  const [host, setHost] = useState("");
-  const [draft, setDraft] = useState("");
+  const [source, setSource] = useState<DesignQueueSource>(task?.source ?? "rate");
+  const [host, setHost] = useState(task?.host ?? "");
+  const [draft, setDraft] = useState(task?.host ?? "");
   const [entries, setEntries] = useState<Entry[]>([]);
   const [total, setTotal] = useState(0);
   const [counts, setCounts] = useState<DesignQueueCounts | null>(null);
@@ -137,7 +139,7 @@ export function DesignRateQueue() {
         setEntries(r.items);
         setTotal(r.total);
         setAt(0);
-        setViewing(false);
+        setViewing(Boolean(task) && host === task?.host && r.items.length === 1);
         setNotice(null);
         setLoaded({ key: queryKey });
       },
@@ -146,7 +148,7 @@ export function DesignRateQueue() {
     return () => {
       alive = false;
     };
-  }, [query, queryKey]);
+  }, [query, queryKey, task, host]);
 
   const fetching = useRef(false);
   const loadMore = useCallback(() => {
@@ -289,6 +291,7 @@ export function DesignRateQueue() {
                 {viewing && (
                   <Rater
                     key={keyOf(entry)}
+                    taskId={entry.store.host === task?.host ? task.id : undefined}
                     entry={entry}
                     source={source}
                     anchors={anchors}
@@ -392,8 +395,9 @@ function StoreTile({ entry, onOpen }: { entry: Entry; onOpen: () => void }) {
 
 /** One store open: its pages and blocks on the left, the rating on the right, and the keyboard for all of it. */
 function Rater({
-  entry, source, anchors, viewport, onViewport, position, ends, busy, setBusy, notice, canUndo, onMove, onUndo, onRated, onPicked, onChanged,
+  taskId, entry, source, anchors, viewport, onViewport, position, ends, busy, setBusy, notice, canUndo, onMove, onUndo, onRated, onPicked, onChanged,
 }: {
+  taskId?: string;
   entry: Entry;
   source: DesignQueueSource;
   anchors: AnchorStore[];
@@ -697,6 +701,7 @@ function Rater({
       </div>
 
       <aside aria-label="Rating" className="flex flex-col border-t bg-card text-[13px] lg:h-full lg:min-h-0 lg:border-t-0 lg:border-l">
+        {taskId && <DayTimer id={taskId} decided={Boolean(entry.result)} />}
         <div className="flex h-14 shrink-0 items-center gap-2 border-b px-4 pr-14">
           <Button size="icon-sm" variant="outline" aria-label="Previous store" disabled={ends.first} onClick={() => onMove(-1)}>
             <ArrowLeft />

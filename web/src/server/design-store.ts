@@ -101,6 +101,10 @@ export async function rateIn(tx: Sql, by: Person, input: Record<string, unknown>
   }
   const captures = await tx`SELECT live_capture_id AS id FROM pages WHERE site_id=${site.id} AND live_capture_id IS NOT NULL ORDER BY type, url`;
   if (!captures.length) throw new DesignError("No page of this store is live yet: there is nothing to rate.", 409, "NOT_RATEABLE");
+  // Two people are two tiers apart: a third one decides. Neither of them may, by settling it or by rating again to agree.
+  if (site.design_settle && (await tx`SELECT 1 FROM design_ratings WHERE site_id=${site.id} AND kind='rating' AND status='active' AND reviewer_id=${by.id} LIMIT 1`).length) {
+    throw new DesignError("You are one of the people who disagree on this store: someone else settles it.", 403, "OWN_DISAGREEMENT");
+  }
   const settles = input.settle === true && Boolean(site.design_settle);
   const [row] = await tx`INSERT INTO design_ratings (subject, site_id, host, kind, reviewer_kind, reviewer_id, reviewer_label, tier, strengths, weaknesses, note, capture_ids, settles)
     VALUES ('site', ${site.id}, ${site.host}, 'rating', 'person', ${by.id}, ${by.label}, ${clean.tier}, ${arrayOf(clean.strengths)}::text[], ${arrayOf(clean.weaknesses)}::text[], ${clean.note},

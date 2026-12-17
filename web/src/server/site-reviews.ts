@@ -6,6 +6,7 @@ import { NAMED, rowName } from "@/server/page-named";
 import { contentChanged } from "@/server/content-version";
 import { failedRetakes, retryFailed } from "@/server/retake-jobs";
 import { ReviewError, type Reviewer } from "@/server/reviews";
+import { afterUndo, afterVerdict, dayOn } from "@/server/review-day-store";
 import {
   cleanSiteReview, EXPLORE_WORDS, hiddenReason, isRetakeExplore, isSiteAction, isSiteIssue, isSiteVerdict, joinExplore, SITE_PICK, siteIssueLabel, siteVerdictLabel, WHOLE_SITE,
   type CaptureKey, type RetakeExplore, type ReviewStatus, type SiteAction, type SiteReviewRecord, type SiteVerdict,
@@ -288,6 +289,7 @@ export async function createSiteReview(by: Reviewer, input: Record<string, unkno
       : await tx`INSERT INTO site_reviews (site_id, host, page_url, reviewer_kind, reviewer_id, reviewer_label, verdict, action, made_reviews, issue, comment, status, resolved_by, resolved_by_id, resolved_at, resolution_note)
           VALUES (${found.id}, ${found.host}, ${page}, ${by.kind}, ${idOf(by)}, ${by.label}, ${clean.verdict}, ${did ? (action as string) : null}, ${pgArray(did?.made ?? [])}::uuid[], ${clean.issue}, ${clean.comment},
             'applied', ${by.label}, ${idOf(by)}, now(), ${note}) RETURNING *`;
+    if (dayOn() && clean.verdict && by.kind === "person") await afterVerdict(tx, by.id, found.id, row.id as string);
     return { review: toSiteReview(row), flagged: false, hidden: await hiddenNow(sql, tx, found.host) };
   });
   if (wall) contentChanged(sql);
@@ -342,7 +344,9 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
     if (decision === "undo") {
       const to: ReviewStatus = input.to === "open" ? "open" : "rejected";
       if (row.status === "applied") wall = await undoMade(tx, row, by);
-      return answer(await close(to, to === "open" ? null : `Undone by ${by.label}.`, to === "open" ? sql`, verdict=NULL, action=NULL, made_reviews='{}'` : sql``));
+      const undone = await close(to, to === "open" ? null : `Undone by ${by.label}.`, to === "open" ? sql`, verdict=NULL, action=NULL, made_reviews='{}'` : sql``);
+      if (dayOn() && row.status === "applied" && row.verdict && row.site_id && by.kind === "person") await afterUndo(tx, by.id, row.site_id as string, id);
+      return answer(undone);
     }
     if (row.status !== "open" && row.status !== "needs_person") throw new ReviewError("This review has already been decided.", 409, "ALREADY_DECIDED");
     if (input.issue != null && input.issue !== "" && !isSiteIssue(input.issue)) throw new ReviewError("Unknown issue.", 400, "BAD_REQUEST");
@@ -358,7 +362,9 @@ export async function decideSiteReview(by: Reviewer, id: string, input: Record<s
     if (isSiteVerdict(decision)) {
       if (row.page_url) throw new ReviewError("This flag is about one page: hide its blocks, ask for a retake, or dismiss it. A verdict is about the whole site.", 400, "BAD_REQUEST");
       if (decision === "problem" && !issue) throw new ReviewError("Say what the problem is: pick an issue.", 400, "BAD_REQUEST");
-      return answer(await close("applied", note ?? said(decision), sql`, verdict=${decision}, issue=${issue}`));
+      const judged = await close("applied", note ?? said(decision), sql`, verdict=${decision}, issue=${issue}`);
+      if (dayOn() && row.site_id && by.kind === "person") await afterVerdict(tx, by.id, row.site_id as string, id);
+      return answer(judged);
     }
     if (isSiteAction(decision)) {
       if (!row.site_id) throw new ReviewError("This site is no longer in the library.", 409, "SITE_GONE");
