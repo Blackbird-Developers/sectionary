@@ -87,7 +87,9 @@ export function acceptanceReport(suite: string, { log = console.log, logError = 
 
 const text = (detail: unknown): string => (typeof detail === "string" ? detail : (JSON.stringify(detail) ?? String(detail)));
 const oneLine = (message: string) => message.split("\n").map((line) => line.trim()).filter(Boolean).join(" / ").slice(0, 300);
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s+/g, " ");
+// One cell of a markdown table: a "\" goes in front of each "|", which would end the cell, and of each "\", so the text's
+// own backslashes show as written.
+const cell = (s: string) => s.replace(/[\\|]/g, "\\$&").replace(/\s+/g, " ");
 // GitHub's workflow commands (the escapes @actions/core uses): a message may hold any text once "%", CR and LF are
 // escaped; a property, like the title, also escapes ":" and ",".
 const data = (s: string) => s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");

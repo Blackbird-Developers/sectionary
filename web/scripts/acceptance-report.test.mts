@@ -56,10 +56,20 @@ test("on GitHub Actions each failure is an annotation titled with its part, and 
     const r = report({ GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: summary });
     r.startPart("20. a whole site: hide, bring back");
     r.check("50% of the blocks | hidden", false, "line one\nline two");
+    r.check(String.raw`a \| in a name`, false);
     assert.equal(r.finish(), 1);
     assert.ok(r.lines.includes("::error title=review acceptance%2C part 20. a whole site%3A hide%2C bring back::50%25 of the blocks | hidden  (line one%0Aline two)"), r.lines.join("\n"));
-    assert.equal(readFileSync(summary, "utf8"),
-      "### review acceptance: 1 check(s) failed\n\n| Part | Failed check |\n|---|---|\n| 20. a whole site: hide, bring back | 50% of the blocks \\| hidden |\n\n");
+    // In the table both "\" and "|" are escaped, so the second name shows as written.
+    assert.equal(readFileSync(summary, "utf8"), [
+      "### review acceptance: 2 check(s) failed",
+      "",
+      "| Part | Failed check |",
+      "|---|---|",
+      String.raw`| 20. a whole site: hide, bring back | 50% of the blocks \| hidden |`,
+      String.raw`| 20. a whole site: hide, bring back | a \\\| in a name |`,
+      "",
+      "",
+    ].join("\n"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
