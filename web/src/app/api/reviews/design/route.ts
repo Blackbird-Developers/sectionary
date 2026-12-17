@@ -15,10 +15,11 @@ const NO_STORE = { "cache-control": "no-store" };
  */
 export async function GET(request: Request) {
   try {
-    if (!(await staffFor(request))) return notStaff();
+    const staff = await staffFor(request);
+    if (!staff) return notStaff();
     const q = new URL(request.url).searchParams;
-    if (q.get("anchors")) return Response.json({ anchors: await designAnchors() }, { headers: NO_STORE });
-    const state = await designStateOf(q.get("host") ?? "");
+    if (q.get("anchors")) return Response.json({ anchors: await designAnchors(staff.id) }, { headers: NO_STORE });
+    const state = await designStateOf(q.get("host") ?? "", staff.id);
     return state ? Response.json(state, { headers: NO_STORE }) : Response.json({ error: "Site not found", code: "NOT_FOUND" }, { status: 404, headers: NO_STORE });
   } catch (error) { return apiError(error); }
 }
@@ -42,7 +43,7 @@ export async function POST(request: Request) {
       case "rate": return Response.json(await rateSite(by, input), { status: 201, headers: NO_STORE });
       case "undo": return Response.json(await undoDesign(by, String(input.id ?? "")), { headers: NO_STORE });
       case "pick": return Response.json(await pickBlock(by, input.blockId, input.pick), { headers: NO_STORE });
-      case "anchor": return Response.json({ state: await setAnchor(input.host, input.anchor) }, { headers: NO_STORE });
+      case "anchor": return Response.json({ state: await setAnchor(staff.id, input.host, input.anchor) }, { headers: NO_STORE });
       case "dismiss": await dismissSuggestion(String(input.id ?? "")); return Response.json({ ok: true }, { headers: NO_STORE });
       default: return Response.json({ error: "action must be rate, undo, pick, anchor or dismiss", code: "BAD_REQUEST" }, { status: 400, headers: NO_STORE });
     }
