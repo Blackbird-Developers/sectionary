@@ -19,7 +19,9 @@ CREATE TABLE review_people (
   sees_team boolean NOT NULL DEFAULT false,
   stores_a_day smallint NOT NULL DEFAULT 2 CHECK (stores_a_day BETWEEN 0 AND 50),
   -- Who this is on the task board, set by a person. Without it the day waits as "needs attention": never guessed from a name.
-  board_member text
+  board_member text,
+  -- Whoever settles gives no ratings of their own: a store they rated would have nobody left to settle it.
+  CHECK (NOT (can_settle AND can_design))
 );
 
 CREATE TABLE review_tasks (

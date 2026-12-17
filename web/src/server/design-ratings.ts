@@ -21,7 +21,7 @@ type Person = { kind: "person"; id: string; label: string };
 /** The stores of the calibration: the first CALIBRATION_STORES ever rated, which two people rate apart. */
 const CALIBRATION = (sql: Sql) => sql`(SELECT site_id FROM (SELECT site_id, min(created_at) AS first FROM design_ratings
   WHERE kind='rating' AND status='active' AND site_id IS NOT NULL GROUP BY site_id ORDER BY first, site_id LIMIT ${CALIBRATION_STORES}) c)`;
-const RATED_BY = (sql: Sql, reviewerId: string) => sql`EXISTS (SELECT 1 FROM design_ratings mr WHERE mr.site_id=s.id AND mr.kind='rating' AND mr.status='active' AND mr.reviewer_id=${reviewerId})`;
+const RATED_BY = (sql: Parameters<typeof MAY_SETTLE>[0], reviewerId: string) => sql`EXISTS (SELECT 1 FROM design_ratings mr WHERE mr.site_id=s.id AND mr.kind='rating' AND mr.status='active' AND mr.reviewer_id=${reviewerId})`;
 /**
  * A store with one rating so far, which this person is to rate without knowing it: a store of the calibration, or a 4
  * (every 4 gets a second opinion). Whatever pile or address it is asked for by, its tier is kept from them until they have.
@@ -36,8 +36,14 @@ export async function rateSite(by: Person, input: Record<string, unknown>): Prom
   const sql = database();
   const out = await sql.begin(async (tx) => {
     // With My day on, a disagreement is settled only by someone chosen for it, from whichever pile they come.
-    if (dayOn() && input.settle === true && !(await tx`SELECT ${MAY_SETTLE(tx, by.id)} AS may`)[0].may) {
-      throw new DesignError("Only the person chosen to settle disagreements can settle this store.", 403, "NOT_SETTLER");
+    // That person gives no ratings of their own, or a store they rated would have nobody left to settle it.
+    if (dayOn()) {
+      const [{ settler }] = await tx`SELECT ${MAY_SETTLE(tx, by.id)} AS settler`;
+      if (input.settle === true && !settler) throw new DesignError("Only the person chosen to settle disagreements can settle this store.", 403, "NOT_SETTLER");
+      const [store] = settler ? await tx`SELECT s.design_settle, ${RATED_BY(tx, by.id)} AS mine FROM sites s WHERE s.host=${hostOf(String(input.host ?? ""))} FOR UPDATE` : [];
+      if (store && !store.mine && !(input.settle === true && store.design_settle)) {
+        throw new DesignError("You settle disagreements, so you do not rate stores yourself.", 403, "SETTLER_ONLY");
+      }
     }
     const rated = await rateIn(tx, by, input);
     if (dayOn()) {
@@ -92,12 +98,14 @@ export const DESIGN_QUEUE_SOURCES: readonly DesignQueueSource[] = ["rate", "seco
 
 /** The stores in each pile, for one reviewer, with the order the pile is worked in. */
 function pileOf(sql: Sql, source: DesignQueueSource, me: string) {
+  // Whoever settles disagreements is given nothing to rate (rateSite).
+  const rates = dayOn() ? sql`NOT ${MAY_SETTLE(sql, me)}` : sql`true`;
   switch (source) {
     // Unrated stores with the most traffic first, so the stores users see most are rated first.
-    case "rate": return { where: sql`s.design_tier IS NULL AND ${RATEABLE(sql)} AND NOT ${RATED_BY(sql, me)}`, order: sql`s.rank ASC NULLS LAST, s.host` };
+    case "rate": return { where: sql`s.design_tier IS NULL AND ${RATEABLE(sql)} AND NOT ${RATED_BY(sql, me)} AND ${rates}`, order: sql`s.rank ASC NULLS LAST, s.host` };
     // One rating so far, not yours: a store of the calibration, or a 4 (every 4 gets a second opinion).
     case "second": return {
-      where: sql`${KEPT_APART(sql, me)} AND ${RATEABLE(sql)}`,
+      where: sql`${KEPT_APART(sql, me)} AND ${RATEABLE(sql)} AND ${rates}`,
       order: sql`s.design_rated_at ASC, s.host`,
     };
     // Two people disagreed: a third one settles it, never either of them (rateIn refuses it too).

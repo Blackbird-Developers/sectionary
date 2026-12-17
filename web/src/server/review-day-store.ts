@@ -232,6 +232,9 @@ export async function personOf(sql: Sql, userId: string): Promise<{ seesTeam: bo
   return p ? { seesTeam: p.sees_team as boolean } : null;
 }
 
+/** The calibration report compares people by name: with My day on it is for those who may see the team's day, otherwise for all staff as before. */
+export const seesReport = async (sql: Sql, userId: string) => !dayOn() || Boolean((await personOf(sql, userId))?.seesTeam);
+
 const syncOf = (r: Record<string, unknown> | undefined): DaySync =>
   !boardOn() ? "off" : !r ? "none" : r.problem === "no-member" || (r.attempts as number) >= 5 ? "attention" : (r.sent_version as number) >= (r.version as number) ? "sent" : "waiting";
 

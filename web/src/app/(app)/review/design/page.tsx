@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { currentUser } from "@/server/auth";
-import { dayOn } from "@/server/review-day-store";
+import { database } from "@/server/db";
+import { dayOn, seesReport } from "@/server/review-day-store";
 import { ReviewFrame } from "@/components/review-frame";
 import { DesignRateQueue } from "@/components/design-rate-queue";
 
@@ -18,7 +19,7 @@ export default async function DesignReviewPage({ searchParams }: { searchParams:
   const task = dayOn() && q.task && q.host ? { id: q.task, host: q.host, source } : undefined;
   return (
     <ReviewFrame area="design">
-      <DesignRateQueue key={task?.id} task={task} />
+      <DesignRateQueue key={task?.id} task={task} report={await seesReport(database(), user.id)} />
     </ReviewFrame>
   );
 }

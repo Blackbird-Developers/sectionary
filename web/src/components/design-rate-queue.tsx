@@ -96,7 +96,7 @@ const keyOf = (e: DesignQueueItem) => e.store.host;
 const tierChip = (tier: DesignTier) => `${tier} · ${tierLabel(tier)}`;
 
 /** `task`: opened from My day on one store, with its timer (components/review-day.tsx). */
-export function DesignRateQueue({ task }: { task?: { id: string; host: string; source: DesignQueueSource } }) {
+export function DesignRateQueue({ task, report = true }: { task?: { id: string; host: string; source: DesignQueueSource }; report?: boolean }) {
   const [view, setView] = useState<"pile" | "report">("pile");
   const [source, setSource] = useState<DesignQueueSource>(task?.source ?? "rate");
   const [host, setHost] = useState(task?.host ?? "");
@@ -219,7 +219,7 @@ export function DesignRateQueue({ task }: { task?: { id: string; host: string; s
           }}
           label="Design piles"
         />
-        <button
+        {report && <button
           type="button"
           aria-pressed={view === "report"}
           onClick={() => setView("report")}
@@ -229,7 +229,7 @@ export function DesignRateQueue({ task }: { task?: { id: string; host: string; s
           )}
         >
           Calibration report
-        </button>
+        </button>}
       </div>
 
       {view === "report" ? (

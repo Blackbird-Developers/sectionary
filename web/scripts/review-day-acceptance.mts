@@ -15,6 +15,7 @@ type Who = { cookie: string; id: string };
 try {
   const day = await import("@/app/api/reviews/day/route");
   const design = await import("@/app/api/reviews/design/route");
+  const report = await import("@/app/api/reviews/design/report/route");
   const queue = await import("@/app/api/reviews/design/queue/route");
   const sites = await import("@/app/api/reviews/sites/route");
   const site = await import("@/app/api/reviews/sites/[id]/route");
@@ -108,6 +109,10 @@ try {
   }
   const leadPile = await read(await queue.GET(req(lead, `/api/reviews/design/queue?source=settle&host=${host}`)));
   check("a third person not chosen to settle cannot, and is not shown it", (await rate(lead, host, 3, { settle: true })).status === 403 && leadPile.body.items.length === 0);
+  const rateable = (await read(await queue.GET(req(jo, "/api/reviews/design/queue?source=rate")))).body.items.length;
+  check("whoever settles is given nothing to rate and cannot rate", rateable === 0 && (await rate(jo, t2.host, 3)).status === 403 && (await rate(jo, t2.host, 3, { settle: true })).status === 403);
+  const sees = async (who: Who) => (await report.GET(req(who, "/api/reviews/design/report"))).status;
+  check("the calibration report is only for those who see the team", same([await sees(alex), await sees(sam), await sees(jo), await sees(lead)], [404, 404, 404, 200]));
   const settled = await rate(jo, host, 3, { settle: true });
   check("Jo settles it at 3", settled.status === 201 && settled.body.state.tier === 3 && settled.body.state.settle === false, settled.body);
   const t = await team();
@@ -199,7 +204,7 @@ try {
   const was = await count();
   const [last] = await q<{ host: string }>("SELECT s.host FROM sites s WHERE EXISTS (SELECT 1 FROM pages p WHERE p.site_id=s.id AND p.live_capture_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id) ORDER BY s.host DESC LIMIT 1");
   await judge(alex, last.host);
-  check("anything but \"on\" is off: no page, no answer, nothing written, and reviews work as before", (await day.GET(req(alex, "/api/reviews/day"))).status === 404 && (await rate(alex, last.host, 2)).status === 201 && (await count()) === was);
+  check("anything but \"on\" is off: no page, no answer, nothing written, and reviews work as before", (await day.GET(req(alex, "/api/reviews/day"))).status === 404 && (await rate(alex, last.host, 2)).status === 201 && (await report.GET(req(alex, "/api/reviews/design/report"))).status === 200 && (await count()) === was);
 } catch (error) {
   console.error(error);
   failed++;
