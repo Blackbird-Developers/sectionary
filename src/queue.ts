@@ -223,6 +223,16 @@ export class Queue {
     return Number(res.changes);
   }
 
+  /** Deletes these stores and their pages from the queue (a blocked store, src/forget-blocked.ts). Returns how many went. */
+  forget(hosts: string[]): number {
+    let n = 0;
+    for (const host of hosts) {
+      n += Number(this.db.prepare(`delete from stores where host = ?`).run(host).changes);
+      this.db.prepare(`delete from pages where host = ?`).run(host);
+    }
+    return n;
+  }
+
   /** Every store the queue knows, in any state. */
   hosts(): string[] {
     return (this.db.prepare(`select host from stores`).all() as { host: string }[]).map((r) => r.host);
