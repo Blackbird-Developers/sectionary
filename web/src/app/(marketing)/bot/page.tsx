@@ -63,7 +63,7 @@ export default function BotPage() {
             It captures a few pages per store (home, one or two collections, one or two products, and a page where a new
             A/B test runs) at desktop and phone width, no more than one page per second. A capture loads each
             page once at each width, apart from the A/B test visits below. We may capture a store again later, to keep the
-            library current. It identifies itself in every request as{" "}
+            library current. We may also visit a store&rsquo;s home page once a week. It identifies itself in every request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
           </p>
           <p>
