@@ -1,8 +1,8 @@
 // My day's morning run, inside the app, like the review learner's (learner-daily.ts).
 //
 // Started by instrumentation.ts on every AWS server. Every half hour while the team is at work (atWork: weekdays from
-// 06:00 to 20:00 in Belgrade, days off for everyone left out) it makes the day's list. The first run of the day does the
-// work; the others only fill gaps, so a server that was down at six, or leave added at ten, puts itself right. Servers
+// 06:00 to 20:00 in Belgrade, the days off listed there left out) it makes the day's list. The first run of the day does the
+// work; the others only fill gaps, so a server that was down at six puts itself right. Servers
 // take turns on a lock, and a second one finds nothing left to give out.
 //
 // It also deletes review times past their 12 months, on any day. Off unless REVIEW_DAY is "on".
@@ -39,7 +39,7 @@ export async function runReviewDay(now = new Date()): Promise<void> {
     } catch (error) {
       console.error("[review day] old times could not be deleted:", (error as Error).message);
     }
-    if (!(await atWork(sql, now))) return;
+    if (!atWork(now)) return;
     const { date, given, carried } = await sql.begin((tx) => planDay(tx));
     if (given || carried) console.log(`[review day] ${date}: ${given} given out, ${carried} carried over`);
   } catch (error) {

@@ -32,7 +32,7 @@ export type MyDay = {
 
 export type TeamDay = {
   date: string;
-  people: { name: string; away: boolean; done: number; total: number; blocked: number; carried: number; seconds: number; untimed: number; sync: DaySync }[];
+  people: { name: string; done: number; total: number; blocked: number; carried: number; seconds: number; untimed: number; sync: DaySync }[];
   /** Different stores someone decided on, and what was decided. Never added together: one store can have all four. */
   stores: number;
   verdicts: number;

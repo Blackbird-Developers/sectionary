@@ -155,7 +155,7 @@ function Team({ stamp }: { stamp: string }) {
           <tbody className="divide-y">
             {team.people.map((p) => (
               <tr key={p.name}>
-                <th scope="row" className="px-3 py-2.5 text-left font-medium">{p.name}{p.away && <span className="ml-2 font-normal text-muted-foreground">Away</span>}</th>
+                <th scope="row" className="px-3 py-2.5 text-left font-medium">{p.name}</th>
                 <td className={cell}>{p.done} of {p.total}</td><td className={cell}>{p.blocked}</td><td className={cell}>{p.carried}</td><td className={cell}>{minutes(p.seconds)}</td><td className={cell}>{p.untimed}</td>
                 <td className="px-3 py-2.5">{SYNC[p.sync]}</td>
               </tr>

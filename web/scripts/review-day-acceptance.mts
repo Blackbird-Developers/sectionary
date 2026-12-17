@@ -199,46 +199,25 @@ try {
   await plan();
   check("and it is given out once someone is", (await team()).unassigned === 0 && open(await mine(jo), free.host).length === 1);
 
-  // ---------------------------------------------------------------- leave
+  // ---------------------------------------------------------------- leaving the team, and when it runs
   const byHand = async (text: string, params: unknown[] = []) => { await q("RESET ROLE"); const rows = await q<Record<string, unknown>>(text, params); await q("SET ROLE sectionary_app"); return rows; };
-  const today = "(now() AT TIME ZONE 'Europe/Belgrade')::date";
-  const leave = (who: Who | null) => byHand(`INSERT INTO review_leave (user_id, first_day, last_day) VALUES ($1, ${today}, ${today})`, [who?.id ?? null]);
-  const back = () => byHand("DELETE FROM review_leave");
   const atNine = new Date("2026-12-17T08:00:00Z"); // a Thursday, 09:00 in Belgrade
-  const [begun, fresh] = open(await mine(alex)).filter((x) => x.label === "Is this store worth having?");
-  await act(alex, begun.id, "start");
-  await act(alex, begun.id, "pause");
-  await leave(alex);
-  await leave(jo);
-  await byHand("UPDATE review_people SET can_sites=true, stores_a_day=1 WHERE user_id=$1", [sam.id]);
-  await runReviewDay(atNine);
-  const away = open(await mine(alex));
-  check("on leave, Alex keeps only what was started", away.some((x) => x.id === begun.id) && away.every((x) => x.seconds > 0 || x.id === begun.id) && !away.some((x) => x.id === fresh.id), away);
-  check("what Alex had not started goes to Sam", open(await mine(sam), fresh.host).some((x) => x.label === "Is this store worth having?"), { fresh, sam: (await mine(sam)).tasks });
-  check("with the settler away a disagreement waits for nobody else", open(await mine(jo)).length === 0 && (await team()).unassigned === 1 && (await team()).people.filter((p) => p.away).length === 2, await team());
-  await runReviewDay(atNine);
-  check("run again while they are away, nothing more is made", (await team()).unassigned === 1 && (await q("SELECT 1 FROM review_tasks WHERE kind='settle' AND status='open'")).length === 1);
-  await q(`UPDATE review_tasks SET work_date=work_date-1, first_date=first_date-1 WHERE id=$1`, [begun.id]);
-  await plan();
-  check("an unfinished task is not carried through leave", (await q<{ late: boolean }>(`SELECT work_date < ${today} AS late FROM review_tasks WHERE id=$1`, [begun.id]))[0].late);
-  await back();
-  await runReviewDay(atNine);
-  check("back at work, Alex finds it waiting and Jo gets the disagreement", open(await mine(alex)).some((x) => x.id === begun.id && x.since !== null) && open(await mine(jo), free.host).length === 1);
-
-  // ---------------------------------------------------------------- when it runs
-  const works = async (...at: string[]) => Promise.all(at.map((x) => atWork(sql, new Date(x))));
-  check("winter: from 06:00 to 20:00 in Belgrade", same(await works("2026-12-17T04:59:00Z", "2026-12-17T05:00:00Z", "2026-12-17T18:59:00Z", "2026-12-17T19:00:00Z"), [false, true, true, false]));
-  check("summer: the same hours there", same(await works("2026-07-16T03:59:00Z", "2026-07-16T04:00:00Z", "2026-07-16T17:59:00Z", "2026-07-16T18:00:00Z"), [false, true, true, false]));
-  check("not at the weekend", same(await works("2026-12-19T09:00:00Z", "2026-12-20T09:00:00Z", "2026-12-21T09:00:00Z"), [false, false, true]));
-  await byHand("INSERT INTO review_leave (user_id, first_day, last_day) VALUES (NULL, '2026-12-17', '2026-12-17')");
   const events = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM review_task_events"))[0].n;
-  await byHand("UPDATE review_people SET stores_a_day=3 WHERE user_id=$1", [sam.id]);
-  const quietDay = await events();
+  const held = open(await mine(alex)).filter((x) => x.label === "Is this store worth having?");
+  await byHand("UPDATE review_people SET active=false WHERE user_id=$1", [alex.id]);
+  await byHand("UPDATE review_people SET can_sites=true WHERE user_id=$1", [sam.id]);
+  const before17 = await events();
+  for (const off of ["2026-12-19", "2026-12-25", "2026-12-28", "2027-01-01", "2027-01-04"]) await runReviewDay(new Date(`${off}T09:00:00Z`));
+  check("on a weekend or a day off no list is made", (await events()) === before17);
   await runReviewDay(atNine);
-  check("nor on a day off for everyone", !(await atWork(sql, atNine)) && (await events()) === quietDay);
-  await back();
+  check("what someone who left the team had goes to others", held.length > 0 && (await q("SELECT 1 FROM review_tasks WHERE user_id=$1 AND status IN ('open', 'blocked')", [alex.id])).length === 0 && open(await mine(sam)).some((x) => held.some((h) => h.host === x.host)), { held, sam: (await mine(sam)).tasks });
+  await byHand("UPDATE review_people SET active=true WHERE user_id=$1", [alex.id]);
   await runReviewDay(atNine);
-  check("the next look at work fills the gap", (await events()) > quietDay);
+  const works = (...at: string[]) => at.map((x) => atWork(new Date(x)));
+  check("winter: from 06:00 to 20:00 in Belgrade", same(works("2026-12-17T04:59:00Z", "2026-12-17T05:00:00Z", "2026-12-17T18:59:00Z", "2026-12-17T19:00:00Z"), [false, true, true, false]));
+  check("summer: the same hours there", same(works("2026-07-16T03:59:00Z", "2026-07-16T04:00:00Z", "2026-07-16T17:59:00Z", "2026-07-16T18:00:00Z"), [false, true, true, false]));
+  const dates = Array.from({ length: 16 }, (_, i) => new Date(Date.UTC(2026, 11, 21 + i, 9)));
+  check("from 21 December to 5 January it runs on 21 to 24 and 29 to 31 December, and from 5 January", same(dates.filter((d) => atWork(d)).map((d) => d.toISOString().slice(5, 10)), ["12-21", "12-22", "12-23", "12-24", "12-29", "12-30", "12-31", "01-05"]), dates.filter((d) => atWork(d)));
 
   // ---------------------------------------------------------------- times past 12 months
   const times = async () => (await q<{ n: number }>("SELECT count(*)::int AS n FROM review_time"))[0].n;

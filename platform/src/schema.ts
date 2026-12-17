@@ -380,9 +380,6 @@ export const reviewPeople = pgTable("review_people", {
   canSites: boolean("can_sites").notNull().default(false), canDesign: boolean("can_design").notNull().default(false), canSettle: boolean("can_settle").notNull().default(false),
   seesTeam: boolean("sees_team").notNull().default(false), storesADay: smallint("stores_a_day").notNull().default(2), boardMember: text("board_member"),
 }, (t) => [check("review_people_check", sql`NOT (${t.canSettle} AND ${t.canDesign})`)]);
-export const reviewLeave = pgTable("review_leave", {
-  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }), firstDay: date("first_day").notNull(), lastDay: date("last_day").notNull(),
-}, (t) => [check("review_leave_check", sql`${t.lastDay} >= ${t.firstDay}`), index("review_leave_days_idx").on(t.lastDay, t.firstDay)]);
 export const reviewTasks = pgTable("review_tasks", {
   id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
   // 'site' | 'design' | 'second' | 'settle'; status 'open' | 'blocked' | 'done' | 'replaced'.
