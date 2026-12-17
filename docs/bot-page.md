@@ -11,8 +11,9 @@ one or two collections, one or two products, and a page where a new A/B test
 runs) at desktop and phone width, no
 more than one page per second. A capture loads each page once at each
 width, apart from the A/B test visits below. We may capture a store again
-later, to keep the library current. We may also visit a store's home page once a
-week. It identifies itself in every request as
+later, to keep the library current. We may also check a store's public home page
+weekly to track changes in its content and design. If a check fails, we may
+retry it. It identifies itself in every request as
 `SectionaryBot/<version>` with a link to this page.
 
 When our staff find a store's pages too few, it may take up to ten more in one

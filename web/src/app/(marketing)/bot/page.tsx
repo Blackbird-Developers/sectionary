@@ -17,6 +17,7 @@ const ROBOTS = "User-agent: SectionaryBot\nDisallow: /";
 
 const DOES = [
   "Visits public pages the way a browser does, and may capture a store again later",
+  "May check a store's public home page weekly to track changes in its content and design, and retry a check that fails",
   "A few pages per store: home, a collection or two, a product or two, and a page where a new A/B test runs; up to ten more when our staff ask for them",
   "Desktop and phone width, one page per second at most",
   "Names itself in every request as SectionaryBot/<version>",
@@ -63,7 +64,8 @@ export default function BotPage() {
             It captures a few pages per store (home, one or two collections, one or two products, and a page where a new
             A/B test runs) at desktop and phone width, no more than one page per second. A capture loads each
             page once at each width, apart from the A/B test visits below. We may capture a store again later, to keep the
-            library current. We may also visit a store&rsquo;s home page once a week. It identifies itself in every request as{" "}
+            library current. We may also check a store&rsquo;s public home page weekly to track changes in its content
+            and design. If a check fails, we may retry it. It identifies itself in every request as{" "}
             <code>SectionaryBot/&lt;version&gt;</code> with a link to this page.
           </p>
           <p>
