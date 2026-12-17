@@ -63,6 +63,10 @@ export const VERDICT = (sql: Sql, alias = "s") => sql`(SELECT r.verdict FROM sit
 export const RATEABLE = (sql: Sql, alias = "s") => sql`coalesce(${VERDICT(sql, alias)}, 'valuable')='valuable'
   AND EXISTS (SELECT 1 FROM pages lp WHERE lp.site_id=${sql(alias)}.id AND lp.live_capture_id IS NOT NULL)`;
 
+/** Whether this person is one of those who disagree on store `s`: their latest rating is an opinion, not a settlement. Someone who settled it once may settle it again. */
+export const DISAGREES = (sql: Sql, userId: string) => sql`coalesce((SELECT NOT r.settles FROM design_ratings r WHERE r.site_id=s.id AND r.kind='rating' AND r.status='active' AND r.reviewer_id=${userId}
+  ORDER BY r.created_at DESC LIMIT 1), false)`;
+
 /** Work out the store's tier again from the ratings that stand, and write it on the store. `clearCheck`: a new rating answers "check again". */
 async function settleStore(tx: Sql, siteId: string, clearCheck: boolean): Promise<Record<string, unknown>> {
   const rows = await tx`SELECT coalesce(reviewer_id::text, reviewer_label) AS reviewer, tier, strengths, settles, created_at
@@ -85,12 +89,13 @@ async function othersOf(sql: Sql, siteId: string, me: string): Promise<DesignRat
 }
 
 /**
- * A person rates a store's design, in a transaction. `settle` makes it the rating that decides a store
- * two raters were two tiers or more apart on (the Settle pile). The captures it was made from are the
+ * A person rates a store's design, in a transaction. While two raters are two tiers or more apart, the rating of
+ * anyone who is not one of them decides it, from whichever pile it is made: otherwise a third person could join the
+ * disagreement and leave nobody to settle it. `chosen`: they were chosen to settle, and may even if they rated it. The captures it was made from are the
  * store's live ones now. A suggestion an agent made for the store is confirmed when the tier is the
  * same, and dismissed when it is not.
  */
-export async function rateIn(tx: Sql, by: Person, input: Record<string, unknown>): Promise<RateOutcome> {
+export async function rateIn(tx: Sql, by: Person, input: Record<string, unknown>, chosen = false): Promise<RateOutcome> {
   const host = hostOf(input.host);
   const clean = cleanRating(input);
   if ("error" in clean) throw new DesignError(clean.error, 400, "BAD_REQUEST");
@@ -102,10 +107,10 @@ export async function rateIn(tx: Sql, by: Person, input: Record<string, unknown>
   const captures = await tx`SELECT live_capture_id AS id FROM pages WHERE site_id=${site.id} AND live_capture_id IS NOT NULL ORDER BY type, url`;
   if (!captures.length) throw new DesignError("No page of this store is live yet: there is nothing to rate.", 409, "NOT_RATEABLE");
   // Two people are two tiers apart: a third one decides. Neither of them may, by settling it or by rating again to agree.
-  if (site.design_settle && (await tx`SELECT 1 FROM design_ratings WHERE site_id=${site.id} AND kind='rating' AND status='active' AND reviewer_id=${by.id} LIMIT 1`).length) {
+  if (site.design_settle && !chosen && (await tx`SELECT ${DISAGREES(tx, by.id)} AS side FROM sites s WHERE s.id=${site.id}`)[0].side) {
     throw new DesignError("You are one of the people who disagree on this store: someone else settles it.", 403, "OWN_DISAGREEMENT");
   }
-  const settles = input.settle === true && Boolean(site.design_settle);
+  const settles = Boolean(site.design_settle);
   const [row] = await tx`INSERT INTO design_ratings (subject, site_id, host, kind, reviewer_kind, reviewer_id, reviewer_label, tier, strengths, weaknesses, note, capture_ids, settles)
     VALUES ('site', ${site.id}, ${site.host}, 'rating', 'person', ${by.id}, ${by.label}, ${clean.tier}, ${arrayOf(clean.strengths)}::text[], ${arrayOf(clean.weaknesses)}::text[], ${clean.note},
       ${arrayOf(captures.map((c) => c.id as string))}::uuid[], ${settles}) RETURNING *`;

@@ -54,13 +54,14 @@ async function stopClock(tx: Sql, userId: string, taskId?: string): Promise<void
 
 /**
  * Who takes a design task on this store: someone who may, has no say on it yet, and has the least open. `first` goes
- * to them when they can. Null: nobody can, and it waits.
+ * to them when they can. Null: nobody can, and it waits. A disagreement goes to a person chosen to settle them even when
+ * they rated the store before they were chosen, if there is no other: it would wait for good.
  */
 async function personFor(tx: Sql, siteId: string, kind: "design" | "second" | "settle", first: string | null): Promise<string | null> {
+  const rated = tx`EXISTS (SELECT 1 FROM design_ratings r WHERE r.site_id=${siteId} AND r.kind='rating' AND r.status='active' AND NOT r.settles AND r.reviewer_id=p.user_id)`;
   const [p] = await tx`SELECT p.user_id FROM review_people p JOIN users u ON u.id=p.user_id
-    WHERE p.active AND u.is_staff AND ${kind === "settle" ? tx`p.can_settle` : tx`p.can_design`}
-      AND NOT EXISTS (SELECT 1 FROM design_ratings r WHERE r.site_id=${siteId} AND r.kind='rating' AND r.status='active' AND r.reviewer_id=p.user_id)
-    ORDER BY (p.user_id IS NOT DISTINCT FROM ${first}::uuid) DESC, (SELECT count(*) FROM review_tasks t WHERE t.user_id=p.user_id AND ${OPEN(tx)}), u.email LIMIT 1`;
+    WHERE p.active AND u.is_staff AND ${kind === "settle" ? tx`p.can_settle` : tx`p.can_design AND NOT ${rated}`}
+    ORDER BY ${rated}, (p.user_id IS NOT DISTINCT FROM ${first}::uuid) DESC, (SELECT count(*) FROM review_tasks t WHERE t.user_id=p.user_id AND ${OPEN(tx)}), u.email LIMIT 1`;
   return (p?.user_id as string | undefined) ?? null;
 }
 
@@ -78,8 +79,9 @@ async function replace(tx: Sql, siteId: string, kinds: readonly DayTaskKind[], w
 /**
  * The one design task a store needs now, from how it stands, given to someone if nobody has it. A store judged of value is
  * rated; one of the calibration, or a 4, is rated again by someone else; two people two tiers apart are settled by a third.
+ * Answers the settlement it just gave someone, for them to be told (review-day-notice.ts).
  */
-async function nextFor(tx: Sql, siteId: string, first: string | null): Promise<void> {
+async function nextFor(tx: Sql, siteId: string, first: string | null): Promise<string | null> {
   const [s] = await tx`SELECT s.design_tier, s.design_raters, s.design_settle, ${VERDICT(tx)} AS verdict, ${RATEABLE(tx)} AS rateable,
       s.id IN (SELECT site_id FROM (SELECT site_id, min(created_at) AS at FROM design_ratings WHERE kind='rating' AND status='active' AND site_id IS NOT NULL
         GROUP BY site_id ORDER BY at, site_id LIMIT ${CALIBRATION_STORES}) c) AS calibration
@@ -89,16 +91,17 @@ async function nextFor(tx: Sql, siteId: string, first: string | null): Promise<v
     : s.design_raters === 1 && (s.design_tier === 4 || s.calibration) ? "second"
     : s.design_raters === 0 && s.verdict === "valuable" ? "design" : null;
   await replace(tx, siteId, (["design", "second", "settle"] as const).filter((k) => k !== need), "No longer needed");
-  if (!need) return;
+  if (!need) return null;
   const [has] = await tx`SELECT t.id, t.user_id FROM review_tasks t WHERE t.site_id=${siteId} AND t.kind=${need} AND ${OPEN(tx)}`;
-  if (has?.user_id) return;
+  if (has?.user_id) return null;
   const who = await personFor(tx, siteId, need, first);
-  if (has && !who) return;
+  if (has && !who) return null;
   const [t] = has
     ? await tx`UPDATE review_tasks SET user_id=${who}, work_date=${TODAY(tx)} WHERE id=${has.id} RETURNING id, work_date::text AS day`
     : await tx`INSERT INTO review_tasks (user_id, kind, site_id, work_date, first_date) VALUES (${who}, ${need}, ${siteId}, ${TODAY(tx)}, ${TODAY(tx)}) RETURNING id, work_date::text AS day`;
   if (who) await log(tx, t.id as string, who, "given");
   await touch(tx, who, dateOf(t));
+  return who && need === "settle" ? (t.id as string) : null;
 }
 
 /** A decision was saved: close the task it answers, credited to whoever decided, and work out what the store needs next. */
@@ -131,12 +134,15 @@ export async function afterVerdict(tx: Sql, by: string, siteId: string, reviewId
   await nextFor(tx, siteId, by);
 }
 
-/** A person rated a store, in the transaction that saves it (which holds the store's row). Rating it again later is a change, not another review. */
-export async function afterRating(tx: Sql, by: string, siteId: string, rating: { id: string; settles: boolean }): Promise<void> {
+/**
+ * A person rated a store, in the transaction that saves it (which holds the store's row). Rating it again later is a change,
+ * not another review, unless it settles a disagreement. Answers the settlement this led to, if it was given to someone.
+ */
+export async function afterRating(tx: Sql, by: string, siteId: string, rating: { id: string; settles: boolean }): Promise<string | null> {
   const [had] = await tx`SELECT count(*) FILTER (WHERE reviewer_id=${by})::int AS mine, count(DISTINCT reviewer_id)::int AS others
     FROM design_ratings WHERE site_id=${siteId} AND kind='rating' AND status='active' AND id<>${rating.id}`;
-  if (!had.mine) await decided(tx, by, siteId, rating.settles ? "settle" : had.others ? "second" : "design", rating.id);
-  await nextFor(tx, siteId, by);
+  if (rating.settles || !had.mine) await decided(tx, by, siteId, rating.settles ? "settle" : had.others ? "second" : "design", rating.id);
+  return nextFor(tx, siteId, by);
 }
 
 /** A decision was taken back: its task opens again for the same person today, its time kept, and what followed from it is worked out again. */
@@ -156,11 +162,12 @@ export async function afterUndo(tx: Sql, by: string, siteId: string, decisionId:
 
 /**
  * Today's list: what is unfinished comes first, then second opinions and settlements, then new stores up to each
- * person's number, best ranked first. Run again it only fills gaps. Answers how many tasks it gave out.
+ * person's number, best ranked first. Run again it only fills gaps. Answers how many tasks it gave out, and which
+ * settlements, for those they went to to be told.
  *
  * Someone who no longer takes part keeps nothing: what they had goes to others.
  */
-export async function planDay(tx: Sql): Promise<{ date: string; given: number; carried: number }> {
+export async function planDay(tx: Sql): Promise<{ date: string; given: number; carried: number; settle: string[] }> {
   await tx`SELECT pg_advisory_xact_lock(hashtext('review-day'))`;
   const [{ date }] = await tx`SELECT ${TODAY(tx)}::text AS date`;
   // Every store this may touch, then every task, held from the start and in one order: a decision saved meanwhile waits its turn.
@@ -180,7 +187,11 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
   const start = await given();
   // Stores part way through, longest waiting first. nextFor gives out what nobody has.
   const partWay = stores.length ? await tx`SELECT s.id FROM sites s WHERE s.id IN ${tx(stores.map((s) => s.id as string))} ORDER BY s.design_rated_at, s.host` : [];
-  for (const s of partWay) await nextFor(tx, s.id as string, null);
+  const settle: string[] = [];
+  for (const s of partWay) {
+    const gave = await nextFor(tx, s.id as string, null);
+    if (gave) settle.push(gave);
+  }
   const people = await tx`SELECT p.user_id, p.stores_a_day - (SELECT count(*)::int FROM review_tasks t WHERE t.user_id=p.user_id AND t.kind='site' AND t.work_date=${date} AND t.status<>'replaced') AS room
     FROM review_people p JOIN users u ON u.id=p.user_id WHERE p.active AND p.can_sites AND u.is_staff ORDER BY u.email`;
   for (let round = 0; people.some((p) => (p.room as number) > round); round++) {
@@ -191,12 +202,12 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
           AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id AND r.page_url IS NULL AND r.status<>'rejected')
           AND NOT EXISTS (SELECT 1 FROM review_tasks t WHERE t.site_id=s.id AND t.kind='site' AND ${OPEN(tx)})
         ORDER BY s.rank NULLS LAST, s.host LIMIT 1 ON CONFLICT DO NOTHING RETURNING id`;
-      if (!t) return { date: date as string, given: (await given()) - start, carried: before.length };
+      if (!t) return { date: date as string, given: (await given()) - start, carried: before.length, settle };
       await log(tx, t.id as string, p.user_id as string, "given");
       await touch(tx, p.user_id as string, date as string);
     }
   }
-  return { date: date as string, given: (await given()) - start, carried: before.length };
+  return { date: date as string, given: (await given()) - start, carried: before.length, settle };
 }
 
 /** Days nobody works, first and last included. Written here for now: leave and holidays are kept in another tool. */

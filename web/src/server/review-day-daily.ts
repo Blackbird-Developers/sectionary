@@ -8,6 +8,7 @@
 // It also deletes review times past their 12 months, on any day. Off unless REVIEW_DAY is "on".
 
 import { database } from "@/server/db";
+import { tellSettlers } from "@/server/review-day-notice";
 import { atWork, dayOn, forgetTimes, planDay } from "@/server/review-day-store";
 
 const TICK_MS = 30 * 60_000;
@@ -40,8 +41,9 @@ export async function runReviewDay(now = new Date()): Promise<void> {
       console.error("[review day] old times could not be deleted:", (error as Error).message);
     }
     if (!atWork(now)) return;
-    const { date, given, carried } = await sql.begin((tx) => planDay(tx));
+    const { date, given, carried, settle } = await sql.begin((tx) => planDay(tx));
     if (given || carried) console.log(`[review day] ${date}: ${given} given out, ${carried} carried over`);
+    await tellSettlers(settle);
   } catch (error) {
     console.error("[review day] today's list could not be made:", (error as Error).message);
   } finally {

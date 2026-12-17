@@ -92,6 +92,7 @@ type Result = { text: string; ratingId: string; seconds: number };
 type Entry = DesignQueueItem & { result?: Result };
 type Undo = { kind: "rating"; key: string; id: string } | { kind: "pick"; blockId: string; was: boolean; key: string };
 
+const WAITS = "Raters disagree on this store, so it waits for someone else to settle it.";
 const keyOf = (e: DesignQueueItem) => e.store.host;
 const tierChip = (tier: DesignTier) => `${tier} · ${tierLabel(tier)}`;
 
@@ -184,7 +185,7 @@ export function DesignRateQueue({ task, report = true }: { task?: { id: string; 
     try {
       if (last.kind === "rating") {
         const out = await designReviewApi.undo(last.id);
-        update(last.key, (e) => ({ ...e, result: undefined, mine: null, state: out.state ?? e.state }));
+        update(last.key, (e) => ({ ...e, result: undefined, mine: null, state: out.state ?? e.state, canSettle: out.state?.settle ?? e.canSettle }));
         setAt(Math.max(0, entries.findIndex((e) => keyOf(e) === last.key)));
         setTimes((t) => t.slice(0, -1));
       } else {
@@ -308,7 +309,7 @@ export function DesignRateQueue({ task, report = true }: { task?: { id: string; 
                     onRated={(out, seconds) => {
                       const key = keyOf(entry);
                       update(key, (e) => ({
-                        ...e, state: out.state, mine: out.rating, others: out.others, othersHidden: 0, suggestions: [],
+                        ...e, state: out.state, canSettle: false, mine: out.rating, others: out.others, othersHidden: 0, suggestions: [],
                         result: { text: `Rated ${tierChip(out.rating.tier!)}${out.rating.settles ? ", settled" : ""}`, ratingId: out.rating.id, seconds },
                       }));
                       setUndo((u) => [...u, { kind: "rating", key, id: out.rating.id }]);
@@ -432,17 +433,21 @@ function Rater({
   // The page shown, of the store's pages in the order a shopper meets them ([ and ] move).
   const pages = useMemo(() => inOrder(entry.pages), [entry.pages]);
   const [pageAt, setPageAt] = useState(0);
-  const settling = source === "settle" && entry.state.settle;
+  // Raters disagree: this reviewer's rating decides it, from any pile, or it waits for whoever may settle it.
+  const settling = entry.canSettle;
+  const waits = entry.state.settle && !settling;
   // A store you already rated (or, in Rated, one that has a tier) opens on its score, locked: it changes only after
   // "Change my score" (R). Not in Check again or Settle, where rating it again is what the pile is for.
   const rated = !settling && source !== "check" && (entry.mine?.tier != null || (source === "rated" && entry.state.tier !== null));
   const [again, setAgain] = useState(false);
-  const locked = rated && !again && !entry.result;
+  const locked = (waits || (rated && !again)) && !entry.result;
+  const whyLocked = waits ? WAITS : "Already rated. Press Change my score (R) to rate it again.";
   const rateAgain = useCallback(() => {
+    if (waits) return setHint(WAITS);
     setAgain(true);
     setHint(null);
     setPending(entry.mine?.tier ?? null);
-  }, [entry.mine]);
+  }, [entry.mine, waits]);
   const keepScore = useCallback(() => {
     setAgain(false);
     setHint(null);
@@ -526,10 +531,10 @@ function Rater({
     : null;
   const submit = useCallback(() => {
     if (busy || entry.result) return;
-    if (locked) return setHint("Already rated. Press Change my score (R) to rate it again.");
+    if (locked) return setHint(whyLocked);
     if (missing || pending === null) return setHint(`To submit: ${missing ?? "give the design a score from 1 to 4 (step 4)."}`);
     void rate(pending);
-  }, [busy, entry.result, locked, missing, pending, rate]);
+  }, [busy, entry.result, locked, whyLocked, missing, pending, rate]);
 
   // An area is a strength or a weak point, never both: ticking one takes the other off.
   const toggle = (value: string) => {
@@ -563,7 +568,7 @@ function Rater({
       if (key === "enter") return run(submit);
       if (locked) {
         if (key === "r") return run(rateAgain);
-        if (/^[1-4]$/.test(key)) return run(() => setHint("Already rated. Press Change my score (R) to rate it again."));
+        if (/^[1-4]$/.test(key)) return run(() => setHint(whyLocked));
       }
       if (/^[1-4]$/.test(key)) return run(() => !entry.result && choose(Number(key) as DesignTier));
       if (key === "z") return run(onUndo);
@@ -580,7 +585,7 @@ function Rater({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [submit, choose, pick, anchor, dismiss, onUndo, onMove, hovered, pending, entry.result, locked, rateAgain, pages.length, viewport, onViewport]);
+  }, [submit, choose, pick, anchor, dismiss, onUndo, onMove, hovered, pending, entry.result, locked, whyLocked, rateAgain, pages.length, viewport, onViewport]);
 
   const facts = [platformLabel(s.platform), s.theme, industryLabel(s.industry), s.rank != null ? `rank ${rankLabel(s.rank)}` : null].filter(Boolean).join(" · ");
   const guideTier = shownTier ?? pending;
@@ -746,7 +751,7 @@ function Rater({
               <span className="min-w-0 flex-1 text-pretty">{entry.result.text} in {entry.result.seconds} s.</span>
             </p>
           ) : locked ? (
-            <RatedCard entry={entry} onRateAgain={rateAgain} busy={busy} />
+            <RatedCard entry={entry} onRateAgain={waits ? undefined : rateAgain} busy={busy} />
           ) : (
             <>
               {again && (
@@ -792,7 +797,7 @@ function Rater({
 }
 
 /** A store already rated, opened again: its score, locked, and a way to change it. */
-function RatedCard({ entry, onRateAgain, busy }: { entry: Entry; onRateAgain: () => void; busy: boolean }) {
+function RatedCard({ entry, onRateAgain, busy }: { entry: Entry; /** Left out while raters disagree on it: someone else settles it. */ onRateAgain?: () => void; busy: boolean }) {
   const mine = entry.mine?.tier != null ? entry.mine : null;
   const tier = mine?.tier ?? entry.state.tier;
   if (tier == null) return null;
@@ -812,9 +817,9 @@ function RatedCard({ entry, onRateAgain, busy }: { entry: Entry; onRateAgain: ()
       {mine && mine.strengths.length > 0 && <p className="text-pretty"><span className="text-muted-foreground">Does well:</span> {mine.strengths.map(strengthLabel).join(", ")}</p>}
       {mine && mine.weaknesses.length > 0 && <p className="text-pretty"><span className="text-muted-foreground">Does badly:</span> {mine.weaknesses.map(strengthLabel).join(", ")}</p>}
       {mine?.note && <p className="text-pretty"><span className="text-muted-foreground">Why:</span> “{mine.note}”</p>}
-      <Button variant="outline" className="self-start" disabled={busy} onClick={onRateAgain}>
+      {onRateAgain && <Button variant="outline" className="self-start" disabled={busy} onClick={onRateAgain}>
         <Pencil /> {mine ? "Change my score" : "Add my score"} <Kbd>R</Kbd>
-      </Button>
+      </Button>}
     </div>
   );
 }
@@ -823,6 +828,7 @@ function RatedCard({ entry, onRateAgain, busy }: { entry: Entry; onRateAgain: ()
 function Standing({ entry, settling }: { entry: Entry; settling: boolean }) {
   const st = entry.state;
   const visible = entry.othersHidden === 0 || Boolean(entry.mine);
+  const waits = st.settle && !settling;
   return (
     <div className="flex flex-col gap-1.5">
       <p className="flex flex-wrap gap-1">
@@ -836,6 +842,7 @@ function Standing({ entry, settling }: { entry: Entry; settling: boolean }) {
         {st.anchor && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Anchor</span>}
       </p>
       {settling && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">Two raters were two tiers or more apart. Read their notes, look again, and rate it: your rating decides its tier until someone rates it again.</p>}
+      {waits && <p className="rounded-lg bg-amber-400/15 px-2.5 py-2 text-[12px] text-pretty">{entry.mine ? "You and another rater are two tiers or more apart. Someone else settles it: there is nothing more for you to do." : WAITS}</p>}
       {entry.othersHidden > 0 && !entry.mine && (
         <p className="text-[12px] text-pretty text-muted-foreground">
           {entry.othersHidden} other {entry.othersHidden === 1 ? "person has" : "people have"} rated it. Kept apart until you rate, so the two ratings can be compared.

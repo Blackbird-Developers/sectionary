@@ -2,7 +2,8 @@ import type { StoreDesignProfile } from "@/contracts/design";
 import { database, pgArray } from "@/server/db";
 import { latestPages, shotOf, toStore } from "@/server/sites";
 import { refreshWallSoon } from "@/server/wall";
-import { anchorIn, DesignError, dismissIn, hostOf, pickIn, RATEABLE, rateIn, suggestIn, toDesignRating, toDesignState, undoIn, VERDICT } from "@/server/design-store";
+import { anchorIn, DesignError, DISAGREES, dismissIn, hostOf, pickIn, RATEABLE, rateIn, suggestIn, toDesignRating, toDesignState, undoIn, VERDICT } from "@/server/design-store";
+import { tellSettlers } from "@/server/review-day-notice";
 import { afterRating, afterUndo, dayOn, MAY_SETTLE } from "@/server/review-day-store";
 import { agreement, ANCHORS_PER_TIER, CALIBRATION_STORES, DESIGN_TIERS, reviewerAgreement, type DesignTier } from "@/lib/design-rating";
 import { isSiteVerdict } from "@/lib/review-rules";
@@ -28,31 +29,38 @@ const RATED_BY = (sql: Parameters<typeof MAY_SETTLE>[0], reviewerId: string) => 
  */
 const KEPT_APART = (sql: Sql, me: string) => sql`(s.design_raters=1 AND NOT s.design_settle AND NOT ${RATED_BY(sql, me)} AND (s.design_tier=4 OR s.id IN ${CALIBRATION(sql)}))`;
 
+/** Whether this person may settle store `s`, if it needs settling: with My day on whoever was chosen for it, otherwise anyone but the people who disagree. */
+const CAN_SETTLE = (sql: Sql, me: string) => (dayOn() ? MAY_SETTLE(sql, me) : sql`NOT ${DISAGREES(sql, me)}`);
+
 /** How a store stands with everything that says what it was rated left out. */
 const withoutTier = (state: DesignState): DesignState => ({ ...state, tier: null, strengths: [], settle: false, ratedAt: null, anchor: false });
 
 /** A person rates a store (server/design-store.ts rateIn), and the wall is asked to pick up the new order. */
 export async function rateSite(by: Person, input: Record<string, unknown>): Promise<RateOutcome> {
   const sql = database();
+  let gave: string | null = null;
   const out = await sql.begin(async (tx) => {
+    let settler = false;
     // With My day on, a disagreement is settled only by someone chosen for it, from whichever pile they come.
     // That person gives no ratings of their own, or a store they rated would have nobody left to settle it.
     if (dayOn()) {
-      const [{ settler }] = await tx`SELECT ${MAY_SETTLE(tx, by.id)} AS settler`;
-      if (input.settle === true && !settler) throw new DesignError("Only the person chosen to settle disagreements can settle this store.", 403, "NOT_SETTLER");
-      const [store] = settler ? await tx`SELECT s.design_settle, ${RATED_BY(tx, by.id)} AS mine FROM sites s WHERE s.host=${hostOf(String(input.host ?? ""))} FOR UPDATE` : [];
-      if (store && !store.mine && !(input.settle === true && store.design_settle)) {
+      settler = (await tx`SELECT ${MAY_SETTLE(tx, by.id)} AS settler`)[0].settler as boolean;
+      const [store] = await tx`SELECT s.design_settle, ${RATED_BY(tx, by.id)} AS mine FROM sites s WHERE s.host=${hostOf(String(input.host ?? ""))} FOR UPDATE`;
+      if (!settler && (input.settle === true || store?.design_settle)) throw new DesignError("Only the person chosen to settle disagreements can settle this store.", 403, "NOT_SETTLER");
+      if (settler && store && !store.mine && !store.design_settle) {
         throw new DesignError("You settle disagreements, so you do not rate stores yourself.", 403, "SETTLER_ONLY");
       }
     }
-    const rated = await rateIn(tx, by, input);
+    const rated = await rateIn(tx, by, input, settler);
     if (dayOn()) {
       const [row] = await tx`SELECT site_id FROM design_ratings WHERE id=${rated.rating.id}`;
-      await afterRating(tx, by.id, row.site_id as string, rated.rating);
+      gave = await afterRating(tx, by.id, row.site_id as string, rated.rating);
     }
     return rated;
   });
   refreshWallSoon(sql);
+  // Two people now disagree: whoever settles it is told, without keeping this reviewer waiting.
+  if (gave) void tellSettlers([gave], by.id);
   return out;
 }
 
@@ -108,8 +116,8 @@ function pileOf(sql: Sql, source: DesignQueueSource, me: string) {
       where: sql`${KEPT_APART(sql, me)} AND ${RATEABLE(sql)} AND ${rates}`,
       order: sql`s.design_rated_at ASC, s.host`,
     };
-    // Two people disagreed: a third one settles it, never either of them (rateIn refuses it too).
-    case "settle": return { where: sql`s.design_settle AND NOT ${RATED_BY(sql, me)} AND ${dayOn() ? MAY_SETTLE(sql, me) : sql`true`}`, order: sql`s.design_rated_at ASC, s.host` };
+    // Two people disagreed: someone else settles it (rateSite and rateIn refuse the rest).
+    case "settle": return { where: sql`s.design_settle AND ${CAN_SETTLE(sql, me)}`, order: sql`s.design_rated_at ASC, s.host` };
     case "check": return { where: sql`s.design_check_again_at IS NOT NULL AND ${RATEABLE(sql)}`, order: sql`s.design_check_again_at ASC, s.host` };
     case "suggested": return {
       where: sql`EXISTS (SELECT 1 FROM design_ratings g WHERE g.site_id=s.id AND g.kind='suggestion' AND g.status='active') AND ${RATEABLE(sql)}`,
@@ -152,7 +160,7 @@ export async function designQueue(q: { source: DesignQueueSource; me: string; ho
   const pile = pileOf(sql, q.source, q.me);
   const where = sql`${pile.where} AND ${host ? sql`s.host=${host}` : sql`true`}`;
   const [sites, [{ total }]] = await Promise.all([
-    sql`SELECT s.*, ${VERDICT(sql)} AS verdict, ${KEPT_APART(sql, q.me)} AS kept_apart FROM sites s WHERE ${where} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
+    sql`SELECT s.*, ${VERDICT(sql)} AS verdict, ${KEPT_APART(sql, q.me)} AS kept_apart, (s.design_settle AND ${CAN_SETTLE(sql, q.me)}) AS can_settle FROM sites s WHERE ${where} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
     sql`SELECT count(*)::int AS total FROM sites s WHERE ${where}`,
   ]);
   if (!sites.length) return { items: [], total: total as number };
@@ -180,7 +188,7 @@ export async function designQueue(q: { source: DesignQueueSource; me: string; ho
       const store = toStore(s), state = toDesignState(s);
       if (hide) delete store.designTier;
       return {
-        store, pages: pages.get(s.id as string) ?? [], profile: profileBrief(s.design_profile), state: hide ? withoutTier(state) : state,
+        store, pages: pages.get(s.id as string) ?? [], profile: profileBrief(s.design_profile), state: hide ? withoutTier(state) : state, canSettle: !hide && Boolean(s.can_settle),
         verdict: isSiteVerdict(s.verdict) ? s.verdict : null, mine,
         others: hide ? [] : otherRows.map((r) => toDesignRating(r)).reverse(), othersHidden: hide ? otherRows.length : 0,
         suggestions: ratings.filter((r) => r.site_id === s.id && r.kind === "suggestion").map((r) => toDesignRating(r, hide)),

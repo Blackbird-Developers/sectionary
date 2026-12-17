@@ -12,6 +12,12 @@ const check = (name: string, ok: boolean, detail: unknown = "") => {
   if (!ok) failed++;
 };
 type Who = { cookie: string; id: string };
+// Every email the app sends is caught here instead.
+const mail: { to: string; subject: string; text: string; html: string }[] = [];
+let mailDown = false;
+globalThis.blimpEmailTransport = async (email) => { if (mailDown) throw new Error("down"); mail.push(email); };
+/** The emails since the last look. They go out after the answer, so it waits a moment. */
+const told = async () => { await new Promise((r) => setTimeout(r, 150)); return mail.splice(0); };
 try {
   const day = await import("@/app/api/reviews/day/route");
   const design = await import("@/app/api/reviews/design/route");
@@ -101,9 +107,13 @@ try {
   const anchors = async (who: Who) => (await read(await design.GET(req(who, "/api/reviews/design?anchors=1")))).body.anchors.some((a: { host: string }) => a.host === host);
   check("blind: nor do the examples of each tier, while Alex still sees it there", !(await anchors(sam)) && (await anchors(alex)));
 
+  check("one opinion is no disagreement: nobody is told anything", (await told()).length === 0);
   const two = await rate(sam, host, 2);
   check("Sam rates it 2, and then sees Alex's", two.status === 201 && JSON.stringify(two.body.others).includes("SECRET-4"), two.body);
   check("Jo gets the disagreement, nobody else", open(await mine(jo), host)[0]?.label === "Settle a disagreement" && !open(await mine(alex), host).length && !open(await mine(sam), host).length);
+  const heard = await told();
+  check("Jo is told by email, once, and nobody else", heard.length === 1 && heard[0].to === "jo@demo.test" && heard[0].text.includes("/review/day"), heard);
+  check("the email gives no score, reason or reviewer", !/SECRET|\b[1-4]\b|alex|sam/i.test(heard[0]?.text ?? "SECRET"), heard[0]?.text);
   for (const [name, who] of [["Alex", alex], ["Sam", sam]] as const) {
     const pile = await read(await queue.GET(req(who, `/api/reviews/design/queue?source=settle&host=${host}`)));
     check(`${name} cannot settle their own disagreement`, (await rate(who, host, 3, { settle: true })).status === 403 && (await rate(who, host, 3)).status === 403 && pile.body.items.length === 0);
@@ -193,11 +203,41 @@ try {
   // ---------------------------------------------------------------- nobody free to settle
   const active = async (on: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET active=$2 WHERE user_id=$1", [jo.id, on]); await q("SET ROLE sectionary_app"); };
   await active(false);
+  await told();
   await rate(alex, free.host, 1);
+  check("with nobody free to settle, nobody is told", (await told()).length === 0);
   check("with nobody free to settle, the disagreement waits and the team view says so", (await team()).unassigned === 1);
   await active(true);
-  await plan();
+  await runReviewDay(new Date("2026-12-17T08:00:00Z")); // a Thursday, 09:00 in Belgrade
+  const jobs = await told();
   check("and it is given out once someone is", (await team()).unassigned === 0 && open(await mine(jo), free.host).length === 1);
+
+  check("whoever settles is told when the morning run gives it out", jobs.length === 1 && jobs[0].to === "jo@demo.test" && (await team()).unassigned === 0, jobs);
+
+  // ---------------------------------------------------------------- a disagreement never gets stuck
+  const clash = async () => (await q<{ design_settle: boolean; design_tier: number }>("SELECT design_settle, design_tier FROM sites WHERE host=$1", [free.host]))[0];
+  const inPile = async (who: Who, source: string) => (await read(await queue.GET(req(who, `/api/reviews/design/queue?source=${source}&host=${free.host}`)))).body.items[0];
+  check("a third person cannot join a disagreement from another pile", (await rate(lead, free.host, 2)).status === 403 && (await clash()).design_settle);
+  check("each pile says who may settle it", (await inPile(jo, "rated")).canSettle === true && (await inPile(alex, "rated")).canSettle === false && (await inPile(lead, "rated")).canSettle === false);
+  mailDown = true;
+  check("Jo settles it from the Rated pile, where it counts as settled", (await rate(jo, free.host, 2)).body.rating?.settles === true && !(await clash()).design_settle && open(await mine(jo), free.host).length === 0);
+  const reopened = await rate(alex, free.host, 4);
+  check("with email down a rating is saved all the same", reopened.status === 201 && (await clash()).design_settle);
+  await told();
+  mailDown = false;
+  check("rated far apart again, Jo has it again", open(await mine(jo), free.host).length === 1);
+  const settledBefore = (await team()).settled;
+  const twice = await rate(jo, free.host, 3);
+  check("and settles it again, which closes the task and counts", twice.status === 201 && twice.body.rating.settles && (await clash()).design_tier === 3 && open(await mine(jo), free.host).length === 0 && (await team()).settled === settledBefore + 1, twice.body);
+
+  // Someone chosen to settle after they had rated: Sam, with Jo away.
+  const choose = async (settler: Who, other: Who) => { await q("RESET ROLE"); await q("UPDATE review_people SET can_settle=false, can_design=false WHERE user_id=$1", [other.id]); await q("UPDATE review_people SET can_settle=true, can_design=false WHERE user_id=$1", [settler.id]); await q("SET ROLE sectionary_app"); };
+  await choose(sam, jo);
+  await rate(alex, free.host, 1);
+  await told();
+  check("someone chosen to settle gets it even if they rated the store before", open(await mine(sam), free.host).length === 1 && (await rate(sam, free.host, 2)).body.rating?.settles === true && !(await clash()).design_settle);
+  await choose(jo, sam);
+  await q("RESET ROLE"); await q("UPDATE review_people SET can_design=true WHERE user_id=$1", [sam.id]); await q("SET ROLE sectionary_app");
 
   // ---------------------------------------------------------------- leaving the team, and when it runs
   const byHand = async (text: string, params: unknown[] = []) => { await q("RESET ROLE"); const rows = await q<Record<string, unknown>>(text, params); await q("SET ROLE sectionary_app"); return rows; };
@@ -246,6 +286,15 @@ try {
   check("anything but \"on\" is off: no page, no answer, nothing written, and reviews work as before", (await day.GET(req(alex, "/api/reviews/day"))).status === 404 && (await rate(alex, last.host, 2)).status === 201 && (await report.GET(req(alex, "/api/reviews/design/report"))).status === 200 && (await count()) === was);
   await runReviewDay(atNine);
   check("off, the morning run does nothing", (await count()) === was);
+  // Off, anyone but the two who disagree settles it, from any pile, and nobody is emailed.
+  await told();
+  await rate(sam, last.host, 4);
+  const lone = async (who: Who) => (await read(await queue.GET(req(who, `/api/reviews/design/queue?source=settle&host=${last.host}`)))).body.items.length;
+  check("off, a disagreement is shown to a third person only, with no email", (await lone(alex)) === 0 && (await lone(sam)) === 0 && (await lone(lead)) === 1 && (await told()).length === 0);
+  check("off, neither of the two can rate it again", (await rate(alex, last.host, 4)).status === 403 && (await rate(sam, last.host, 2, { settle: true })).status === 403);
+  check("off, a third person settles it from any pile", (await rate(lead, last.host, 3)).body.rating?.settles === true);
+  await rate(alex, last.host, 1);
+  check("off, and may settle it again when it comes back", (await lone(lead)) === 1 && (await rate(lead, last.host, 2)).body.state?.settle === false);
 } catch (error) {
   console.error(error);
   failed++;

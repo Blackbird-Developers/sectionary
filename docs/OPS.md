@@ -137,6 +137,12 @@ The review team's daily list (`/review/day`, migration 0056), off unless
   `review_people`, then set `REVIEW_DAY=on` on the web task. There is no
   schedule to set up: the web servers make the list themselves
   (`web/src/server/review-day-daily.ts`).
+- **Who settles disagreements.** One person with `can_settle` in
+  `review_people` (and `can_design` off: they rate nothing else). When two
+  ratings are two tiers or more apart, the store goes on their My day and they
+  get an email (`web/src/server/review-day-notice.ts`), sent as the app's other
+  emails are, so it needs `EMAIL_SENDING=ses`. Their score decides. With nobody
+  chosen, a disagreement waits and the team's view says so.
 - **When it runs.** Every half hour on weekdays from 06:00 to 20:00, Belgrade
   time. The first run makes the day's list, the others only fill gaps. The log
   says `[review day]` with how many tasks were given out.
