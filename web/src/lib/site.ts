@@ -3,8 +3,9 @@
  * /bot never disagree.
  */
 
-/** Where people write for removals, privacy and everything else. Set it when
- * the domain is bought (SEC-33); until then the pages say it is coming. */
+/** Where people write for removals, privacy and everything else. A deploy warns
+ * without it (.github/workflows/deploy-aws.yml); the bot page then offers the
+ * removal form alone, and the other pages say the address is coming. */
 export const CONTACT_EMAIL = process.env.NEXT_PUBLIC_CONTACT_EMAIL || null;
 
 /** Bump when the wording of Terms, Privacy or /bot changes. */

@@ -102,6 +102,8 @@ export function LegalPage({
 
 /** The contact address as a link, or an honest note while it doesn't exist yet. */
 export function Contact({ subject }: { subject?: string }) {
+  // Until NEXT_PUBLIC_CONTACT_EMAIL is set (the deploy warns, .github/workflows/deploy-aws.yml), say so plainly.
+  // The bot page leaves this out and offers its removal form alone.
   if (!CONTACT_EMAIL) return <>our contact address, which goes up here with our domain in the coming weeks</>;
   const href = `mailto:${CONTACT_EMAIL}${subject ? `?subject=${encodeURIComponent(subject)}` : ""}`;
   return <a href={href}>{CONTACT_EMAIL}</a>;

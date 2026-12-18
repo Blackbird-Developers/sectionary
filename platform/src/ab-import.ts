@@ -18,7 +18,7 @@
 // Importing the same lines again changes nothing. A pass older than the store's latest imported one is
 // kept as a row but moves no experiment.
 //
-// Before anything is imported, every row of a store on the block list (config/blocklist.txt) or with a
+// Before anything is imported, every row of a store on the block list (blocked_hosts and config/blocklist.txt) or with a
 // take-down request that was not rejected is deleted, and the lines of such stores are skipped (brief:
 // such a store "has no test data recorded or shown").
 // Environment: DATABASE_URL (platform/.env).
@@ -28,6 +28,7 @@ import { basename, join, resolve } from "node:path";
 import postgres from "postgres";
 import type { AbExperiment, AbObservation, AbToolName } from "../../web/src/contracts/ab-tests.ts";
 import { hostListed, parseHostList } from "../../src/host-list.ts";
+import { databaseBlocked } from "./blocked-hosts.ts";
 
 /** Passes in a row, each able to tell, that must miss a live experiment before it is called ended. */
 export const ENDED_AFTER = 3;
@@ -67,9 +68,12 @@ export async function readLines(input: string): Promise<{ lines: Line[]; malform
   return { lines, malformed };
 }
 
-/** Who may hold no test data: the block list (subdomains included) and stores with a take-down request that was not rejected. */
+/**
+ * Who may hold no test data: the block list (blocked_hosts and the file, subdomains included) and stores with a
+ * take-down request that was not rejected, an opt-out from A/B tracking alone (scope 'ab') included.
+ */
 export async function excludedHosts(sql: Sql, blocklistText: string): Promise<(host: string) => boolean> {
-  const blocked = new Set(parseHostList(blocklistText));
+  const blocked = new Set(parseHostList([blocklistText, ...await databaseBlocked(sql)].join("\n")));
   const takedowns = await sql`SELECT DISTINCT host FROM takedown_requests WHERE status IS DISTINCT FROM 'rejected'`;
   const takenDown = new Set(parseHostList(takedowns.map((t) => String(t.host)).join("\n")));
   return (host) => hostListed(blocked, host) || hostListed(takenDown, host);

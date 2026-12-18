@@ -77,7 +77,8 @@ async function items(boardId: string): Promise<BoardItem[]> {
     FROM board_items i LEFT JOIN (${blockJoins(sql)}) ON b.id=(CASE WHEN i.block_id IS NULL THEN NULL ELSE coalesce(live_block_for(i.block_id), i.block_id) END)
     WHERE i.board_id=${boardId} ORDER BY i.position, i.created_at`;
   const hosts = rows.map((r) => r.site_host as string | null).filter((h): h is string => Boolean(h));
-  const sites = hosts.length ? await sql`SELECT * FROM sites WHERE host = ANY(${pgArray(hosts)}::text[])` : [];
+  // A blocked store (migration 0047) shows as gone, as a block that left the library does.
+  const sites = hosts.length ? await sql`SELECT * FROM sites WHERE host = ANY(${pgArray(hosts)}::text[]) AND blocked_at IS NULL` : [];
   const storeByHost = new Map(sites.map((row) => [row.host as string, toStore(row)]));
   return rows.map((r): BoardItem => {
     const note = (r.note as string | null) ?? null, position = r.position as number;

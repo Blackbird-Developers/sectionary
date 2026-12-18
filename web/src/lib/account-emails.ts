@@ -1,13 +1,13 @@
 // The emails about deleting an account (server/delete-codes.ts sends the first, account/actions.ts and the staff
 // page the second): the code that confirms it, and the note after it. Same look as the sign-in email Supabase
-// sends (docs/email/sign-in-code.html). No imports, so node --test loads it (server/account-emails.test.ts).
+// sends (docs/email/sign-in-code.html), which lib/removal.ts shares. No imports, so node --test loads it (server/account-emails.test.ts).
 
 export type ComposedEmail = { subject: string; html: string; text: string };
 
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 export const P = "margin:0 0 20px;font-size:15px;line-height:1.5;color:#555;";
-const SMALL = "margin:0;font-size:13px;line-height:1.5;color:#777;";
+export const SMALL = "margin:0;font-size:13px;line-height:1.5;color:#777;";
 
 export function frame(heading: string, body: string): string {
   return `<!doctype html><html><body style="margin:0;padding:0;">
