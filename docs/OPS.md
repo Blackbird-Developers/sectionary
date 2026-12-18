@@ -147,6 +147,9 @@ The review team's daily list (`/review/day`, migration 0056), off unless
 - **When it runs.** Every half hour on weekdays from 06:00 to 20:00, Belgrade
   time. The first run makes the day's list, the others only fill gaps. The log
   says `[review day]` with how many tasks were given out.
+- **How many.** Each person gets `stores_a_day` new stores (2 unless set in
+  `review_people`) every working day, on top of whatever they left unfinished,
+  which carries over. Ratings and settlements come on top of that.
 - **Days off.** Weekends, 25 to 28 December 2026 and 1 to 4 January 2027, written
   in `DAYS_OFF` (`web/src/server/review-day-store.ts`). Any other day off is
   added there. My day does not know about one person's leave: set `active` to

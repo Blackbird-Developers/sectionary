@@ -195,12 +195,15 @@ try {
   // ---------------------------------------------------------------- the next day
   await plan();
   const unfinished = open(await mine(alex)).length;
+  const leftToJudge = open(await mine(alex)).filter((x) => x.label === "Is this store worth having?").length;
   await q("UPDATE review_tasks SET work_date=work_date-1, first_date=first_date-1");
   await q("UPDATE review_day_sync SET work_date=work_date-1");
   const next = await plan();
   const carried = (await mine(alex)).tasks.filter((x) => x.since);
-  check("what was left comes first the next day, with the day it is from, and does not add to the day's stores", unfinished > 0 && carried.length === unfinished && next.carried >= unfinished
-    && (await mine(alex)).tasks.filter((x) => x.label === "Is this store worth having?").length === 2, { unfinished, next, carried });
+  const fresh = (await mine(alex)).tasks.filter((x) => x.label === "Is this store worth having?" && !x.since);
+  check("what was left comes first the next day, with the day it is from, and two new stores come on top of it", unfinished > 0 && carried.length === unfinished && next.carried >= unfinished
+    && fresh.length === 2 && (await mine(alex)).tasks.filter((x) => x.label === "Is this store worth having?").length === leftToJudge + 2, { unfinished, leftToJudge, next, carried, fresh });
+  check("run again the same day, nothing more is given", (await plan()).given === 0);
 
   // ---------------------------------------------------------------- a store hidden, sent for a retake or flagged
   const toJudge = async () => open(await mine(alex)).filter((x) => x.label === "Is this store worth having?");
@@ -217,6 +220,16 @@ try {
   await plan();
   const replaced = await toJudge();
   check("a store someone else flagged leaves the list, and another takes its place", flagged.status === 201 && flagged.body.flagged === true && replaced.length === 1 && replaced[0].host !== again1.host, replaced);
+  // A store left unjudged does not take the place of a new one: the next day it is there, and two new ones besides.
+  await q("RESET ROLE");
+  await q("UPDATE review_tasks SET work_date=work_date-1, first_date=first_date-1");
+  // Every day moves back one: the oldest first, so no two land on the same day.
+  await q("UPDATE review_day_sync SET work_date=work_date-1000");
+  await q("UPDATE review_day_sync SET work_date=work_date+999");
+  await q("SET ROLE sectionary_app");
+  await plan();
+  const later = await toJudge();
+  check("a store left unjudged stays, and two new ones come on top", later.length === 3 && later.filter((x) => x.since).length === 1 && later.some((x) => x.host === replaced[0].host && x.since), later);
 
   // ---------------------------------------------------------------- nobody free to settle
   const active = async (on: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET active=$2 WHERE user_id=$1", [jo.id, on]); await q("SET ROLE sectionary_app"); };
