@@ -178,9 +178,9 @@ export async function afterUndo(tx: Sql, by: string, siteId: string, decisionId:
 }
 
 /**
- * Today's list: what is unfinished comes first, then second opinions and settlements, then new stores up to each
- * person's number, best ranked first. Run again it only fills gaps. Answers how many tasks it gave out, and which
- * settlements, for those they went to to be told.
+ * Today's list: what is unfinished comes first, then second opinions and settlements, then each person's number of
+ * new stores, on top of what they still have, best ranked first. Run again it only fills gaps. Answers how many tasks
+ * it gave out, and which settlements, for those they went to to be told.
  *
  * Someone who no longer takes part keeps nothing: what they had goes to others.
  */
@@ -212,7 +212,8 @@ export async function planDay(tx: Sql): Promise<{ date: string; given: number; c
     const gave = await nextFor(tx, s.id as string, null);
     if (gave) settle.push(gave);
   }
-  const people = await tx`SELECT p.user_id, p.stores_a_day - (SELECT count(*)::int FROM review_tasks t WHERE t.user_id=p.user_id AND t.kind='site' AND t.work_date=${date} AND t.status<>'replaced') AS room
+  // New stores each day on top of what is left: only stores first given (or judged) today count toward the number.
+  const people = await tx`SELECT p.user_id, p.stores_a_day - (SELECT count(*)::int FROM review_tasks t WHERE t.user_id=p.user_id AND t.kind='site' AND t.first_date=${date} AND t.status<>'replaced') AS room
     FROM review_people p JOIN users u ON u.id=p.user_id WHERE p.active AND p.can_sites AND u.is_staff ORDER BY u.email`;
   for (let round = 0; people.some((p) => (p.room as number) > round); round++) {
     for (const p of people.filter((x) => (x.room as number) > round)) {
