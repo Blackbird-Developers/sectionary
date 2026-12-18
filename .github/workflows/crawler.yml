@@ -11,8 +11,8 @@ run-name: "crawler: ${{ inputs.command || (github.event_name == 'push' && 'image
 # prints its log as it comes. A run fails when its command does. Cancelling the run stops the task the way Ctrl+C stops a
 # crawl: the pages in flight finish first (ECS waits two minutes at most). GitHub ends a job after six hours, so after
 # five hours and forty minutes the run stops following and the task carries on by itself: `crawl --report` says how it
-# is doing, and `crawl --stop` stops it. Only main's code runs: the deploy role it signs in as trusts main and nothing
-# else, through OIDC, with no AWS keys in GitHub. Off until the repository variable CRAWLER_SUBNETS is set
+# is doing, and `crawl --stop` stops it. Only main's code runs: the deploy role it signs in as trusts the crawler
+# environment, which only main may use, through OIDC, with no AWS keys in GitHub. Off until the repository variable CRAWLER_SUBNETS is set
 # (docs/CRAWLER-AWS.md, Setting it up).
 #
 # A merge into main that changes what goes into the image does the first half only: it builds the image and registers
@@ -79,6 +79,8 @@ permissions:
 jobs:
   run:
     name: "crawler: ${{ inputs.command || 'build and register the image, no command' }}"
+    # Only main may use this environment, and the deploy role trusts nothing else (docs/AWS.md, GitHub environments).
+    environment: crawler
     if: (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && vars.CRAWLER_SUBNETS != ''
     # Merges build one at a time, in order, so an older commit's image is never registered after a newer one's; of those
     # that wait, only the newest is built. A run started by hand has a group of its own and waits for nothing.
