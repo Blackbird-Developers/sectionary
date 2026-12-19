@@ -4,12 +4,21 @@ import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { labelFor } from "@/lib/blocks";
+import { LAYOUT_LIKE_TYPES, layoutLabel } from "@/lib/layouts";
 import { ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 
 /** Every block type the tagger may give, with the one line that says what it means: the closed list a correction picks from. */
-const TYPES: { key: string; label: string; meaning: string; group: string }[] = [
+const ALL_TYPES: { key: string; label: string; meaning: string; group: string }[] = [
   ...Object.entries(GLOBAL_BLOCK_TYPES).map(([key, meaning]) => ({ key, label: labelFor(key), meaning, group: "Any site" })),
   ...Object.entries(ECOMMERCE_BLOCK_TYPES).map(([key, meaning]) => ({ key, label: labelFor(key), meaning, group: "Shop" })),
+];
+/**
+ * The same list for a picker that also asks for the layout: the types that name an arrangement, not a purpose
+ * (lib/layouts.ts), go last and say so, so "image with text" no longer sits between "hero" and "how it works".
+ */
+const TYPES_BESIDE_LAYOUT: typeof ALL_TYPES = [
+  ...ALL_TYPES.filter((t) => !(t.key in LAYOUT_LIKE_TYPES)),
+  ...ALL_TYPES.filter((t) => t.key in LAYOUT_LIKE_TYPES).map((t) => ({ ...t, meaning: `a layout, not a type: better to pick what the block is for, then set the layout to "${layoutLabel(LAYOUT_LIKE_TYPES[t.key])}"`, group: "Layout" })),
 ];
 
 /**
@@ -18,10 +27,14 @@ const TYPES: { key: string; label: string; meaning: string; group: string }[] = 
  * tags are sent only when one was changed, so a correction of the type alone keeps the block's tags.
  *
  * What is set here is locked: neither tagger writes the block's type or tags again (migration 0023).
+ *
+ * With `layout` given (BLOCK_LAYOUT is on, migration 0059) the types that are really layouts go last and say so.
+ * The layout itself is picked after the type (components/layout-choice.tsx); this only hands on a first guess.
  */
 export default function RetagPicker({
   current,
   tags,
+  layout,
   busy,
   onPick,
   onSuggest,
@@ -30,23 +43,30 @@ export default function RetagPicker({
   /** The block's type now, when it is one from the list. */
   current: string | null;
   tags: string[];
+  /** The block's layout now (null: none yet). Left out: the layout step is off, and the picker is as it was. */
+  layout?: string | null;
   busy: boolean;
-  onPick: (type: string, tags: string[] | undefined) => void;
+  /** `layout` is given only as a first guess: the layout the block's old type stood for, when the block has none. */
+  onPick: (type: string, tags: string[] | undefined, layout?: string | null) => void;
   /** Leave the type as it is and put the correction in the queue for someone to decide. */
-  onSuggest?: (type: string, tags: string[] | undefined) => void;
+  onSuggest?: (type: string, tags: string[] | undefined, layout?: string | null) => void;
   onCancel: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const withLayout = layout !== undefined;
+  const TYPES = withLayout ? TYPES_BESIDE_LAYOUT : ALL_TYPES;
   const [at, setAt] = useState(() => Math.max(TYPES.findIndex((t) => t.key === current), 0));
   const [style, setStyle] = useState<string[]>(tags);
+  // A block whose type is really a layout and that has no layout yet: that layout is the first guess, so moving it to a real type keeps what the old type said.
+  const changedLayout = withLayout && layout === null && current && current in LAYOUT_LIKE_TYPES ? LAYOUT_LIKE_TYPES[current] : undefined;
   const list = useRef<HTMLUListElement>(null);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return q ? TYPES.filter((t) => t.key.includes(q.replace(/\s+/g, "-")) || t.label.toLowerCase().includes(q) || t.meaning.toLowerCase().includes(q)) : TYPES;
-  }, [query]);
+  }, [query, TYPES]);
   const index = Math.min(at, Math.max(shown.length - 1, 0));
-  const chosen = shown[index] as (typeof TYPES)[number] | undefined;
+  const chosen = shown[index] as (typeof ALL_TYPES)[number] | undefined;
   const changedTags = style.length !== tags.length || style.some((t) => !tags.includes(t)) ? style : undefined;
 
   const move = (to: number) => {
@@ -73,7 +93,7 @@ export default function RetagPicker({
           if (e.key === "ArrowDown") move(index + 1);
           else if (e.key === "ArrowUp") move(index - 1);
           else if (e.key === "Escape") onCancel();
-          else if (chosen) onPick(chosen.key, changedTags);
+          else if (chosen) onPick(chosen.key, changedTags, changedLayout);
         }}
         placeholder="Search block types…"
         aria-label="Block type"
@@ -93,10 +113,11 @@ export default function RetagPicker({
             aria-selected={n === index}
             title={t.meaning}
             onPointerMove={() => n !== index && setAt(n)}
-            onClick={() => !busy && onPick(t.key, changedTags)}
+            onClick={() => !busy && onPick(t.key, changedTags, changedLayout)}
             className={cn("flex cursor-pointer items-baseline gap-2 px-2.5 py-1.5 text-[12px]", n === index && "bg-primary text-primary-foreground")}
           >
             <span className="shrink-0 font-medium">{t.label}</span>
+            {withLayout && t.key in LAYOUT_LIKE_TYPES && <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px] font-medium", n === index ? "border-primary-foreground/50" : "text-muted-foreground")}>layout</span>}
             {t.key === current && <span className={cn("shrink-0 text-[11px]", n === index ? "text-primary-foreground/80" : "text-muted-foreground")}>now</span>}
             <span className={cn("min-w-0 flex-1 truncate", n === index ? "text-primary-foreground/80" : "text-muted-foreground")}>{t.meaning}</span>
           </li>
@@ -127,11 +148,11 @@ export default function RetagPicker({
         </div>
       </details>
       <div className="flex flex-wrap gap-1.5">
-        <Button size="sm" disabled={busy || !chosen} onClick={() => chosen && onPick(chosen.key, changedTags)}>
+        <Button size="sm" disabled={busy || !chosen} onClick={() => chosen && onPick(chosen.key, changedTags, changedLayout)}>
           Set type{chosen ? `: ${chosen.label}` : ""}
         </Button>
         {onSuggest && (
-          <Button size="sm" variant="outline" disabled={busy || !chosen} onClick={() => chosen && onSuggest(chosen.key, changedTags)} title="Leave the type as it is and put this in the queue for someone to decide">
+          <Button size="sm" variant="outline" disabled={busy || !chosen} onClick={() => chosen && onSuggest(chosen.key, changedTags, changedLayout)} title="Leave the type as it is and put this in the queue for someone to decide">
             Suggest only
           </Button>
         )}

@@ -37,6 +37,7 @@
 // so no "@/..." imports here: both hand in their own postgres.js transaction.
 
 import type postgres from "postgres";
+import { layoutOn } from "./layout.ts";
 import { cleanRecipe, learned, mergeRecipes, recipeLine } from "../lib/recipes.ts";
 import { issueLabel, MODEL_REVIEWER_PATTERN, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
 
@@ -132,6 +133,7 @@ export async function carryReviews(tx: Tx, o: { from: string; to: string; captur
         await tx`UPDATE blocks n SET
             wall_hidden = o.wall_hidden, wall_hidden_reason = o.wall_hidden_reason, wall_hidden_at = CASE WHEN o.wall_hidden THEN now() END,
             ${old.manual ? tx`block_type = o.block_type, tags = o.tags, tag_source = 'manual', tag_locked_at = coalesce(o.tag_locked_at, now()),` : tx``}
+            ${old.manual && layoutOn() ? tx`layout = o.layout,` : tx``}
             updated_at = now()
           FROM blocks o WHERE n.id = ${same.id} AND o.id = ${old.id}`;
         // The reviews in force cover the new block in place of the old one: bringing it back or undoing reaches the block on the wall.
