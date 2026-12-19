@@ -4,6 +4,7 @@ import { currentUser } from "@/server/auth";
 import { dayOn } from "@/server/review-day-store";
 import { ReviewFrame } from "@/components/review-frame";
 import { SiteQueue } from "@/components/site-review-queue";
+import { ReviewWizard } from "@/components/review-wizard";
 
 export const metadata: Metadata = { title: "Sites · Review", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -12,12 +13,12 @@ export const dynamic = "force-dynamic";
 export default async function SitesReviewPage({ searchParams }: { searchParams: Promise<{ task?: string; host?: string; source?: string }> }) {
   const user = await currentUser();
   if (!user?.isStaff) notFound();
-  // From My day: one store of one pile, open, with its timer.
+  // From My day: that one store as a guided walk, page by page and block by block, with its timer started (components/review-wizard.tsx).
   const q = await searchParams;
-  const task = dayOn() && q.task && q.host ? { id: q.task, host: q.host, source: "unreviewed" as const } : undefined;
+  if (dayOn() && q.task && q.host) return <ReviewWizard key={q.task} taskId={q.task} />;
   return (
     <ReviewFrame area="sites">
-      <SiteQueue key={task?.id} task={task} />
+      <SiteQueue />
     </ReviewFrame>
   );
 }
