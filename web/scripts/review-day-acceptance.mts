@@ -4,6 +4,7 @@
 import { isDeepStrictEqual as same } from "node:util";
 import { seedDay, standInBoard } from "./review-day-seed.mts";
 import type { DayHistory, MyDay, TeamDay } from "../src/lib/review-day.ts";
+import type { WizardPlan } from "../src/lib/review-wizard.ts";
 
 const { local, q, alex, sam, jo, lead } = await seedDay();
 let failed = 0;
@@ -25,6 +26,9 @@ try {
   const queue = await import("@/app/api/reviews/design/queue/route");
   const sites = await import("@/app/api/reviews/sites/route");
   const site = await import("@/app/api/reviews/sites/[id]/route");
+  const wizard = await import("@/app/api/reviews/day/wizard/route");
+  const blocks = await import("@/app/api/reviews/route");
+  const block = await import("@/app/api/reviews/[id]/route");
   const { database } = await import("@/server/db");
   const { atWork, forgetTimes, planDay } = await import("@/server/review-day-store");
   const { runReviewDay } = await import("@/server/review-day-daily");
@@ -219,6 +223,36 @@ try {
   // ---------------------------------------------------------------- a store hidden, sent for a retake or flagged
   const toJudge = async () => open(await mine(alex)).filter((x) => x.label === "Is this store worth having?");
   const [again1, hide1] = await toJudge();
+
+  // The guided review a store opens in from My day (lib/review-wizard.ts): what it walks, and how far Alex has got, read from the reviews themselves.
+  const walk = async (who: Who | null, id: string) => { const r = await read(await wizard.GET(req(who, `/api/reviews/day/wizard?task=${id}`))); return { status: r.status, plan: r.body as WizardPlan }; };
+  const walked = (w: { plan: WizardPlan }) => w.plan.pages.flatMap((p) => p.blocks);
+  const review = async (who: Who, body: object) => read(await blocks.POST(req(who, "/api/reviews", body)));
+  const takeBack = async (who: Who, id: string) => read(await block.PATCH(req(who, `/api/reviews/${id}`, { decision: "undo", to: "rejected" }, "PATCH"), { params: Promise.resolve({ id }) }));
+  const w0 = await walk(alex, again1.id);
+  check("the guided review walks the store's pages, the home page first, and their blocks, none reviewed yet", w0.status === 200 && w0.plan.host === again1.host && w0.plan.task.status === "open"
+    && walked(w0).length >= 2 && walked(w0).every((b) => !b.done) && w0.plan.pages.every((p) => !p.retake) && w0.plan.pages.findIndex((p) => p.type === "home") <= 0, w0);
+  check("it is only for one's own task to judge a store", (await walk(sam, again1.id)).status === 404 && (await walk(null, again1.id)).status === 404 && (await walk(alex, "not-a-task")).status === 404);
+  const [b1, b2] = walked(w0);
+  const keptBlock = await review(alex, { blockId: b1.id, action: "keep" });
+  await review(sam, { blockId: b2.id, action: "keep" });
+  const w1 = await walk(alex, again1.id);
+  check("a block Alex kept is done, one someone else reviewed is not", keptBlock.status === 201 && walked(w1).find((b) => b.id === b1.id)?.done === true && walked(w1).filter((b) => b.done).length === 1, walked(w1).filter((b) => b.done));
+  let hid = await review(alex, { blockId: b2.id, action: "hide", issue: "low-value", retake: "none" });
+  if (hid.body?.code === "CONFIRM_REQUIRED") hid = await review(alex, { blockId: b2.id, action: "hide", issue: "low-value", retake: "none", confirm: hid.body.checks.map((c: { code: string }) => c.code) });
+  const w2 = await walk(alex, again1.id);
+  check("a block Alex hid stays in the walk, done: the count does not shrink", hid.status === 201 && hid.body.hidden === true && walked(w2).length === walked(w0).length && walked(w2).find((b) => b.id === b2.id)?.done === true, hid.body);
+  await takeBack(alex, keptBlock.body.review.id);
+  await takeBack(alex, hid.body.review.id);
+  const w3 = await walk(alex, again1.id);
+  check("decisions taken back open their blocks again", walked(w3).length === walked(w0).length && walked(w3).every((b) => !b.done), walked(w3).filter((b) => b.done));
+  const onePage = w0.plan.pages[0].url;
+  const pageRetake = await read(await sites.POST(req(alex, "/api/reviews/sites", { host: again1.host, page: onePage, action: "retake", retake: "later" })));
+  const w4 = await walk(alex, again1.id);
+  check("a page sent for a retake says so, and the task stays open: only the verdict finishes it", pageRetake.status === 201 && w4.plan.pages.filter((p) => p.retake).map((p) => p.url).join() === onePage
+    && w4.plan.task.status === "open" && (await toJudge()).some((x) => x.id === again1.id), w4.plan.pages.map((p) => [p.url, p.retake]));
+  await read(await site.PATCH(req(alex, `/api/reviews/sites/${pageRetake.body.review.id}`, { decision: "undo", to: "rejected" }, "PATCH"), { params: Promise.resolve({ id: pageRetake.body.review.id }) }));
+  check("that retake taken back, the page can be asked for again", (await walk(alex, again1.id)).plan.pages.every((p) => !p.retake));
   await act(alex, again1.id, "start");
   const retake = await read(await sites.POST(req(alex, "/api/reviews/sites", { host: again1.host, action: "retake", retake: "later", issue: "broken-capture" })));
   const retaken = (await mine(alex)).tasks.find((x) => x.id === again1.id);
@@ -246,6 +280,7 @@ try {
   const early = await judge(alex, later[0].host);
   const [finished] = await q<{ today: boolean }>("SELECT work_date=(now() AT TIME ZONE 'Europe/Belgrade')::date AS today FROM review_tasks WHERE id=$1", [later[0].id]);
   check("finished before the day's list is made, a task counts for today", early.status === 201 && finished.today && (await mine(alex)).tasks.find((x) => x.id === later[0].id)?.status === "done", early.body);
+  check("once the verdict is saved the guided review says the task is done", (await walk(alex, later[0].id)).plan?.task.status === "done");
 
   // ---------------------------------------------------------------- nobody free to settle
   const active = async (on: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET active=$2 WHERE user_id=$1", [jo.id, on]); await q("SET ROLE sectionary_app"); };
@@ -353,6 +388,7 @@ try {
   const [last] = await q<{ host: string }>("SELECT s.host FROM sites s WHERE EXISTS (SELECT 1 FROM pages p WHERE p.site_id=s.id AND p.live_capture_id IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM site_reviews r WHERE r.site_id=s.id) ORDER BY s.host DESC LIMIT 1");
   await judge(alex, last.host);
   check("anything but \"on\" is off: no page, no answer, nothing written, and reviews work as before", (await day.GET(req(alex, "/api/reviews/day"))).status === 404 && (await rate(alex, last.host, 2)).status === 201 && (await report.GET(req(alex, "/api/reviews/design/report"))).status === 200 && (await count()) === was);
+  check("off, the guided review answers nothing", (await wizard.GET(req(alex, `/api/reviews/day/wizard?task=${later[0].id}`))).status === 404);
   await runReviewDay(atNine);
   check("off, the morning run does nothing", (await count()) === was);
   // Off, anyone but the two who disagree settles it, from any pile, and nobody is emailed.

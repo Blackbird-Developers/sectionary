@@ -214,10 +214,10 @@ function Earlier({ team }: { team: boolean }) {
 }
 
 /**
- * The timer of one task, in the open store. It starts when the reviewer says so, stops when the page goes to the back, when
+ * The timer of one task, in the open store. It starts when the reviewer says so (or by itself, with `auto`), stops when the page goes to the back, when
  * nobody touches it for a while, or when the decision is saved, and every number it shows is the server's plus the seconds since.
  */
-export function DayTimer({ id, decided }: { id: string; decided: boolean }) {
+export function DayTimer({ id, decided, auto = false }: { id: string; decided: boolean; /** Start it on arrival, with no press (the guided review). A pause is still ended by hand. */ auto?: boolean }) {
   const [day, setDay] = useState<MyDay | null>(null);
   const [since, setSince] = useState(0);
   const [note, setNote] = useState<string | null>(null);
@@ -232,9 +232,14 @@ export function DayTimer({ id, decided }: { id: string; decided: boolean }) {
   // On arrival, and again once the decision is saved: the list then holds what comes next.
   useEffect(() => {
     let alive = true;
-    dayApi.mine().then((d) => alive && take(d), (e: Error) => alive && setNote(e.message));
+    dayApi.mine().then((d) => {
+      if (!alive) return;
+      take(d);
+      const mine = d.tasks.find((t) => t.id === id);
+      if (auto && !decided && mine && mine.status !== "done" && !mine.running) void act("start");
+    }, (e: Error) => alive && setNote(e.message));
     return () => { alive = false; };
-  }, [decided, take]);
+  }, [decided, take, auto, id, act]);
 
   useEffect(() => {
     if (!running) return;

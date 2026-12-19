@@ -436,6 +436,106 @@ export function SingleBlockReview({ blockId, onClose, onDecided }: { blockId: st
   );
 }
 
+/**
+ * A store's blocks reviewed one after another, in place: the guided review a store opens in from My day
+ * (components/review-wizard.tsx). The same view, steps and keys as a block opened from its pile; which block is shown,
+ * and where Next and Back lead, is the wizard's. `onDecided` runs after each decision, and `onUndone` with the block whose
+ * decision Z took back, which may be the one before the block on screen.
+ */
+export function BlockWalk({ blockId, position, ends, onMove, onDecided, onUndone }: {
+  blockId: string; position: string; ends: { first: boolean; last: boolean }; onMove: (by: number) => void; onDecided: (blockId: string) => void; onUndone: (blockId: string) => void;
+}) {
+  const [loaded, setLoaded] = useState<Record<string, { entry: Entry | null; error: string | null }>>({});
+  const asked = useRef(new Set<string>());
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
+  const [last, setLast] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (asked.current.has(blockId)) return;
+    asked.current.add(blockId);
+    reviewApi.queueItem(blockId).then(
+      (item) => setLoaded((all) => ({ ...all, [blockId]: { entry: item, error: item ? null : "This block is no longer captured." } })),
+      (e: Error) => setLoaded((all) => ({ ...all, [blockId]: { entry: null, error: e.message } })),
+    );
+  }, [blockId, attempt]);
+  const current = loaded[blockId];
+  const entry = current?.entry ?? null;
+  const entryKey = entry ? keyOfEntry(entry) : null;
+  const patch = (id: string, change: (e: Entry) => Entry) => setLoaded((all) => (all[id]?.entry ? { ...all, [id]: { entry: change(all[id].entry!), error: null } } : all));
+
+  const decided = (_key: string, result: Result, out: ReviewOutcome, id: string, now?: Tagging) => {
+    patch(id, (e) => ({ ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now }));
+    if (now) setKnownType(id, now.type);
+    setFlagged(id, out.review.status === "open" || out.review.status === "needs_person" || Boolean(out.retake));
+    setLast(id);
+    setNotice(null);
+    if (out.retake || out.review.action === "retake") pokeRetakes();
+    onDecided(id);
+  };
+  const undo = async () => {
+    const target = last ? loaded[last]?.entry : null;
+    if (!last || !target?.result || busy) return;
+    const result = target.result;
+    setBusy(true);
+    try {
+      const out = await reviewApi.decide(result.reviewId, { decision: "undo", to: result.to });
+      pokeLaterRetakes();
+      patch(last, (e) => ({ ...e, result: undefined, hidden: out.hidden, reviews: withReviews(e.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...result.before }));
+      if (result.before) setKnownType(last, result.before.type);
+      setFlagged(last, out.review.status === "open" || out.review.status === "needs_person");
+      setNotice({ id: last, text: "Undone." });
+      setLast(null);
+      onUndone(last);
+    } catch (e) {
+      setNotice({ id: blockId, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (current?.error) {
+    return (
+      <div className="flex flex-col items-start gap-3 p-6 text-[13px]">
+        <p className="text-destructive">This block could not be opened: {current.error}</p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => { asked.current.delete(blockId); setLoaded((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== blockId))); setAttempt((n) => n + 1); }}>
+            Try again
+          </Button>
+          <Button size="sm" variant="outline" disabled={ends.last} onClick={() => onMove(1)}>
+            Next <ArrowRight />
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (!entry || !entryKey) return <div className="shimmer h-full min-h-[60dvh] bg-muted" aria-busy />;
+  return (
+    <Bench
+      key={entryKey}
+      stage={(marks) => <Stage item={entry} marks={marks} />}
+      entry={entry}
+      decision={(marks) => (
+        <Decision
+          marks={marks}
+          entry={entry}
+          entryKey={entryKey}
+          position={position}
+          ends={ends}
+          arrows={false}
+          busy={busy}
+          setBusy={setBusy}
+          notice={notice?.id === entry.block.id ? notice.text : null}
+          canUndo={Boolean(last)}
+          onMove={onMove}
+          onDecided={decided}
+          onUndo={() => void undo()}
+        />
+      )}
+    />
+  );
+}
+
 /** How long ago, in whole days, the way a person says it. */
 const waitedFor = (iso: string) => {
   const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
@@ -571,7 +671,7 @@ function Bench({ entry, stage, decision }: { entry: Entry; stage: (marks: Marks)
 
 /** The side of the queue where one block is decided, and the keyboard for all of it. */
 function Decision({
-  entry, entryKey, marks, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo, onBack,
+  entry, entryKey, marks, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo, onBack, arrows = true,
 }: {
   entry: Entry;
   marks: Marks;
@@ -588,6 +688,8 @@ function Decision({
   onUndo: () => void;
   /** Opened on its own from a site's review: a way back to the site in place of the arrows through a pile. */
   onBack?: () => void;
+  /** False where the screen around it has its own Back and Next (the guided review): the arrow keys still move. */
+  arrows?: boolean;
 }) {
   /** The review this entry is in the queue for, while it still waits for a decision. */
   const waiting = useMemo(() => entry.reviews.find((r) => r.id === entry.reviewId && (r.status === "open" || r.status === "needs_person")) ?? null, [entry]);
@@ -971,7 +1073,7 @@ function Decision({
           <Button size="sm" variant="outline" onClick={onBack}>
             <ArrowLeft /> Back to the site
           </Button>
-        ) : (
+        ) : arrows && (
           <>
             <Button size="icon-sm" variant="outline" aria-label="Previous block" disabled={ends.first} onClick={() => onMove(-1)}>
               <ArrowLeft />
