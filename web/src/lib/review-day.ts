@@ -43,6 +43,14 @@ export type TeamDay = {
   unassigned: number;
 };
 
+/** How far back My day's earlier days go. */
+export const HISTORY_DAYS = 14;
+
+export type DayHistory = {
+  /** Newest first, without the days on which nothing happened. Only the reader's own row unless they may see the team's day. */
+  days: { date: string; people: { name: string; done: number; /** Open at the end of that day, and carried over. */ unfinished: number; seconds: number }[] }[];
+};
+
 /** A page that has not been heard from for this long is no longer being read: its time stops where it was last heard from. */
 export const LEASE_SECONDS = 45;
 export const BEAT_SECONDS = 15;
@@ -64,5 +72,6 @@ async function call<T>(path: string, body?: Record<string, unknown>): Promise<T>
 export const dayApi = {
   mine: () => call<MyDay>("/api/reviews/day"),
   team: () => call<TeamDay>("/api/reviews/day?team=1"),
+  history: () => call<DayHistory>("/api/reviews/day?history=1"),
   act: (id: string, action: "start" | "beat" | "pause" | "block", note?: string) => call<MyDay>("/api/reviews/day", { id, action, note }),
 };

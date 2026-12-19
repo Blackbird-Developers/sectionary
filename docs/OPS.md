@@ -150,6 +150,12 @@ The review team's daily list (`/review/day`, migration 0056), off unless
 - **How many.** Each person gets `stores_a_day` new stores (2 unless set in
   `review_people`) every working day, on top of whatever they left unfinished,
   which carries over. Ratings and settlements come on top of that.
+- **Between lists.** At a weekend, on a day off or before 06:00 no list is made,
+  and My day shows what is still unfinished from the last one. A review finished
+  then counts for the day it was finished.
+- **Earlier days.** My day lists the last 14 days: what each person finished,
+  what they left unfinished and the time they spent. People see their own;
+  those with `sees_team` see everyone's.
 - **Days off.** Weekends, 25 to 28 December 2026 and 1 to 4 January 2027, written
   in `DAYS_OFF` (`web/src/server/review-day-store.ts`). Any other day off is
   added there. My day does not know about one person's leave: set `active` to

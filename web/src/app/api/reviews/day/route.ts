@@ -1,6 +1,6 @@
 import { apiError, database } from "@/server/db";
 import { designErrorResponse } from "@/server/design-store";
-import { actOn, dayOn, myDay, personOf, teamDay } from "@/server/review-day-store";
+import { actOn, dayHistory, dayOn, myDay, personOf, teamDay } from "@/server/review-day-store";
 import { fromAnotherSite, notStaff, staffFor } from "@/server/staff";
 
 export const runtime = "nodejs";
@@ -16,12 +16,16 @@ async function memberFor(request: Request) {
   return person ? { id: staff.id, seesTeam: person.seesTeam } : null;
 }
 
-/** GET /api/reviews/day · the review team only. This person's day; `?team=1` everyone's, for those who may see it (404 for the rest). */
+/**
+ * GET /api/reviews/day · the review team only. This person's day; `?team=1` everyone's, for those who may see it (404 for the rest);
+ * `?history=1` the days before today, one's own or, for those who may see the team's day, everyone's.
+ */
 export async function GET(request: Request) {
   try {
     const me = await memberFor(request);
     if (!me) return notStaff();
     if (new URL(request.url).searchParams.get("team")) return me.seesTeam ? Response.json(await teamDay(database()), { headers: NO_STORE }) : notStaff();
+    if (new URL(request.url).searchParams.get("history")) return Response.json(await dayHistory(database(), me.id, me.seesTeam), { headers: NO_STORE });
     return Response.json(await myDay(database(), me.id, me.seesTeam), { headers: NO_STORE });
   } catch (error) { return apiError(error); }
 }

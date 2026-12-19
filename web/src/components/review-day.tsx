@@ -5,7 +5,7 @@ import Link from "next/link";
 import { ArrowLeft, ArrowRight, Check, CircleSlash, Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { BEAT_SECONDS, dayApi, IDLE_SECONDS, minutes, type DaySync, type DayTask, type MyDay, type TeamDay } from "@/lib/review-day";
+import { BEAT_SECONDS, dayApi, IDLE_SECONDS, minutes, type DayHistory, type DaySync, type DayTask, type MyDay, type TeamDay } from "@/lib/review-day";
 
 const SYNC: Record<DaySync, string> = { off: "Not connected", none: "Nothing to send", waiting: "Waiting to send", sent: "Up to date", attention: "Needs attention" };
 const left = (d: MyDay) => d.tasks.filter((t) => t.status === "open");
@@ -80,6 +80,7 @@ export function MyDayScreen() {
             </ul>
           )}
           {day.seesTeam && <Team stamp={`${day.done}:${day.seconds}`} />}
+          <Earlier team={day.seesTeam} />
         </>
       )}
     </div>
@@ -163,6 +164,51 @@ function Team({ stamp }: { stamp: string }) {
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+/** The days before today: what was finished, what was left and the time spent. One's own, or everyone's for those who may see it. */
+function Earlier({ team }: { team: boolean }) {
+  const [history, setHistory] = useState<DayHistory | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    dayApi.history().then((h) => alive && setHistory(h), () => alive && setFailed(true));
+    return () => { alive = false; };
+  }, []);
+  if (failed) return <p className="text-[13px] text-destructive">Earlier days could not be loaded.</p>;
+  if (!history) return null;
+  const cell = "px-3 py-2.5 text-right tabular-nums";
+  return (
+    <section aria-label="Earlier days" className="flex flex-col gap-2">
+      <h2 className="text-[16px] font-bold tracking-[-0.01em]">Earlier days</h2>
+      {history.days.length === 0 ? (
+        <p className="text-[13px] text-muted-foreground">Nothing in the last two weeks.</p>
+      ) : (
+        <div className="overflow-x-auto rounded-xl border bg-card">
+          <table className="w-full min-w-[480px] text-[13px]">
+            <thead className="text-[12px] text-muted-foreground">
+              <tr className="border-b">
+                <th scope="col" className="px-3 py-2 text-left font-medium">Day</th>
+                {team && <th scope="col" className="px-3 py-2 text-left font-medium">Person</th>}
+                {["Done", "Left unfinished", "Time"].map((h) => <th key={h} scope="col" className="px-3 py-2 text-right font-medium">{h}</th>)}
+              </tr>
+            </thead>
+            {history.days.map((d) => (
+              <tbody key={d.date} className="divide-y border-b last:border-b-0">
+                {d.people.map((p, i) => (
+                  <tr key={p.name}>
+                    {i === 0 && <th scope="rowgroup" rowSpan={d.people.length} className="px-3 py-2.5 text-left align-top font-medium">{named(d.date)}</th>}
+                    {team && <th scope="row" className="px-3 py-2.5 text-left font-normal">{p.name}</th>}
+                    <td className={cell}>{p.done}</td><td className={cell}>{p.unfinished}</td><td className={cell}>{minutes(p.seconds)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            ))}
+          </table>
+        </div>
+      )}
     </section>
   );
 }
