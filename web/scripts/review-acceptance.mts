@@ -631,6 +631,47 @@ try {
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: customer, json: { blockId: e.id, action: "retag", type: "hero" } }));
   check("a customer cannot correct a type", res.status === 404 && (await tagging(e.id)).block_type === "faq");
 
+  // ------------------------------------------------------------ 13c. a layout next to the type (migration 0059)
+  startPart("13c. a layout next to the type");
+  const layoutOf = async (id: string) => (await one<{ layout: string | null }>("SELECT layout FROM blocks WHERE id=$1", [id]))!.layout;
+  const retagE = async (json: Record<string, unknown>) => {
+    const r = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: e.id, action: "retag", type: "faq", ...json } }));
+    return { status: r.status, review: (await r.json()).review };
+  };
+  const undoE = async (id: string) => (await reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id }))).status;
+  const panelOf = async () => (await reviewsRoute.GET(req(`/api/reviews?block=${e.id}`, { cookie: staff }))).json();
+  // Off (the default): a layout sent anyway changes nothing, and the panel is not told of one, so it offers no layout step.
+  let laid = await retagE({ layout: "grid" });
+  check("while the switch is off a layout is not saved, and the panel is sent none", laid.status === 201 && (await layoutOf(e.id)) === null && !("layout" in (await panelOf())) && laid.review.proposedLayout == null, JSON.stringify(laid.review));
+  await undoE(laid.review.id);
+  process.env.BLOCK_LAYOUT = "on";
+  try {
+    check("on, a block with no layout is sent as having none", (await panelOf()).layout === null);
+    laid = await retagE({ layout: "accordion-tabs" });
+    check("a correction can set the layout, and says so", laid.status === 201 && (await layoutOf(e.id)) === "accordion-tabs" && laid.review.proposedLayout === "accordion-tabs"
+      && /Layout set to accordion or tabs\.$/.test(laid.review.resolutionNote), laid.review.resolutionNote);
+    check("the type stays what it was: the layout is its own field", (await tagging(e.id)).block_type === "faq" && (await panelOf()).layout === "accordion-tabs");
+    const plain = await retagE({});
+    check("a correction that names no layout leaves it alone", plain.status === 201 && (await layoutOf(e.id)) === "accordion-tabs" && plain.review.proposedLayout == null && !/Layout/.test(plain.review.resolutionNote), plain.review.resolutionNote);
+    await undoE(plain.review.id);
+    check("and undoing that one leaves the layout too", (await layoutOf(e.id)) === "accordion-tabs");
+    const cleared = await retagE({ layout: null });
+    check("a correction can clear the layout", cleared.status === 201 && (await layoutOf(e.id)) === null && cleared.review.proposedLayout === "none" && /Layout cleared\.$/.test(cleared.review.resolutionNote), cleared.review.resolutionNote);
+    check("undo puts the cleared layout back", (await undoE(cleared.review.id)) === 200 && (await layoutOf(e.id)) === "accordion-tabs");
+    check("undoing the correction that set it takes it away again", (await undoE(laid.review.id)) === 200 && (await layoutOf(e.id)) === null);
+    check("refused: a layout outside the list", (await bad({ blockId: e.id, action: "retag", type: "faq", layout: "zigzag" })) === 400 && (await bad({ blockId: e.id, action: "retag", type: "faq", layout: 7 })) === 400 && (await layoutOf(e.id)) === null);
+    const suggested = await retagE({ layout: "list", apply: false });
+    check("a suggested layout waits with its type", suggested.status === 201 && suggested.review.status === "open" && suggested.review.proposedLayout === "list" && (await layoutOf(e.id)) === null);
+    res = await reviewRoute.PATCH(req(`/api/reviews/${suggested.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "retag" } }), ctx({ id: suggested.review.id }));
+    check("deciding it sets the suggested layout", res.status === 200 && (await layoutOf(e.id)) === "list");
+    res = await reviewRoute.PATCH(req(`/api/reviews/${suggested.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: suggested.review.id }));
+    check("and undoing the decision takes it away", res.status === 200 && (await layoutOf(e.id)) === null, String(res.status));
+    const typeNow = await tagging(e.id);
+    check("the block ends as it began: the first correction's type, still a person's", typeNow.block_type === "faq" && typeNow.tag_source === "manual" && typeNow.locked, JSON.stringify(typeNow));
+  } finally {
+    delete process.env.BLOCK_LAYOUT;
+  }
+
   // ------------------------------------------------------------ 14. nothing leaves its page
   startPart("14. nothing leaves its page");
   const after = await one<{ blocks: number; pages: number }>("SELECT (SELECT count(*)::int FROM blocks) AS blocks, (SELECT count(*)::int FROM pages) AS pages");

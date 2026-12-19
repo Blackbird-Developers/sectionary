@@ -75,6 +75,15 @@ test("a type correction picks from the tagger's own lists, and nothing else", ()
   assert.deepEqual(cleanReview({ action: "retag", type: "hero" }, LISTS), { action: "retag", issue: "wrong-type", comment: null, scope: "block", type: "hero", tags: null, regions: [] });
   assert.deepEqual((cleanReview({ action: "retag", type: "footer", tags: ["dark", "minimal", "dark"], issue: "other", comment: "was a banner" }, LISTS) as { tags: string[]; issue: string }),
     { action: "retag", issue: "other", comment: "was a banner", scope: "block", type: "footer", tags: ["dark", "minimal"], regions: [] });
+  // The layout (migration 0059): its own field, only in the answer when the reviewer said something about it.
+  const LAID = { ...LISTS, layouts: ["grid", "steps"] };
+  assert.equal("layout" in cleanReview({ action: "retag", type: "hero" }, LAID), false, "left out: the block keeps its layout");
+  assert.equal((cleanReview({ action: "retag", type: "hero", layout: "grid" }, LAID) as { layout?: string | null }).layout, "grid");
+  assert.equal((cleanReview({ action: "retag", type: "hero", layout: null }, LAID) as { layout?: string | null }).layout, null, "null clears it");
+  assert.equal((cleanReview({ action: "retag", type: "hero", layout: "" }, LAID) as { layout?: string | null }).layout, null, "so does an empty string");
+  assert.ok("error" in cleanReview({ action: "retag", type: "hero", layout: "zigzag" }, LAID), "a layout outside the list");
+  assert.ok("error" in cleanReview({ action: "retag", type: "hero", layout: "hero" }, LAID), "a type is not a layout");
+  assert.ok("error" in cleanReview({ action: "retag", type: "hero", layout: "grid" }, LISTS), "without the list of layouts none is accepted");
   assert.ok("error" in cleanReview({ action: "retag" }, LISTS), "no type");
   assert.ok("error" in cleanReview({ action: "retag", type: "my-own-type" }, LISTS), "a type outside the taxonomy");
   assert.ok("error" in cleanReview({ action: "retag", type: "hero", tags: ["shiny"] }, LISTS), "a style tag outside the taxonomy");

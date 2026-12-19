@@ -9,6 +9,9 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { labelFor, typeOf, type Block } from "@/lib/blocks";
+import LayoutChoice from "@/components/layout-choice";
+import { layoutToStartFrom } from "@/lib/layouts";
+
 import { actionLabel, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, retakeOpened, saidIssue, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
 import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type RetakeWhen, type ReviewOutcome } from "@/lib/reviews";
 import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
@@ -236,7 +239,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
   // The page's height, for the rule that a block over half its page retakes the page (null until known).
   const [pageHeight, setPageHeight] = useState<number | null>(null);
   const [kind, setKind] = useState<FlagKind | null>(null);
-  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; apply: boolean } | null>(null);
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null; apply: boolean } | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [comment, setComment] = useState("");
   const [section, setSection] = useState(false);
@@ -363,12 +366,12 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
     if (kind === "retake")
       return run(() => (waiting ? reviewApi.decide(waiting.id, { decision: "retake", issue: issue ?? undefined, note, retake }) : reviewApi.create({ blockId: block.id, action: "retake", issue, comment: note, retake })), to);
     if (kind === "retag" && newType) {
-      const { type, tags, apply } = newType;
+      const { type, tags, layout, apply } = newType;
       return run(
         () =>
           waiting && apply
-            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, note })
-            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, apply }),
+            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, layout, note })
+            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, layout, issue: issue ?? undefined, comment: note, apply }),
         waiting && apply ? "open" : "rejected",
       );
     }
@@ -414,6 +417,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
               state: newType ? "done" : "needed",
               hint: newType ? null : "Type to search, then press the type (or Enter).",
               body: newType ? (
+                <div className="flex flex-col gap-3">
                 <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
                   <span>
                     {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>
@@ -422,14 +426,23 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
                     Change
                   </button>
                 </p>
+                {state.layout !== undefined && (
+                  <LayoutChoice
+                    value={newType.layout !== undefined ? newType.layout : layoutToStartFrom(waiting?.proposedLayout, state.layout) ?? null}
+                    onChange={(layout) => setNewType({ ...newType, layout })}
+                    disabled={busy}
+                  />
+                )}
+                </div>
               ) : (
                 <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
                   <RetagPicker
                     current={waiting?.proposedType ?? state.blockType}
                     tags={waiting?.proposedTags ?? state.tags}
+                    layout={layoutToStartFrom(waiting?.proposedLayout, state.layout)}
                     busy={busy}
-                    onPick={(type, tags) => setNewType({ type, tags, apply: true })}
-                    onSuggest={waiting ? undefined : (type, tags) => setNewType({ type, tags, apply: false })}
+                    onPick={(type, tags, layout) => setNewType({ type, tags, layout, apply: true })}
+                    onSuggest={waiting ? undefined : (type, tags, layout) => setNewType({ type, tags, layout, apply: false })}
                     onCancel={() => setKind(null)}
                   />
                 </Suspense>
