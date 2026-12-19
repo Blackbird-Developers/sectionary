@@ -77,6 +77,8 @@ export const blocks = pgTable("blocks", {
   wallHiddenAt: timestamp("wall_hidden_at", { withTimezone: true }),
   // Whose block_type and tags these are (migration 0023): 'manual' once a reviewer corrected them, and then no tagger writes them again.
   tagSource: text("tag_source").notNull().default("ai"), tagLockedAt: timestamp("tag_locked_at", { withTimezone: true }),
+  // How the block is arranged, next to its type (migration 0059, web/src/lib/layouts.ts). Null: nobody has said. Nothing reads or writes it while BLOCK_LAYOUT is not "on".
+  layout: text("layout"),
   // A standout block, marked in the Rate design pile (migration 0028): first in its store's turns on the wall.
   staffPick: boolean("staff_pick").notNull().default(false), staffPickAt: timestamp("staff_pick_at", { withTimezone: true }), ...timestamps,
   // Also blocks_wall_idx and blocks_wall_id_idx, covering indexes for the wall's query: migrations 0017 and 0019 (Drizzle has no INCLUDE).
@@ -179,6 +181,8 @@ export const blockReviews = pgTable("block_reviews", {
   proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),
   // What the block had before a retag was applied (migration 0023), for undo.
   previousType: text("previous_type"), previousTags: text("previous_tags").array(), previousSource: text("previous_source"),
+  // The layout a retag set or proposes ('none': it cleared it; null: it did not touch it), and what the block had before (migration 0059).
+  proposedLayout: text("proposed_layout"), previousLayout: text("previous_layout"),
   status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
   checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]),
