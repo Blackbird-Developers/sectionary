@@ -3,7 +3,7 @@
 // Alex's rating, Jo settles it. Then timing, the task board going down, taking a decision back, and the switch being off.
 import { isDeepStrictEqual as same } from "node:util";
 import { seedDay, standInBoard } from "./review-day-seed.mts";
-import type { MyDay, TeamDay } from "../src/lib/review-day.ts";
+import type { DayHistory, MyDay, TeamDay } from "../src/lib/review-day.ts";
 
 const { local, q, alex, sam, jo, lead } = await seedDay();
 let failed = 0;
@@ -36,6 +36,7 @@ try {
   const read = async (r: Response): Promise<{ status: number; body: any; text: string }> => { const text = await r.text(); return { status: r.status, text, body: text ? JSON.parse(text) : null }; };
   const mine = async (who: Who) => (await read(await day.GET(req(who, "/api/reviews/day")))).body as MyDay;
   const team = async () => (await read(await day.GET(req(lead, "/api/reviews/day?team=1")))).body as TeamDay;
+  const earlier = async (who: Who) => (await read(await day.GET(req(who, "/api/reviews/day?history=1")))).body as DayHistory;
   const act = async (who: Who, id: string, action: string, note?: string) => read(await day.POST(req(who, "/api/reviews/day", { id, action, note })));
   const rate = async (who: Who, host: string, tier: number, more: object = {}) => read(await design.POST(req(who, "/api/reviews/design", { action: "rate", host, tier, strengths: ["typography"], weaknesses: ["mobile"], note: `SECRET-${tier}`, ...more })));
   const undo = async (who: Who, id: string) => read(await design.POST(req(who, "/api/reviews/design", { action: "undo", id })));
@@ -198,7 +199,17 @@ try {
   const leftToJudge = open(await mine(alex)).filter((x) => x.label === "Is this store worth having?").length;
   await q("UPDATE review_tasks SET work_date=work_date-1, first_date=first_date-1");
   await q("UPDATE review_day_sync SET work_date=work_date-1");
+  // A weekend, a day off or early morning: the day's list is not made yet, and what was left is still theirs to do.
+  const waiting = await mine(alex);
+  const [{ yesterday }] = await q<{ yesterday: string }>("SELECT ((now() AT TIME ZONE 'Europe/Belgrade')::date - 1)::text AS yesterday");
+  const leftBy = async (who: Who) => (await earlier(who)).days.find((d) => d.date === yesterday)?.people ?? [];
+  const waitingTeam = (await team()).people.reduce((n, p) => n + p.total - p.done, 0);
+  check("before the day's list is made, what was left is still on the list, with the day it is from", open(waiting).length === unfinished && open(waiting).every((x) => x.since === yesterday) && waitingTeam >= unfinished, { waiting: waiting.tasks, waitingTeam });
+  const [ownBefore, teamBefore] = [await leftBy(alex), await leftBy(lead)];
+  check("earlier days show what was left that day: only one's own, or everyone's for those who may see the team", ownBefore.length === 1 && ownBefore[0].unfinished === unfinished
+    && teamBefore.length > 1 && teamBefore.some((p) => p.name === ownBefore[0].name && p.unfinished === unfinished), { ownBefore, teamBefore });
   const next = await plan();
+  check("and they show the same once it has been carried over", same(await leftBy(alex), ownBefore) && same(await leftBy(lead), teamBefore), { own: await leftBy(alex), team: await leftBy(lead) });
   const carried = (await mine(alex)).tasks.filter((x) => x.since);
   const fresh = (await mine(alex)).tasks.filter((x) => x.label === "Is this store worth having?" && !x.since);
   check("what was left comes first the next day, with the day it is from, and two new stores come on top of it", unfinished > 0 && carried.length === unfinished && next.carried >= unfinished
@@ -230,6 +241,11 @@ try {
   await plan();
   const later = await toJudge();
   check("a store left unjudged stays, and two new ones come on top", later.length === 3 && later.filter((x) => x.since).length === 1 && later.some((x) => x.host === replaced[0].host && x.since), later);
+  // Judged before the day's list is made, a task from an earlier day counts for the day it was finished.
+  await q("UPDATE review_tasks SET work_date=work_date-1 WHERE id=$1", [later[0].id]);
+  const early = await judge(alex, later[0].host);
+  const [finished] = await q<{ today: boolean }>("SELECT work_date=(now() AT TIME ZONE 'Europe/Belgrade')::date AS today FROM review_tasks WHERE id=$1", [later[0].id]);
+  check("finished before the day's list is made, a task counts for today", early.status === 201 && finished.today && (await mine(alex)).tasks.find((x) => x.id === later[0].id)?.status === "done", early.body);
 
   // ---------------------------------------------------------------- nobody free to settle
   const active = async (on: boolean) => { await q("RESET ROLE"); await q("UPDATE review_people SET active=$2 WHERE user_id=$1", [jo.id, on]); await q("SET ROLE sectionary_app"); };

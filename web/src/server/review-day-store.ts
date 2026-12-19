@@ -7,7 +7,7 @@
 
 import type postgres from "postgres";
 import { CALIBRATION_STORES } from "../lib/design-rating.ts";
-import { LEASE_SECONDS, type DaySync, type DayTask, type DayTaskKind, type DayTaskStatus, type MyDay, type TeamDay } from "../lib/review-day.ts";
+import { HISTORY_DAYS, LEASE_SECONDS, type DayHistory, type DaySync, type DayTask, type DayTaskKind, type DayTaskStatus, type MyDay, type TeamDay } from "../lib/review-day.ts";
 import { DesignError, RATEABLE, VERDICT } from "./design-store.ts";
 
 type Sql = postgres.Sql | postgres.TransactionSql;
@@ -20,6 +20,11 @@ const boardOn = () => process.env.REVIEW_DAY_BOARD === "on";
 /** The team's working day. Times are kept in UTC; only the date is local. */
 const TODAY = (sql: Sql) => sql`(now() AT TIME ZONE 'Europe/Belgrade')::date`;
 const OPEN = (sql: Sql) => sql`t.status IN ('open', 'blocked')`;
+/**
+ * What is on a person's list now: today's tasks, and anything unfinished from an earlier day. The morning run moves unfinished
+ * tasks to today, but it does not run at a weekend, on a day off or before 06:00, and the work is still theirs then.
+ */
+const ON_LIST = (sql: Sql) => sql`(t.work_date=${TODAY(sql)} OR ${OPEN(sql)})`;
 /** Seconds over `review_time x`: a running stretch counts up to now, or to where its page was last heard from if it went quiet. */
 export const SECONDS = (sql: Sql) => sql`coalesce(round(extract(epoch FROM sum(coalesce(x.ended_at, CASE WHEN now() - x.seen_at <= make_interval(secs => ${LEASE_SECONDS}) THEN now() ELSE x.seen_at END) - x.started_at))), 0)::int`;
 /** What a person (`who`) spent on reviews on a day, whatever became of the task: carried over or replaced, the time was theirs. */
@@ -110,7 +115,7 @@ async function nextFor(tx: Sql, siteId: string, first: string | null): Promise<s
 
 /** A decision was saved: close the task it answers, credited to whoever decided, and work out what the store needs next. */
 async function decided(tx: Sql, by: string, siteId: string, kind: DayTaskKind, decisionId: string): Promise<void> {
-  let [task] = await tx`SELECT t.id, t.user_id, t.evidence, t.evidence IS NOT DISTINCT FROM ${EVIDENCE(tx, siteId)} AS same FROM review_tasks t
+  let [task] = await tx`SELECT t.id, t.user_id, t.work_date::text AS day, t.evidence, t.evidence IS NOT DISTINCT FROM ${EVIDENCE(tx, siteId)} AS same FROM review_tasks t
     WHERE t.site_id=${siteId} AND t.kind=${kind} AND ${OPEN(tx)} FOR UPDATE`;
   if (task?.user_id === by && task.evidence && !task.same) {
     throw new DesignError("This store's pictures changed after you started. Reload the page, look again and press Start.", 409, "PICTURES_CHANGED");
@@ -122,13 +127,15 @@ async function decided(tx: Sql, by: string, siteId: string, kind: DayTaskKind, d
   const [takesPart] = await tx`SELECT 1 FROM review_people WHERE user_id=${by}`;
   if (!task && !takesPart) return;
   // From the ordinary piles, with no task of theirs: it counts for them all the same, with no time to show.
+  // A task finished before the day's list was made (a weekend, a day off, early morning) counts for the day it was finished.
   const [done] = task
-    ? await tx`UPDATE review_tasks SET user_id=${by}, status='done', note=NULL, done_at=now(), decision_id=${decisionId} WHERE id=${task.id} RETURNING id, work_date::text AS day`
+    ? await tx`UPDATE review_tasks SET user_id=${by}, status='done', note=NULL, done_at=now(), decision_id=${decisionId}, work_date=${TODAY(tx)} WHERE id=${task.id} RETURNING id, work_date::text AS day`
     : await tx`INSERT INTO review_tasks (user_id, kind, site_id, work_date, first_date, status, done_at, decision_id)
         VALUES (${by}, ${kind}, ${siteId}, ${TODAY(tx)}, ${TODAY(tx)}, 'done', now(), ${decisionId}) RETURNING id, work_date::text AS day`;
   await stopClock(tx, by, done.id as string);
   await log(tx, done.id as string, by, "done");
   await touch(tx, by, dateOf(done));
+  if (task && dateOf(task) !== dateOf(done)) await touch(tx, by, dateOf(task));
 }
 
 /** Holds a store's row. Not FOR UPDATE: saving a review already shares the row, so two people judging one store at once would each wait for the other. */
@@ -294,10 +301,10 @@ const syncOf = (r: Record<string, unknown> | undefined): DaySync =>
   !boardOn() ? "off" : !r ? "none" : r.problem === "no-member" || (r.attempts as number) >= 5 ? "attention" : (r.sent_version as number) >= (r.version as number) ? "sent" : "waiting";
 
 export async function myDay(sql: Sql, me: string, seesTeam: boolean): Promise<MyDay> {
-  const rows = await sql`SELECT t.id, t.kind, t.status, t.note, s.host, coalesce(s.brand, s.host) AS brand, CASE WHEN t.first_date < t.work_date THEN t.first_date::text END AS since,
+  const rows = await sql`SELECT t.id, t.kind, t.status, t.note, s.host, coalesce(s.brand, s.host) AS brand, CASE WHEN t.first_date < ${TODAY(sql)} THEN t.first_date::text END AS since,
       (SELECT ${SECONDS(sql)} FROM review_time x WHERE x.task_id=t.id AND x.user_id=${me}) AS seconds,
       EXISTS (SELECT 1 FROM review_time x WHERE x.task_id=t.id AND x.user_id=${me} AND x.ended_at IS NULL AND now() - x.seen_at <= make_interval(secs => ${LEASE_SECONDS})) AS running
-    FROM review_tasks t JOIN sites s ON s.id=t.site_id WHERE t.user_id=${me} AND t.work_date=${TODAY(sql)} AND t.status<>'replaced'
+    FROM review_tasks t JOIN sites s ON s.id=t.site_id WHERE t.user_id=${me} AND ${ON_LIST(sql)} AND t.status<>'replaced'
     ORDER BY t.first_date, t.created_at, t.id`;
   const [sync] = await sql`SELECT version, sent_version, attempts, problem FROM review_day_sync WHERE user_id=${me} AND work_date=${TODAY(sql)}`;
   const [{ date, seconds }] = await sql`SELECT ${TODAY(sql)}::text AS date, ${DAY_SECONDS(sql, me, TODAY(sql))} AS seconds`;
@@ -312,11 +319,11 @@ export async function myDay(sql: Sql, me: string, seesTeam: boolean): Promise<My
 export async function teamDay(sql: Sql): Promise<TeamDay> {
   const [people, [all], [{ date }]] = [
     await sql`SELECT coalesce(u.name, u.email) AS name, count(t.id) FILTER (WHERE t.status<>'replaced')::int AS total, count(t.id) FILTER (WHERE t.status='done')::int AS done,
-        count(t.id) FILTER (WHERE t.status='blocked')::int AS blocked, count(t.id) FILTER (WHERE t.status<>'replaced' AND t.first_date < t.work_date)::int AS carried,
+        count(t.id) FILTER (WHERE t.status='blocked')::int AS blocked, count(t.id) FILTER (WHERE t.status<>'replaced' AND t.first_date < ${TODAY(sql)})::int AS carried,
         ${DAY_SECONDS(sql, sql`u.id`, TODAY(sql))} AS seconds,
         count(t.id) FILTER (WHERE t.status='done' AND NOT EXISTS (SELECT 1 FROM review_time x WHERE x.task_id=t.id))::int AS untimed,
         y.version, y.sent_version, y.attempts, y.problem
-      FROM review_people p JOIN users u ON u.id=p.user_id LEFT JOIN review_tasks t ON t.user_id=u.id AND t.work_date=${TODAY(sql)}
+      FROM review_people p JOIN users u ON u.id=p.user_id LEFT JOIN review_tasks t ON t.user_id=u.id AND ${ON_LIST(sql)}
         LEFT JOIN review_day_sync y ON y.user_id=u.id AND y.work_date=${TODAY(sql)}
       WHERE p.active GROUP BY u.id, y.id ORDER BY 1`,
     await sql`SELECT count(DISTINCT t.site_id) FILTER (WHERE t.status='done')::int AS stores, count(*) FILTER (WHERE t.status='done' AND t.kind='site')::int AS verdicts,
@@ -331,4 +338,28 @@ export async function teamDay(sql: Sql): Promise<TeamDay> {
     people: people.map((p) => ({ name: p.name as string, done: p.done as number, total: p.total as number, blocked: p.blocked as number, carried: p.carried as number, seconds: p.seconds as number, untimed: p.untimed as number, sync: syncOf(p.version == null ? undefined : p) })),
     stores: all.stores as number, verdicts: all.verdicts as number, firstRatings: all.first as number, secondRatings: all.second as number, settled: all.settled as number, unassigned: all.unassigned as number,
   };
+}
+
+/**
+ * The days before today, newest first: what each person finished, what they left unfinished and the time they spent. Read from
+ * what was saved then (when a task was done, the note made when it was carried over, the stretches timed), so a task that has
+ * moved on since still counts for its day. Those who may see the team's day see everyone, the rest only themselves. Days on
+ * which nothing happened are left out.
+ */
+export async function dayHistory(sql: Sql, me: string, seesTeam: boolean): Promise<DayHistory> {
+  const rows = await sql`SELECT d.day::text AS day, coalesce(u.name, u.email) AS name,
+      (SELECT count(*)::int FROM review_tasks t WHERE t.user_id=u.id AND t.status='done' AND (t.done_at AT TIME ZONE 'Europe/Belgrade')::date=d.day) AS done,
+      (SELECT count(*)::int FROM review_task_events e WHERE e.event='carried' AND e.user_id=u.id AND e.detail='From ' || d.day::text)
+        + (SELECT count(*)::int FROM review_tasks t WHERE t.user_id=u.id AND ${OPEN(sql)} AND t.work_date=d.day) AS unfinished,
+      ${DAY_SECONDS(sql, sql`u.id`, sql`d.day`)} AS seconds
+    FROM (SELECT generate_series(${TODAY(sql)} - ${HISTORY_DAYS}::int, ${TODAY(sql)} - 1, interval '1 day')::date AS day) d
+      CROSS JOIN review_people p JOIN users u ON u.id=p.user_id
+    WHERE ${seesTeam ? sql`(p.active OR u.id=${me})` : sql`u.id=${me}`}
+    ORDER BY d.day DESC, 2`;
+  const days: DayHistory["days"] = [];
+  for (const r of rows) {
+    if (days.at(-1)?.date !== r.day) days.push({ date: r.day as string, people: [] });
+    days.at(-1)!.people.push({ name: r.name as string, done: r.done as number, unfinished: r.unfinished as number, seconds: r.seconds as number });
+  }
+  return { days: days.filter((d) => d.people.some((p) => p.done || p.unfinished || p.seconds)) };
 }
