@@ -94,7 +94,7 @@ type Filters = { host: string; page: string; block: string; issue: string; vp: s
 const NO_FILTERS: Filters = { host: "", page: "", block: "", issue: "", vp: "", by: "" };
 type Kind = "hide" | "keep" | "retake" | "retag";
 /** A block's type and style tags as the queue shows them: what a retag changes, and what its undo puts back. */
-type Tagging = Pick<QueueItem, "type" | "blockType" | "tags" | "tagSource" | "layout">;
+type Tagging = Pick<QueueItem, "type" | "blockType" | "tags" | "tagSource" | "layout" | "alsoTypes">;
 /** What a decision did to a queue entry, kept so Z can take it back. */
 type Result = { text: string; reviewId: string; to: "open" | "rejected"; before?: Tagging };
 type Entry = QueueItem & { result?: Result };
@@ -708,7 +708,7 @@ function Decision({
   // When the page retake that comes with the decision starts (migration 0047): asked only when there is one.
   const [when, setWhen] = useState<RetakeWhen | null>(null);
   // With "Correct the type": the type picked in step 2, sent on Submit.
-  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null } | null>(null);
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null; also?: string[] } | null>(null);
   // The marked parts go with whatever is decided; none marked sends nothing.
   const { regions, setRegions, marking, setMarking } = marks;
   const marked = regions.length ? regions : undefined;
@@ -772,20 +772,20 @@ function Decision({
 
   /** Set the block's type by hand: on its waiting review when there is one, as a review of its own otherwise. */
   const retag = useCallback(
-    async (type: string, tags: string[] | undefined, layout?: string | null) => {
+    async (type: string, tags: string[] | undefined, layout?: string | null, also?: string[]) => {
       if (busy || entry.result) return;
       if (unsaid) return setHint(`To submit: ${unsaid}.`);
       const note = comment.trim() || undefined;
-      const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource, layout: entry.layout };
-      const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual", layout: layout !== undefined ? layout : entry.layout };
+      const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource, layout: entry.layout, alsoTypes: entry.alsoTypes };
+      const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual", layout: layout !== undefined ? layout : entry.layout, alsoTypes: entry.alsoTypes && (also ?? entry.alsoTypes).filter((t) => t !== type) };
       setBusy(true);
       setHint(null);
       try {
         if (waiting && waiting.action !== "retake") {
-          const out = await reviewApi.decide(waiting.id, { decision: "retag", type, tags, layout, note, regions: marked });
+          const out = await reviewApi.decide(waiting.id, { decision: "retag", type, tags, layout, also, note, regions: marked });
           onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open", before }, out, entry.block.id, now);
         } else {
-          const out = await reviewApi.create({ blockId: entry.block.id, action: "retag", type, tags, layout, issue: issue ?? undefined, comment: note, regions: marked });
+          const out = await reviewApi.create({ blockId: entry.block.id, action: "retag", type, tags, layout, also, issue: issue ?? undefined, comment: note, regions: marked });
           onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected", before }, out, entry.block.id, now);
         }
       } catch (e) {
@@ -831,7 +831,7 @@ function Decision({
   const submit = useCallback(() => {
     if (busy || entry.result) return;
     if (missing) return setHint(`To submit: ${missing}`);
-    if (kind === "retag") return void (newType && retag(newType.type, newType.tags, newType.layout));
+    if (kind === "retag") return void (newType && retag(newType.type, newType.tags, newType.layout, newType.also));
     if (kind) void act(kind);
   }, [busy, entry.result, missing, kind, newType, retag, act]);
 
@@ -915,13 +915,14 @@ function Decision({
           key: "what",
           title: "Pick the right type",
           state: newType ? "done" : "needed",
-          hint: newType ? null : "Type to search, then press the type (or Enter).",
+          hint: newType ? null : entry.alsoTypes ? "Type to search, then press the main type (or Enter). Two things at once? Press “+ Also” first." : "Type to search, then press the type (or Enter).",
           body: newType ? (
             <div className="flex flex-col gap-3">
             <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
               <span>
                 New type: <span className="font-semibold">{labelFor(newType.type)}</span>{" "}
                     <span className="text-muted-foreground">{entry.blockType === newType.type ? "(the same as now)" : entry.blockType ? `(was ${labelFor(entry.blockType)})` : "(no type before)"}</span>
+                {(newType.also ?? (entry.alsoTypes ?? []).filter((t) => t !== newType.type)).length > 0 && <span className="text-muted-foreground"> · also {(newType.also ?? (entry.alsoTypes ?? []).filter((t) => t !== newType.type)).map(labelFor).join(", ")}</span>}
               </span>
               <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                 Change
@@ -942,8 +943,9 @@ function Decision({
                 suggested={waiting?.proposedType ?? null}
                 tags={waiting?.proposedTags ?? entry.tags}
                 layout={layoutToStartFrom(waiting?.proposedLayout, entry.layout)}
+                also={entry.alsoTypes && (waiting?.proposedAlso ?? entry.alsoTypes)}
                 busy={busy}
-                onPick={(type, tags, layout) => setNewType({ type, tags, layout })}
+                onPick={(type, tags, layout, also) => setNewType({ type, tags, layout, also })}
                 onCancel={() => setKind(null)}
               />
             </Suspense>
@@ -1288,6 +1290,7 @@ function About({ item }: { item: Entry }) {
         </span>
       </div>
       <CurrentType now={typeNowOf(item)} />
+      {(item.alsoTypes?.length ?? 0) > 0 && <p className="text-muted-foreground">Also: {item.alsoTypes!.map(labelFor).join(", ")}</p>}
       {item.layout && <p className="text-muted-foreground">Layout: {layoutLabel(item.layout)}</p>}
       {item.tags.length > 0 && <p className="text-muted-foreground">Style tags: {item.tags.join(", ")}</p>}
       <p className="text-muted-foreground">
