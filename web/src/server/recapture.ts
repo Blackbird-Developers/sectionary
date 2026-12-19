@@ -37,6 +37,7 @@
 // so no "@/..." imports here: both hand in their own postgres.js transaction.
 
 import type postgres from "postgres";
+import { copyAlso } from "./also-types.ts";
 import { cleanRecipe, learned, mergeRecipes, recipeLine } from "../lib/recipes.ts";
 import { issueLabel, MODEL_REVIEWER_PATTERN, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
 
@@ -145,6 +146,8 @@ export async function carryReviews(tx: Tx, o: { from: string; to: string; captur
             'agent', 'import', 'hide', substring(n.wall_hidden_reason FROM '^review: ([a-z-]+)'), n.wall_hidden_reason, 'applied', 'import', now(),
             ${`Hidden before ${again}, and still hidden.`}::text, ARRAY[n.id]
           FROM blocks n JOIN captures c ON c.id = n.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE n.id = ${same.id}`;
+        // Its also types (migration 0058) go with a hand-set type.
+        if (old.manual) await copyAlso(tx, old.id, same.id);
         if (old.hidden) done.hides++;
         if (old.manual) done.types++;
       }
