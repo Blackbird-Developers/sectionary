@@ -401,8 +401,9 @@ You do not review blocks. The team does. Your job is to learn from what the team
 4. Tagger fixes: when people correct a block's type, what the tagger confused and one sentence the tagger's instructions should gain.
 5. Questions: where the team's decisions disagree with each other, or something cannot be told from the evidence. Ask, do not decide.
 
-You get the lessons learned so far and a batch of new decisions, each about one block with that block's screenshot. Answer with the complete updated lists:
-- Keep every existing cause, rule and tagger fix unless the new decisions show it was wrong; reuse its id. Rewrite one when the new evidence sharpens it.
+You get the lessons learned so far and a batch of new decisions, each about one block with that block's screenshot. Answer only with what this batch adds or changes. Everything you leave out is kept exactly as it is, so do not repeat it:
+- Send a cause, store note, team rule or tagger fix only when it is new, when decisions of this batch are cases of it, or when this batch shows it should be rewritten or was wrong. Reuse its id (for a store note its host, for a tagger fix its from and to) so it replaces the old one.
+- questions is the one exception: always send the full list of questions still open, because an empty list means none are left.
 - new_cases is how many decisions of THIS batch the entry explains (0 if none).
 - examples are the ids of decisions that show it (r:, c: or s: and 8 characters, as given), at most 5, newest first.
 - Base everything on the evidence. A cause seen once is low confidence. Do not invent stores, numbers or decisions.

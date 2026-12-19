@@ -212,3 +212,39 @@ test("a decision about a full page or a whole site does not carry the block it n
   const about = new Map(log.map((r) => [r.comment as string, r.about_block as boolean]));
   assert.deepEqual(["block hide", "opened by a hide", "asked from the block's panel", "page retake", "site retake", "site hide", "page hide"].map((c) => about.get(c)), [true, true, true, false, false, false, false]);
 });
+
+test("an answer cut off at the limit is asked for again in halves, and a lone decision that cannot fit fails the run", async () => {
+  // Everything the tests above left is read first, so only the three below are new.
+  await runLearner(sql, { trigger: "manual", fetchShot: shot, client: model(answer).client });
+  const before = (await latestLessons(sql))?.learnedFrom ?? 0;
+  for (const [i, name] of ["first", "second", "third"].entries()) {
+    const [r] = await review(1, { comment: `${name} of three` });
+    await sql`UPDATE block_reviews SET updated_at = now() - make_interval(secs => ${70 - i}) WHERE id = ${r.id}`;
+  }
+  const sizes: number[] = [];
+  /** Cut off whenever it is asked about more than `fits` decisions at once. */
+  const tight = (fits: number) => ({
+    messages: {
+      stream: (params: { messages: { content: { type: string; text?: string }[] }[] }) => {
+        const n = params.messages[0].content.filter((c) => c.type === "text" && / of three/.test(c.text ?? "")).reduce((sum, c) => sum + (c.text!.match(/ of three/g) ?? []).length, 0);
+        sizes.push(n);
+        return { finalMessage: async () => n > fits
+          ? { stop_reason: "max_tokens", content: [{ type: "text", text: '{"summary":"cut' }], usage: { input_tokens: 10_000, output_tokens: 64_000 } }
+          : { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(answer) }], usage: { input_tokens: 10_000, output_tokens: 2_000 } } };
+      },
+    },
+  }) as never;
+
+  const none = await runLearner(sql, { trigger: "manual", fetchShot: shot, client: tight(0) });
+  assert.equal(none.status, "failed", "one decision whose answer cannot fit still fails");
+  assert.match(none.message, /max_tokens/);
+  assert.deepEqual(sizes, [3, 2, 1], "it halved down to one decision before giving up");
+
+  sizes.length = 0;
+  const run = await runLearner(sql, { trigger: "manual", fetchShot: shot, client: tight(1) });
+  assert.equal(run.status, "done");
+  assert.equal(run.read, 3, "every decision was read");
+  assert.deepEqual(sizes, [3, 2, 1, 1, 1], "three, then the older two, then one at a time, oldest first");
+  assert.equal((await latestLessons(sql))?.learnedFrom, before + 3);
+  assert.equal((await runLearner(sql, { trigger: "manual", fetchShot: shot, client: tight(1) })).status, "skipped", "nothing is read twice");
+});
