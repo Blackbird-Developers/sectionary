@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { labelFor } from "@/lib/blocks";
+import { MAX_ALSO_TYPES } from "@/lib/review-rules";
 import { ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 
 /** Every block type the tagger may give, with the one line that says what it means: the closed list a correction picks from. */
@@ -17,11 +18,16 @@ const TYPES: { key: string; label: string; meaning: string; group: string }[] = 
  * narrow the list, arrows to move, Enter to set the highlighted type, Escape to leave. The style
  * tags are sent only when one was changed, so a correction of the type alone keeps the block's tags.
  *
+ * A block that is two things at once gets "also" types (migration 0058): press "+ Also" on up to two
+ * more types (or Shift+Enter), then pick the main one. They are offered only when `also` is given, and
+ * sent only when changed.
+ *
  * What is set here is locked: neither tagger writes the block's type or tags again (migration 0023).
  */
 export default function RetagPicker({
   current,
   tags,
+  also,
   busy,
   onPick,
   onSuggest,
@@ -30,15 +36,19 @@ export default function RetagPicker({
   /** The block's type now, when it is one from the list. */
   current: string | null;
   tags: string[];
+  /** The other kinds of section the block is now. Absent: also types are off, and the picker offers none. */
+  also?: string[];
   busy: boolean;
-  onPick: (type: string, tags: string[] | undefined) => void;
+  /** `also` is set only when the reviewer changed the also types (or the new main type was one of them). */
+  onPick: (type: string, tags: string[] | undefined, also: string[] | undefined) => void;
   /** Leave the type as it is and put the correction in the queue for someone to decide. */
-  onSuggest?: (type: string, tags: string[] | undefined) => void;
+  onSuggest?: (type: string, tags: string[] | undefined, also: string[] | undefined) => void;
   onCancel: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(() => Math.max(TYPES.findIndex((t) => t.key === current), 0));
   const [style, setStyle] = useState<string[]>(tags);
+  const [more, setMore] = useState<string[]>(also ?? []);
   const list = useRef<HTMLUListElement>(null);
 
   const shown = useMemo(() => {
@@ -48,6 +58,14 @@ export default function RetagPicker({
   const index = Math.min(at, Math.max(shown.length - 1, 0));
   const chosen = shown[index] as (typeof TYPES)[number] | undefined;
   const changedTags = style.length !== tags.length || style.some((t) => !tags.includes(t)) ? style : undefined;
+  /** The also types to send with this main type: never the main type itself, and nothing when they are as they were. */
+  const alsoWith = (type: string) => {
+    if (!also) return undefined;
+    const next = more.filter((t) => t !== type);
+    return next.length !== also.length || next.some((t, i) => t !== also[i]) ? next : undefined;
+  };
+  const full = more.length >= MAX_ALSO_TYPES;
+  const toggleAlso = (type: string) => setMore((m) => (m.includes(type) ? m.filter((t) => t !== type) : m.length >= MAX_ALSO_TYPES ? m : [...m, type]));
 
   const move = (to: number) => {
     const next = Math.min(Math.max(to, 0), shown.length - 1);
@@ -73,7 +91,8 @@ export default function RetagPicker({
           if (e.key === "ArrowDown") move(index + 1);
           else if (e.key === "ArrowUp") move(index - 1);
           else if (e.key === "Escape") onCancel();
-          else if (chosen) onPick(chosen.key, changedTags);
+          else if (chosen && also && e.shiftKey) toggleAlso(chosen.key);
+          else if (chosen) onPick(chosen.key, changedTags, alsoWith(chosen.key));
         }}
         placeholder="Search block types…"
         aria-label="Block type"
@@ -93,15 +112,50 @@ export default function RetagPicker({
             aria-selected={n === index}
             title={t.meaning}
             onPointerMove={() => n !== index && setAt(n)}
-            onClick={() => !busy && onPick(t.key, changedTags)}
+            onClick={() => !busy && onPick(t.key, changedTags, alsoWith(t.key))}
             className={cn("flex cursor-pointer items-baseline gap-2 px-2.5 py-1.5 text-[12px]", n === index && "bg-primary text-primary-foreground")}
           >
             <span className="shrink-0 font-medium">{t.label}</span>
             {t.key === current && <span className={cn("shrink-0 text-[11px]", n === index ? "text-primary-foreground/80" : "text-muted-foreground")}>now</span>}
             <span className={cn("min-w-0 flex-1 truncate", n === index ? "text-primary-foreground/80" : "text-muted-foreground")}>{t.meaning}</span>
+            {also && (more.includes(t.key) || !full) && (
+              <button
+                type="button"
+                aria-pressed={more.includes(t.key)}
+                title={more.includes(t.key) ? `No longer also ${t.label}` : `The block is also ${t.label}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleAlso(t.key);
+                }}
+                className={cn(
+                  "shrink-0 self-center rounded-full border px-1.5 text-[11px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  more.includes(t.key) ? "border-transparent bg-foreground text-background" : n === index ? "border-primary-foreground/50 hover:bg-primary-foreground/15" : "bg-background text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {more.includes(t.key) ? "Also ✓" : "+ Also"}
+              </button>
+            )}
           </li>
         ))}
       </ul>
+      {also && (
+        <div className="flex flex-wrap items-center gap-1 text-[12px]" aria-live="polite">
+          <span className="text-muted-foreground">Also{more.length ? ":" : `: none. Press “+ Also” on up to ${MAX_ALSO_TYPES} more types if it is two things at once.`}</span>
+          {more.map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => toggleAlso(key)}
+              title="Remove"
+              aria-label={`Remove ${TYPES.find((t) => t.key === key)?.label ?? key}`}
+              className="h-6 rounded-full border bg-background px-2 text-[11px] font-medium outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring touch:h-9"
+            >
+              {TYPES.find((t) => t.key === key)?.label ?? key} ×
+            </button>
+          ))}
+          {full && <span className="text-muted-foreground">({MAX_ALSO_TYPES} at most)</span>}
+        </div>
+      )}
       <details className="text-[12px]">
         <summary className="cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
           Style tags{style.length ? `: ${style.join(", ")}` : " (none)"}
@@ -127,11 +181,11 @@ export default function RetagPicker({
         </div>
       </details>
       <div className="flex flex-wrap gap-1.5">
-        <Button size="sm" disabled={busy || !chosen} onClick={() => chosen && onPick(chosen.key, changedTags)}>
+        <Button size="sm" disabled={busy || !chosen} onClick={() => chosen && onPick(chosen.key, changedTags, alsoWith(chosen.key))}>
           Set type{chosen ? `: ${chosen.label}` : ""}
         </Button>
         {onSuggest && (
-          <Button size="sm" variant="outline" disabled={busy || !chosen} onClick={() => chosen && onSuggest(chosen.key, changedTags)} title="Leave the type as it is and put this in the queue for someone to decide">
+          <Button size="sm" variant="outline" disabled={busy || !chosen} onClick={() => chosen && onSuggest(chosen.key, changedTags, alsoWith(chosen.key))} title="Leave the type as it is and put this in the queue for someone to decide">
             Suggest only
           </Button>
         )}

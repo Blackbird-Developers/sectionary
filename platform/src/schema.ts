@@ -82,6 +82,13 @@ export const blocks = pgTable("blocks", {
   // Also blocks_wall_idx and blocks_wall_id_idx, covering indexes for the wall's query: migrations 0017 and 0019 (Drizzle has no INCLUDE).
 }, (t) => [uniqueIndex("blocks_capture_vp_index_uidx").on(t.captureId, t.viewport, t.blockIndex), index("blocks_capture_idx").on(t.captureId), index("blocks_viewport_idx").on(t.viewport), index("blocks_type_hint_idx").on(t.typeHint), index("blocks_block_type_idx").on(t.blockType), index("blocks_tags_gin_idx").using("gin", t.tags)]);
 
+// A block's also types (migration 0058, web/src/server/also-types.ts): the other kinds of section a reviewer says it is, next to
+// blocks.block_type. At most two, never the main type; the app holds that. Nothing reads or writes it while ALSO_TYPES is not "on".
+export const blockAlsoTypes = pgTable("block_also_types", {
+  blockId: uuid("block_id").notNull().references(() => blocks.id, { onDelete: "cascade" }), type: text("type").notNull(),
+  position: smallint("position").notNull().default(0), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.blockId, t.type] }), index("block_also_types_type_idx").on(t.type)]);
+
 export const taxonomy = pgTable("taxonomy", {
   id: uuid("id").primaryKey().defaultRandom(), kind: text("kind").notNull(), key: text("key").notNull(), label: text("label").notNull(), synonyms: text("synonyms").array().notNull().default([]), parentId: uuid("parent_id"), ...timestamps,
 }, (t) => [uniqueIndex("taxonomy_kind_key_uidx").on(t.kind, t.key), index("taxonomy_kind_idx").on(t.kind), index("taxonomy_synonyms_gin_idx").using("gin", t.synonyms)]);
@@ -179,6 +186,8 @@ export const blockReviews = pgTable("block_reviews", {
   proposedType: text("proposed_type"), proposedTags: text("proposed_tags").array(),
   // What the block had before a retag was applied (migration 0023), for undo.
   previousType: text("previous_type"), previousTags: text("previous_tags").array(), previousSource: text("previous_source"),
+  // The also types a retag set or proposes, and what the block had before (migration 0058). Null: it did not touch them.
+  proposedAlso: text("proposed_also").array(), previousAlso: text("previous_also").array(),
   status: text("status").notNull().default("open"), resolvedBy: text("resolved_by"), resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }), resolutionNote: text("resolution_note"),
   checks: jsonb("checks").notNull().default([]), appliedBlocks: uuid("applied_blocks").array().notNull().default([]),

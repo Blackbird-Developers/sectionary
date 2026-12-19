@@ -128,6 +128,22 @@ What sending needs, in order:
    when your invite is ready"). Before the first email goes out, it says what
    following stores keeps and sends, and how to stop it.
 
+## Also types
+
+A block that is two kinds of section at once (migration 0058), off unless
+`ALSO_TYPES` is `on`.
+
+- **What it is.** A block keeps its one main type. A reviewer correcting the
+  type can add up to two more, its "also" types (`block_also_types`). The
+  wall's type filter then finds the block under each of them too. Only people
+  set them; neither tagger writes them.
+- **Turning it on.** Apply migration 0058 before setting `ALSO_TYPES=on` on
+  the web task. The code is safe to deploy before the migration: while the
+  switch is off nothing reads or writes the new table or columns.
+- **Turning it off.** Unset the switch. The rows stay, and nothing reads them.
+- **Not yet.** The public API and the MCP tools still send one type a block,
+  and the review learner does not yet learn from an added type.
+
 ## My day
 
 The review team's daily list (`/review/day`, migration 0056), off unless

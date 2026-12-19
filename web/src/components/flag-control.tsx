@@ -236,7 +236,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
   // The page's height, for the rule that a block over half its page retakes the page (null until known).
   const [pageHeight, setPageHeight] = useState<number | null>(null);
   const [kind, setKind] = useState<FlagKind | null>(null);
-  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; apply: boolean } | null>(null);
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; also: string[] | undefined; apply: boolean } | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [comment, setComment] = useState("");
   const [section, setSection] = useState(false);
@@ -363,12 +363,12 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
     if (kind === "retake")
       return run(() => (waiting ? reviewApi.decide(waiting.id, { decision: "retake", issue: issue ?? undefined, note, retake }) : reviewApi.create({ blockId: block.id, action: "retake", issue, comment: note, retake })), to);
     if (kind === "retag" && newType) {
-      const { type, tags, apply } = newType;
+      const { type, tags, also, apply } = newType;
       return run(
         () =>
           waiting && apply
-            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, note })
-            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, apply }),
+            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, also, note })
+            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, also, issue: issue ?? undefined, comment: note, apply }),
         waiting && apply ? "open" : "rejected",
       );
     }
@@ -417,6 +417,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
                 <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
                   <span>
                     {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>
+                    {(newType.also ?? (state.alsoTypes ?? []).filter((t) => t !== newType.type)).length > 0 && <span className="text-muted-foreground"> · also {(newType.also ?? (state.alsoTypes ?? []).filter((t) => t !== newType.type)).map(labelFor).join(", ")}</span>}
                   </span>
                   <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                     Change
@@ -427,9 +428,10 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
                   <RetagPicker
                     current={waiting?.proposedType ?? state.blockType}
                     tags={waiting?.proposedTags ?? state.tags}
+                    also={state.alsoTypes && (waiting?.proposedAlso ?? state.alsoTypes)}
                     busy={busy}
-                    onPick={(type, tags) => setNewType({ type, tags, apply: true })}
-                    onSuggest={waiting ? undefined : (type, tags) => setNewType({ type, tags, apply: false })}
+                    onPick={(type, tags, also) => setNewType({ type, tags, also, apply: true })}
+                    onSuggest={waiting ? undefined : (type, tags, also) => setNewType({ type, tags, also, apply: false })}
                     onCancel={() => setKind(null)}
                   />
                 </Suspense>
