@@ -638,7 +638,19 @@ try {
   const alsoOf = async (id: string) => (await local.db.query<{ type: string }>("SELECT type FROM block_also_types WHERE block_id=$1 ORDER BY position, type", [id])).rows.map((r) => r.type);
   // The wall's own answer for one type. `e` may be off the wall (its capture is not the live one), so the wall is asked about a block that is on it.
   await rebuildWall();
-  const alsoWall = (await one<{ id: string; block: string }>("SELECT w.id, w.block FROM wall_shown w WHERE w.block NOT IN ('faq','how-it-works','testimonials','footer') AND w.id<>$1 ORDER BY w.id LIMIT 1", [e.id]))!;
+  // The wall shows one block per store, viewport and type, so a block corrected to faq stays on the wall only where its
+  // store shows no faq already. Picked by chance (the first by id, and ids are random), it dropped off the wall in about
+  // one run in four. So: from another store than the block above, where no block of the page it shows is a faq or one of
+  // the also types, never reviewed, the first by host and place on the page. Not from a page the capture rules flagged
+  // either: section 22 needs those untouched.
+  const alsoWall = (await one<{ id: string; block: string }>(
+    `SELECT w.id, w.block FROM wall_shown w JOIN captures c ON c.id=w.capture_id JOIN pages p ON p.id=c.page_id
+     WHERE w.block NOT IN ('faq','how-it-works','testimonials','footer') AND w.store_id<>$1
+       AND NOT EXISTS (SELECT 1 FROM blocks b2 JOIN captures c2 ON c2.id=b2.capture_id JOIN pages p2 ON p2.live_capture_id=c2.id
+         WHERE p2.site_id=w.store_id AND b2.viewport=w.viewport AND regexp_replace(coalesce(b2.block_type, b2.type_hint), '-part$', '') IN ('faq','how-it-works','testimonials'))
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=w.id OR w.id=ANY(r.applied_blocks))
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r JOIN blocks rb ON rb.id=r.block_id WHERE rb.capture_id=w.capture_id AND r.reviewer_label='capture rules')
+     ORDER BY w.host, p.url, w.viewport, w.block_index LIMIT 1`, [store.id]))!;
   const under = async (type: string) => {
     await rebuildWall();
     return JSON.stringify(await (await blocksRoute.GET(req(afresh(`/api/blocks?limit=200&block=${type}`)))).json()).includes(alsoWall.id);
@@ -1075,12 +1087,16 @@ try {
   // One block each from three pages with no retake waiting: a page takes one retake at a time, and two of these ask for one.
   // Only from the capture each page shows, as on the wall: the MCP hands an agent no block of a replaced capture, and one
   // picked by chance (the pages come in id order, and ids are random) made the examples check below fail now and then.
+  // Not from a page the capture rules flagged: section 22 needs a page with a rule's flag and four blocks nobody has
+  // touched, only three page views in the fixtures have that many, and a block taken here by chance left it none now and
+  // then. And the first by host and address, not by id, so every run takes the same three.
   const fresh = await rows<{ id: string; width: number; height: number }>(
-    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
+    `SELECT DISTINCT ON (s.host, p.url) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
      WHERE NOT b.wall_hidden AND b.viewport='desktop'
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR b.id=ANY(r.applied_blocks))
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=s.host AND r.capture_key->>'url'=p.url)
-     ORDER BY p.id, b.id LIMIT 3`);
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r JOIN blocks rb ON rb.id=r.block_id WHERE rb.capture_id=c.id AND r.reviewer_label='capture rules')
+     ORDER BY s.host, p.url, b.block_index, b.id LIMIT 3`);
   check("blocks nobody has reviewed, for the last sections", fresh.length === 3, String(fresh.length));
   const post = (json: unknown) => reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }));
   const patch = (id: string, json: unknown) => reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }));
