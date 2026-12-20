@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { labelFor } from "@/lib/blocks";
+import { CurrentType, type TypeNow } from "@/components/current-type";
 import { ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 
 /** Every block type the tagger may give, with the one line that says what it means: the closed list a correction picks from. */
@@ -20,15 +21,18 @@ const TYPES: { key: string; label: string; meaning: string; group: string }[] = 
  * What is set here is locked: neither tagger writes the block's type or tags again (migration 0023).
  */
 export default function RetagPicker({
-  current,
+  now,
+  suggested = null,
   tags,
   busy,
   onPick,
   onSuggest,
   onCancel,
 }: {
-  /** The block's type now, when it is one from the list. */
-  current: string | null;
+  /** The block's type now: said above the search box and marked in the list, so the reviewer sees what they change from. */
+  now: TypeNow;
+  /** A type someone suggested for it (the flag that waits): the list opens on it. */
+  suggested?: string | null;
   tags: string[];
   busy: boolean;
   onPick: (type: string, tags: string[] | undefined) => void;
@@ -37,7 +41,8 @@ export default function RetagPicker({
   onCancel: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [at, setAt] = useState(() => Math.max(TYPES.findIndex((t) => t.key === current), 0));
+  const current = now.blockType;
+  const [at, setAt] = useState(() => Math.max(TYPES.findIndex((t) => t.key === (suggested ?? current)), 0));
   const [style, setStyle] = useState<string[]>(tags);
   const list = useRef<HTMLUListElement>(null);
 
@@ -57,6 +62,7 @@ export default function RetagPicker({
 
   return (
     <div className="flex flex-col gap-2">
+      <CurrentType now={now} className="rounded-lg bg-muted px-2.5 py-1.5 text-[12px]" />
       <input
         autoFocus
         value={query}
@@ -97,7 +103,8 @@ export default function RetagPicker({
             className={cn("flex cursor-pointer items-baseline gap-2 px-2.5 py-1.5 text-[12px]", n === index && "bg-primary text-primary-foreground")}
           >
             <span className="shrink-0 font-medium">{t.label}</span>
-            {t.key === current && <span className={cn("shrink-0 text-[11px]", n === index ? "text-primary-foreground/80" : "text-muted-foreground")}>now</span>}
+            {t.key === current && <span className={cn("shrink-0 rounded-full border px-1.5 text-[11px] font-medium", n === index ? "border-primary-foreground/50" : "text-muted-foreground")}>current</span>}
+            {t.key === suggested && t.key !== current && <span className={cn("shrink-0 rounded-full border px-1.5 text-[11px] font-medium", n === index ? "border-primary-foreground/50" : "text-muted-foreground")}>suggested</span>}
             <span className={cn("min-w-0 flex-1 truncate", n === index ? "text-primary-foreground/80" : "text-muted-foreground")}>{t.meaning}</span>
           </li>
         ))}
@@ -128,7 +135,7 @@ export default function RetagPicker({
       </details>
       <div className="flex flex-wrap gap-1.5">
         <Button size="sm" disabled={busy || !chosen} onClick={() => chosen && onPick(chosen.key, changedTags)}>
-          Set type{chosen ? `: ${chosen.label}` : ""}
+          {chosen && chosen.key === current ? `Keep type: ${chosen.label}` : `Set type${chosen ? `: ${chosen.label}` : ""}`}
         </Button>
         {onSuggest && (
           <Button size="sm" variant="outline" disabled={busy || !chosen} onClick={() => chosen && onSuggest(chosen.key, changedTags)} title="Leave the type as it is and put this in the queue for someone to decide">

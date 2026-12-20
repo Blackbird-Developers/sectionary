@@ -20,6 +20,7 @@ import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
 import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
+import { CurrentType, typeSetBy, type TypeNow } from "@/components/current-type";
 import { asPage } from "@/lib/page-names";
 import {
   ABOUT_LABEL, ABOUT_WORDS, actionLabel, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, saidIssue, SCREEN_HEIGHT, STATUS_LABEL,
@@ -778,7 +779,7 @@ function Decision({
       : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
     : kind === "keep" ? (entry.hidden && !onRetake ? "Bring it back to the wall" : onRetake ? `Close the retake of ${ABOUT_WORDS[about]}` : "Keep it on the wall")
     : kind === "retake" ? (needsPerson ? (when === "later" ? "Send for one more try, later" : "Send for one more try") : when === "later" ? "Retake this block later" : "Retake this block now")
-    : kind === "retag" ? (newType ? `Set the type to ${labelFor(newType.type)}` : "Correct the type")
+    : kind === "retag" ? (newType ? `${newType.type === entry.blockType ? "Keep the type as" : "Set the type to"} ${labelFor(newType.type)}` : "Correct the type")
     : "Submit";
 
   const steps: GuideStep[] = [
@@ -814,7 +815,8 @@ function Decision({
           body: newType ? (
             <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
               <span>
-                New type: <span className="font-semibold">{labelFor(newType.type)}</span>
+                New type: <span className="font-semibold">{labelFor(newType.type)}</span>{" "}
+                    <span className="text-muted-foreground">{entry.blockType === newType.type ? "(the same as now)" : entry.blockType ? `(was ${labelFor(entry.blockType)})` : "(no type before)"}</span>
               </span>
               <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                 Change
@@ -823,7 +825,8 @@ function Decision({
           ) : (
             <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
               <RetagPicker
-                current={waiting?.proposedType ?? entry.blockType}
+                now={typeNowOf(entry)}
+                suggested={waiting?.proposedType ?? null}
                 tags={waiting?.proposedTags ?? entry.tags}
                 busy={busy}
                 onPick={(type, tags) => setNewType({ type, tags })}
@@ -1151,6 +1154,9 @@ function FilterBar({ filters, onChange, noReview }: { filters: Filters; onChange
   );
 }
 
+/** What a block's type is now, for the line that says it and for the picker: the crawler's name for the block is a hint, not a type. */
+const typeNowOf = (item: QueueItem): TypeNow => ({ blockType: item.blockType, typeHint: item.block.typeHint, tagSource: item.tagSource, setBy: typeSetBy(item.reviews, item.blockType) });
+
 /** Which store and page, how big, and where it sits on the wall now. */
 function About({ item }: { item: Entry }) {
   const b = item.block;
@@ -1167,13 +1173,8 @@ function About({ item }: { item: Entry }) {
           {item.hidden ? "Hidden from the wall" : "On its page"}
         </span>
       </div>
-      <p>
-        <span className="font-medium">{labelFor(item.type)}</span>
-        <span className="text-muted-foreground">
-          {item.tagSource === "manual" ? " · type set by hand" : item.blockType ? " · type from the tagger" : " · not tagged yet"}
-          {item.tags.length > 0 && ` · ${item.tags.join(", ")}`}
-        </span>
-      </p>
+      <CurrentType now={typeNowOf(item)} />
+      {item.tags.length > 0 && <p className="text-muted-foreground">Style tags: {item.tags.join(", ")}</p>}
       <p className="text-muted-foreground">
         {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
         <span className="font-mono text-[12px] tabular-nums">

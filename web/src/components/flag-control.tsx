@@ -15,6 +15,7 @@ import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/
 import { autoRetakeReason, retakeWhenStep } from "@/components/retake-when";
 import { pokeLaterRetakes, waitingPageHref } from "@/components/later-retakes";
 import { AboutBadge, ReviewingAbout } from "@/components/review-about";
+import { CurrentType, typeSetBy, type TypeNow } from "@/components/current-type";
 
 /** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
 export const RetagPicker = lazy(() => import("@/components/retag-picker"));
@@ -338,6 +339,8 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
   const askWhen = (kind === "hide" && autoRetake !== null) || kind === "retake";
   // The section a whole-store hide covers is the block's type as the server has it now.
   const typeLabel = labelFor(state?.type ?? typeOf(block));
+  // What the type is now, said in the panel and again in the picker: the crawler's name for the block is a hint, not a type.
+  const typeNow: TypeNow | null = state && { blockType: state.blockType, typeHint: block.typeHint, tagSource: state.tagSource, setBy: typeSetBy(state.items.map((i) => i.review), state.blockType) };
 
   const missing: string | null =
     !kind ? "choose what to do with the block (step 1)."
@@ -382,7 +385,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
     kind === "hide" ? (confirm ? "Hide it anyway" : section ? `Hide every ${typeLabel.toLowerCase()} block`
       : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
     : kind === "retake" ? (when === "later" ? "Retake this block later" : "Retake this block now")
-    : kind === "retag" ? (newType ? (newType.apply ? `Set the type to ${labelFor(newType.type)}` : `Suggest ${labelFor(newType.type)}`) : "Correct the type")
+    : kind === "retag" ? (newType ? (newType.apply ? `${newType.type === state?.blockType ? "Keep the type as" : "Set the type to"} ${labelFor(newType.type)}` : `Suggest ${labelFor(newType.type)}`) : "Correct the type")
     : kind === "flag" ? (waiting ? "Save to the flag" : "Flag it for the queue")
     : "Submit";
 
@@ -416,7 +419,8 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
               body: newType ? (
                 <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
                   <span>
-                    {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>
+                    {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>{" "}
+                    <span className="text-muted-foreground">{state.blockType === newType.type ? "(the same as now)" : state.blockType ? `(was ${labelFor(state.blockType)})` : "(no type before)"}</span>
                   </span>
                   <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                     Change
@@ -425,7 +429,8 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
               ) : (
                 <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
                   <RetagPicker
-                    current={waiting?.proposedType ?? state.blockType}
+                    now={typeNow!}
+                    suggested={waiting?.proposedType ?? null}
                     tags={waiting?.proposedTags ?? state.tags}
                     busy={busy}
                     onPick={(type, tags) => setNewType({ type, tags, apply: true })}
@@ -508,7 +513,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
           <p className={cn("font-heading font-semibold", popup ? "text-[17px] tracking-[-0.01em]" : "text-[14px]")}>Review this block</p>
           {popup && (
             <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
-              {typeLabel} · {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
+              {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
             </p>
           )}
         </div>
@@ -549,12 +554,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
         </div>
       )}
 
-      {state && (
-        <p className="mt-2 text-[12px] text-muted-foreground">
-          Type: <span className="font-medium text-foreground">{labelFor(state.type)}</span>
-          {state.tagSource === "manual" ? " · set by hand, kept from the tagger" : state.blockType ? " · from the tagger" : " · not tagged yet, named at capture"}
-        </p>
-      )}
+      {typeNow && <CurrentType now={typeNow} className="mt-2 text-[12px]" />}
 
       {done && (
         <div className="mt-3 flex items-start gap-2">
