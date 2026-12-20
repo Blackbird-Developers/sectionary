@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Check, ChevronRight, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Copy, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { BlockCard } from "@/components/block-card";
@@ -23,6 +23,7 @@ import { isUnnamed, labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import { CurrentType, typeSetBy, type TypeNow } from "@/components/current-type";
 import LayoutChoice from "@/components/layout-choice";
 import { layoutLabel, layoutToStartFrom } from "@/lib/layouts";
+import { sameAsLast, type LastFix } from "@/lib/review-same";
 import { asPage } from "@/lib/page-names";
 import {
   ABOUT_LABEL, ABOUT_WORDS, actionLabel, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, saidIssue, SCREEN_HEIGHT, STATUS_LABEL,
@@ -89,6 +90,11 @@ const PILES: (Pile<QueueSource> & { about: string; empty: string })[] = [
 ];
 const PAGE_TYPES = ["home", "collection", "product", "cart"];
 const BATCH = 20;
+/**
+ * The type this person last set by hand in this tab, for "Same as previous" (lib/review-same.ts). Outside React on
+ * purpose: each block mounts its own panel, and the offer has to outlive it. Forgotten on reload and on Undo.
+ */
+let lastFix: LastFix | null = null;
 
 type Filters = { host: string; page: string; block: string; issue: string; vp: string; by: string };
 const NO_FILTERS: Filters = { host: "", page: "", block: "", issue: "", vp: "", by: "" };
@@ -729,6 +735,9 @@ function Decision({
   const [when, setWhen] = useState<RetakeWhen | null>(null);
   // With "Correct the type": the type picked in step 2, sent on Submit.
   const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null; also?: string[] } | null>(null);
+  // "Same as previous": the last correction made on this page, when it would change this block. Read once, as the block opens.
+  const [same] = useState(() => (entry.result || (waiting && waiting.action === "retake") ? null
+    : sameAsLast(lastFix, { pageUrl: entry.block.pageUrl, viewport: entry.block.viewport, blockType: entry.blockType, layout: entry.layout, alsoTypes: entry.alsoTypes })));
   // The blocks like this one on its page, which a Keep can take with it (lib/review-alike.ts). Asked for as the block
   // opens, so a quick K and Enter never goes before the list is here. Null while it loads.
   const canShare = !waiting && !entry.hidden && !entry.result;
@@ -779,6 +788,16 @@ function Decision({
     setKind(next);
     setWhen(null);
   };
+  /** Fill in "Correct the type" with the last correction. Nothing is sent: Submit still does that. */
+  const fillSame = () => {
+    if (!same || entry.result) return;
+    choose("retag");
+    setNewType({ type: same.type, tags: undefined, layout: same.layout, also: same.also });
+  };
+  const undoIt = () => {
+    lastFix = null;
+    onUndo();
+  };
 
   // What the chosen action asks for (the same rules the server keeps).
   const chosenIssue = issue ?? (waiting && isIssue(waiting.issue) ? waiting.issue : null);
@@ -824,15 +843,18 @@ function Decision({
       const note = comment.trim() || undefined;
       const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource, layout: entry.layout, alsoTypes: entry.alsoTypes };
       const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual", layout: layout !== undefined ? layout : entry.layout, alsoTypes: entry.alsoTypes && (also ?? entry.alsoTypes).filter((t) => t !== type) };
+      const fix: LastFix = { pageUrl: entry.block.pageUrl, viewport: entry.block.viewport, type, layout: now.layout, also: now.alsoTypes };
       setBusy(true);
       setHint(null);
       try {
         if (waiting && waiting.action !== "retake") {
           const out = await reviewApi.decide(waiting.id, { decision: "retag", type, tags, layout, also, note, regions: marked });
           onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open", before }, out, entry.block.id, now);
+          lastFix = fix;
         } else {
           const out = await reviewApi.create({ blockId: entry.block.id, action: "retag", type, tags, layout, also, issue: issue ?? undefined, comment: note, regions: marked });
           onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected", before }, out, entry.block.id, now);
+          lastFix = fix;
         }
       } catch (e) {
         setHint((e as Error).message);
@@ -916,7 +938,8 @@ function Decision({
       else if (askWhen && key === "n") run(() => setWhen("now"));
       else if (askWhen && key === "l") run(() => setWhen("later"));
       else if (askWhen && kind === "hide" && key === "d") run(() => setWhen("none"));
-      else if (key === "z") run(onUndo);
+      else if (key === "z") run(undoIt);
+      else if (key === "p" && same) run(fillSame);
       else if (key === "s") run(() => setSection((on) => !on));
       else if (key === "a" && alikeShown) run(() => tickAll(together.length === 0));
       else if (key === "c") run(() => commentRef.current?.focus());
@@ -928,7 +951,7 @@ function Decision({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tickAll only reads `alike`, which `together` follows
-  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind, alikeShown, together]);
+  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind, alikeShown, together, same]);
 
   const needsPerson = waiting?.action === "retake" && waiting.status === "needs_person";
   const submitLabel =
@@ -947,6 +970,23 @@ function Decision({
       state: kind ? "done" : "needed",
       hint: kind ? null : "Pick one. Nothing is saved until you press Submit at the bottom.",
       body: (
+        <div className="flex flex-col gap-1.5">
+        {same && !entry.result && (
+          <button
+            type="button" onClick={fillSame} disabled={busy}
+            className={cn("flex items-center gap-2 rounded-lg border border-dashed border-primary/50 bg-primary/5 px-2.5 py-2 text-left text-[12px] outline-none transition-colors hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring",
+              kind === "retag" && newType?.type === same.type && "border-solid border-primary")}
+          >
+            <Copy className="size-3.5 shrink-0 text-primary" aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span className="font-semibold">Same as previous:</span> {labelFor(same.type)}
+              {same.layout ? <span className="text-muted-foreground"> · {layoutLabel(same.layout)} layout</span> : null}
+              {same.also?.length ? <span className="text-muted-foreground"> · also {same.also.map(labelFor).join(", ")}</span> : null}
+              <span className="block text-[11px] text-muted-foreground">What you set on the last block of this page. It fills in the type; you still press Submit.</span>
+            </span>
+            <Kbd>P</Kbd>
+          </button>
+        )}
         <div role="radiogroup" aria-label="What to do" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
           <ChoiceCard on={kind === "hide"} onClick={() => choose("hide")} icon={<EyeOff />} kbd="H" title="Hide this block" about={about === "block" ? "Something is wrong with it: take it off the wall. It stays on its page." : `Only the block shown, not ${ABOUT_WORDS[about]}. The retake still waits.`} />
           <ChoiceCard
@@ -961,6 +1001,7 @@ function Decision({
             disabled={retakeWaiting}
           />
           <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."} />
+        </div>
         </div>
       ),
     },
@@ -1178,7 +1219,7 @@ function Decision({
         )}
         <span className="min-w-0 truncate font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
         {/* Undo lives up here, not under Submit: the pinned part below stays short, so the steps get the room. */}
-        <Button size="sm" variant="ghost" className="ml-auto shrink-0" disabled={busy || !canUndo} onClick={onUndo}>
+        <Button size="sm" variant="ghost" className="ml-auto shrink-0" disabled={busy || !canUndo} onClick={undoIt}>
           <Undo2 /> Undo <Kbd>Z</Kbd>
         </Button>
       </div>
