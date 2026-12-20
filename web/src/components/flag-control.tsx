@@ -444,6 +444,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
                   <RetagPicker
                     now={typeNow!}
                     suggested={waiting?.proposedType ?? null}
+                    pageType={block.pageType}
                     tags={waiting?.proposedTags ?? state.tags}
                     layout={layoutToStartFrom(waiting?.proposedLayout, state.layout)}
                     also={state.alsoTypes && (waiting?.proposedAlso ?? state.alsoTypes)}

@@ -1,31 +1,36 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { labelFor } from "@/lib/blocks";
 import { CurrentType, type TypeNow } from "@/components/current-type";
 import { LAYOUT_LIKE_TYPES, layoutLabel } from "@/lib/layouts";
 import { MAX_ALSO_TYPES } from "@/lib/review-rules";
+import { groupTypes } from "@/lib/type-groups";
 import { ECOMMERCE_BLOCK_TYPES, GLOBAL_BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 
 /** Every block type the tagger may give, with the one line that says what it means: the closed list a correction picks from. */
-const ALL_TYPES: { key: string; label: string; meaning: string; group: string }[] = [
-  ...Object.entries(GLOBAL_BLOCK_TYPES).map(([key, meaning]) => ({ key, label: labelFor(key), meaning, group: "Any site" })),
-  ...Object.entries(ECOMMERCE_BLOCK_TYPES).map(([key, meaning]) => ({ key, label: labelFor(key), meaning, group: "Shop" })),
-];
+const MEANINGS: Record<string, string> = { ...GLOBAL_BLOCK_TYPES, ...ECOMMERCE_BLOCK_TYPES };
+type TypeRow = { key: string; label: string; meaning: string; group: string };
+const LAYOUT_GROUP = "Layouts, not types";
 /**
- * The same list for a picker that also asks for the layout: the types that name an arrangement, not a purpose
- * (lib/layouts.ts), go last and say so, so "image with text" no longer sits between "hero" and "how it works".
+ * The list as the picker draws it: grouped by where on a store a block lives (lib/type-groups.ts), the group of the
+ * block's own kind of page first. Beside a layout step, the types that name an arrangement, not a purpose
+ * (lib/layouts.ts), leave their groups for one at the end and say so.
  */
-const TYPES_BESIDE_LAYOUT: typeof ALL_TYPES = [
-  ...ALL_TYPES.filter((t) => !(t.key in LAYOUT_LIKE_TYPES)),
-  ...ALL_TYPES.filter((t) => t.key in LAYOUT_LIKE_TYPES).map((t) => ({ ...t, meaning: `a layout, not a type: better to pick what the block is for, then set the layout to "${layoutLabel(LAYOUT_LIKE_TYPES[t.key])}"`, group: "Layout" })),
-];
+function typeRows(pageType: string | undefined, withLayout: boolean): TypeRow[] {
+  const isLayout = (key: string) => withLayout && key in LAYOUT_LIKE_TYPES;
+  const rows = groupTypes(Object.keys(MEANINGS), pageType).flatMap((g) =>
+    g.keys.filter((key) => !isLayout(key)).map((key) => ({ key, label: labelFor(key), meaning: MEANINGS[key], group: g.here ? `${g.name} (this block's page)` : g.name })),
+  );
+  const layouts = Object.keys(MEANINGS).filter(isLayout).map((key) => ({ key, label: labelFor(key), meaning: `a layout, not a type: better to pick what the block is for, then set the layout to "${layoutLabel(LAYOUT_LIKE_TYPES[key])}"`, group: LAYOUT_GROUP }));
+  return [...rows, ...layouts];
+}
 
 /**
  * Correct a block's type by hand (staff only; loaded when the reviewer asks for it). Type to
- * narrow the list, arrows to move, Enter to set the highlighted type, Escape to leave. The style
+ * narrow the list (grouped by where a block lives, the block's own kind of page first), arrows to move, Enter to set the highlighted type, Escape to leave. The style
  * tags are sent only when one was changed, so a correction of the type alone keeps the block's tags.
  *
  * A block that is two things at once gets "also" types (migration 0058): press "+ Also" on up to two
@@ -40,6 +45,7 @@ const TYPES_BESIDE_LAYOUT: typeof ALL_TYPES = [
 export default function RetagPicker({
   now,
   suggested = null,
+  pageType,
   tags,
   layout,
   also,
@@ -52,6 +58,8 @@ export default function RetagPicker({
   now: TypeNow;
   /** A type someone suggested for it (the flag that waits): the list opens on it. */
   suggested?: string | null;
+  /** The kind of page the block is on (pages.type): the types of that kind of page are listed first. */
+  pageType?: string;
   tags: string[];
   /** The block's layout now (null: none yet). Left out: the layout step is off, and the picker is as it was. */
   layout?: string | null;
@@ -67,20 +75,19 @@ export default function RetagPicker({
   const [query, setQuery] = useState("");
   const current = now.blockType;
   const withLayout = layout !== undefined;
-  const TYPES = withLayout ? TYPES_BESIDE_LAYOUT : ALL_TYPES;
+  const TYPES = useMemo(() => typeRows(pageType, withLayout), [pageType, withLayout]);
   const [at, setAt] = useState(() => Math.max(TYPES.findIndex((t) => t.key === (suggested ?? current)), 0));
   const [style, setStyle] = useState<string[]>(tags);
   // A block whose type is really a layout and that has no layout yet: that layout is the first guess, so moving it to a real type keeps what the old type said.
   const changedLayout = withLayout && layout === null && current && current in LAYOUT_LIKE_TYPES ? LAYOUT_LIKE_TYPES[current] : undefined;
   const [more, setMore] = useState<string[]>(also ?? []);
-  const list = useRef<HTMLUListElement>(null);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return q ? TYPES.filter((t) => t.key.includes(q.replace(/\s+/g, "-")) || t.label.toLowerCase().includes(q) || t.meaning.toLowerCase().includes(q)) : TYPES;
   }, [query, TYPES]);
   const index = Math.min(at, Math.max(shown.length - 1, 0));
-  const chosen = shown[index] as (typeof ALL_TYPES)[number] | undefined;
+  const chosen = shown[index] as TypeRow | undefined;
   const changedTags = style.length !== tags.length || style.some((t) => !tags.includes(t)) ? style : undefined;
   /** The also types to send with this main type: never the main type itself, and nothing when they are as they were. */
   const alsoWith = (type: string) => {
@@ -94,7 +101,8 @@ export default function RetagPicker({
   const move = (to: number) => {
     const next = Math.min(Math.max(to, 0), shown.length - 1);
     setAt(next);
-    list.current?.children[next]?.scrollIntoView({ block: "nearest" });
+    // By id: the list also holds the group headings.
+    if (shown[next]) document.getElementById(`retag-${shown[next].key}`)?.scrollIntoView({ block: "nearest" });
   };
 
   return (
@@ -127,18 +135,23 @@ export default function RetagPicker({
         aria-activedescendant={chosen ? `retag-${chosen.key}` : undefined}
         className="h-8 w-full rounded-lg border bg-background px-2.5 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
       />
-      <ul ref={list} id="retag-types" role="listbox" aria-label="Block types" className="max-h-52 overflow-auto rounded-lg border [scrollbar-width:thin]">
+      <ul id="retag-types" role="listbox" aria-label="Block types" className="max-h-64 overflow-auto rounded-lg border [scrollbar-width:thin]">
         {shown.length === 0 && <li className="px-2.5 py-2 text-[12px] text-muted-foreground">No block type matches.</li>}
         {shown.map((t, n) => (
+          <Fragment key={t.key}>
+          {t.group !== shown[n - 1]?.group && (
+            <li role="presentation" className="sticky top-0 z-10 border-b bg-muted px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
+              {t.group}
+            </li>
+          )}
           <li
-            key={t.key}
             id={`retag-${t.key}`}
             role="option"
             aria-selected={n === index}
             title={t.meaning}
             onPointerMove={() => n !== index && setAt(n)}
             onClick={() => !busy && onPick(t.key, changedTags, changedLayout, alsoWith(t.key))}
-            className={cn("flex cursor-pointer items-baseline gap-2 px-2.5 py-1.5 text-[12px]", n === index && "bg-primary text-primary-foreground")}
+            className={cn("flex scroll-mt-7 cursor-pointer items-baseline gap-2 px-2.5 py-1.5 text-[12px]", n === index && "bg-primary text-primary-foreground")}
           >
             <span className="shrink-0 font-medium">{t.label}</span>
             {withLayout && t.key in LAYOUT_LIKE_TYPES && <span className={cn("shrink-0 rounded-full border px-1.5 text-[10px] font-medium", n === index ? "border-primary-foreground/50" : "text-muted-foreground")}>layout</span>}
@@ -163,6 +176,7 @@ export default function RetagPicker({
               </button>
             )}
           </li>
+          </Fragment>
         ))}
       </ul>
       {also && (
