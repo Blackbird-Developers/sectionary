@@ -941,6 +941,7 @@ function Decision({
               <RetagPicker
                 now={typeNowOf(entry)}
                 suggested={waiting?.proposedType ?? null}
+                pageType={entry.block.pageType}
                 tags={waiting?.proposedTags ?? entry.tags}
                 layout={layoutToStartFrom(waiting?.proposedLayout, entry.layout)}
                 also={entry.alsoTypes && (waiting?.proposedAlso ?? entry.alsoTypes)}
