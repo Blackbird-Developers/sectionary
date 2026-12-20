@@ -19,7 +19,7 @@ import { autoRetakeReason, retakeWhenStep } from "@/components/retake-when";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
-import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
+import { isUnnamed, labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
 import { CurrentType, typeSetBy, type TypeNow } from "@/components/current-type";
 import LayoutChoice from "@/components/layout-choice";
 import { layoutLabel, layoutToStartFrom } from "@/lib/layouts";
@@ -1305,7 +1305,7 @@ function About({ item }: { item: Entry }) {
         <summary className="flex cursor-pointer list-none items-center gap-1 rounded-sm text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-3.5 shrink-0 transition-transform duration-150 group-open/about:rotate-90" aria-hidden />
           <span className="min-w-0 truncate">
-            Details: {item.blockType ? labelFor(item.blockType) : "no type yet"} · {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}
+            Details: {item.blockType ? labelFor(item.blockType) : isUnnamed(b.typeHint) ? "no type yet" : `${labelFor(b.typeHint)} (crawler's name)`} · {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}
           </span>
         </summary>
         <div className="mt-1.5 flex flex-col gap-1.5 pl-[18px]">
