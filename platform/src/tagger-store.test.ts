@@ -1,4 +1,5 @@
 // npm test: persistence against a real Postgres (PGlite, every migration applied).
+import { PROMPT_VERSION } from "./taxonomy.js";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import postgres from "postgres";
@@ -86,7 +87,7 @@ test("a valid answer becomes the block's tags; storing it twice changes nothing"
   assert.equal(first.block_type, "subscription-picker");
   assert.deepEqual(first.tags, ["minimal"]);
   assert.equal(first.ai_response.has_price, true);
-  assert.equal(first.ai_response.prompt_version, "tagger-v1.0");
+  assert.equal(first.ai_response.prompt_version, PROMPT_VERSION);
   assert.equal(first.tag_input_hash, `h-${ids[0]}`);
   assert.match(first.tsv, /'subscript/); // the description and type now feed full-text search
 

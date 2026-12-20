@@ -14,20 +14,23 @@ import { cleanDescription, isPeopleType } from "../../web/src/lib/people-data.ts
  * whole library. The blocks it matters for are re-tagged anyway, because their stored text became a layout note
  * (npm run scrub-people), which changes their input hash (tagging.ts inputHash).
  */
-export const PROMPT_VERSION = "tagger-v1.0";
+export const PROMPT_VERSION = "tagger-v1.1";
 
 /** PLAN.md section 8, global blocks, with the one-line meaning the model is given. */
 export const GLOBAL_BLOCK_TYPES = {
   "announcement-bar": "thin strip above the header with a promo, shipping threshold or notice",
   "header-navigation": "logo, main menu, search, account and cart icons",
   hero: "the large opening banner of a page: headline, image or video, primary call to action",
+  "promo-banner": "a banner below the hero selling one offer, sale or launch: a discount, a code, a countdown",
   "usp-bar": "row of short selling points with icons (free shipping, returns, guarantees)",
   "logo-press-bar": "row of press, retailer or partner logos (\"as seen in\")",
   "image-with-text": "one image beside or behind a block of copy, a single story or feature",
+  "text-section": "a heading and copy with no image: brand story, mission, an introduction",
   video: "a section whose main content is a video player or video embed",
-  "features-grid": "grid or list of product or brand features, benefits or ingredients",
+  "features-grid": "grid or list of product or brand features or benefits",
   testimonials: "customer quotes or written endorsements (not the product reviews widget)",
   "ugc-gallery": "grid or carousel of customer photos or social posts (Instagram, TikTok)",
+  "image-gallery": "the brand's own images for their own sake: lookbook, collage, campaign gallery",
   faq: "questions and answers, usually an accordion",
   newsletter: "email or SMS sign-up form",
   "cta-band": "short band whose job is one call to action",
@@ -46,7 +49,8 @@ export const GLOBAL_BLOCK_TYPES = {
 /** PLAN.md section 8, e-commerce blocks. */
 export const ECOMMERCE_BLOCK_TYPES = {
   "featured-collection": "a curated row or carousel of products on a home or landing page",
-  "collection-grid": "the main product grid of a collection or category page, or a grid of collection tiles",
+  "collection-grid": "the main product grid of a collection or category page",
+  "category-tiles": "tiles that link to collections or categories (\"shop by category\")",
   "product-card": "a single product tile, or a section that is essentially one product card",
   "filter-sort-bar": "filters, facets and sort controls for a product listing",
   "product-gallery": "a product page's image gallery and thumbnails",
@@ -56,6 +60,7 @@ export const ECOMMERCE_BLOCK_TYPES = {
   "size-guide": "size chart, fit guide or measurement help",
   "shipping-returns": "shipping, delivery and returns information",
   "product-tabs": "product details in tabs or accordions (description, ingredients, how to use)",
+  "ingredients-nutrition": "a section for what is in the product: ingredients, nutrition facts, materials or specs",
   "product-reviews": "the reviews widget: star summary, review list, write a review",
   "cross-sell-upsell": "\"you may also like\", \"complete the look\", frequently bought together",
   "recently-viewed": "products the shopper viewed before",
@@ -205,10 +210,15 @@ ${list(ECOMMERCE_BLOCK_TYPES)}
 
 How to separate the close calls:
 - buy-box vs subscription-picker: when the purchase area offers subscribe-and-save next to one-time purchase and that choice is the focus of the block, use subscription-picker; otherwise buy-box.
-- featured-collection vs collection-grid vs product-card: a curated row on a home or landing page is featured-collection; the full listing of a collection page (or a grid of collection tiles) is collection-grid; product-card only when the block is essentially one product.
+- featured-collection vs collection-grid vs product-card: a curated row on a home or landing page is featured-collection; the full listing of a collection page is collection-grid; product-card only when the block is essentially one product.
+- category-tiles: tiles that link to collections, not products.
 - testimonials vs product-reviews: quoted endorsements chosen by the brand are testimonials; a ratings widget with a review list is product-reviews.
 - features-grid vs usp-bar: a thin row of short claims is usp-bar; a fuller grid with explanations is features-grid.
 - image-with-text vs hero: hero only for the opening banner of the page.
+- text-section vs image-with-text vs cta-band: copy with no image is text-section; little more than one button is cta-band.
+- promo-banner vs hero: the opening banner is hero even when it shows an offer; promo-banner sits further down.
+- image-gallery vs ugc-gallery: customer or social photos are ugc-gallery; the brand's own imagery is image-gallery.
+- ingredients-nutrition vs features-grid: benefits and claims are features-grid.
 - cta-band vs newsletter: if the call to action is an email or SMS sign-up, newsletter.
 
 page_role: one of

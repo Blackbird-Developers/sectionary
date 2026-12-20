@@ -9,12 +9,12 @@ export const TYPE_GROUPS: { name: string; pages: string[]; types: string[] }[] =
   { name: "On every page", pages: [], types: ["announcement-bar", "header-navigation", "footer", "cart-drawer", "newsletter", "trust-badges"] },
   {
     name: "Home and landing pages", pages: ["home", "page", "other"],
-    types: ["hero", "usp-bar", "featured-collection", "image-with-text", "video", "features-grid", "how-it-works", "stats", "logo-press-bar", "testimonials", "ugc-gallery", "comparison-table", "pricing", "cta-band", "quiz-finder", "app-download"],
+    types: ["hero", "usp-bar", "featured-collection", "category-tiles", "promo-banner", "image-with-text", "text-section", "image-gallery", "video", "features-grid", "how-it-works", "stats", "logo-press-bar", "testimonials", "ugc-gallery", "comparison-table", "pricing", "cta-band", "quiz-finder", "app-download"],
   },
   { name: "Collection and search pages", pages: ["collection", "collection-list", "search"], types: ["collection-grid", "product-card", "filter-sort-bar", "search-results"] },
   {
     name: "Product page", pages: ["product"],
-    types: ["product-gallery", "buy-box", "subscription-picker", "bundle-builder", "sticky-add-to-cart", "product-tabs", "size-guide", "shipping-returns", "product-reviews", "cross-sell-upsell", "recently-viewed", "gift-card"],
+    types: ["product-gallery", "buy-box", "subscription-picker", "bundle-builder", "sticky-add-to-cart", "product-tabs", "ingredients-nutrition", "size-guide", "shipping-returns", "product-reviews", "cross-sell-upsell", "recently-viewed", "gift-card"],
   },
   { name: "Cart and checkout", pages: ["cart", "checkout"], types: ["cart-page", "checkout-step", "order-confirmation"] },
   { name: "Account, help and about", pages: ["account", "blog", "article"], types: ["account", "faq", "contact", "store-locator", "team", "blog-teasers"] },

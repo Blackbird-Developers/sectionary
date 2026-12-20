@@ -78,6 +78,13 @@ test("legal text marks the footer only near the end of a real page", () => {
   assert.equal(label({ typeHint: "unknown", blockIndex: 1, lastIndex: 1, text: "Shop Bag Shirt $136 © 2026 privacy policy" }), null);
 });
 
+test("collection tiles and ingredient sections get their own types, not the nearest grid", () => {
+  assert.equal(label({ typeHint: "collection-list", blockIndex: 5 }), "category-tiles");
+  assert.equal(label({ typeHint: "shop-by-category", blockIndex: 5 }), "category-tiles");
+  assert.equal(label({ typeHint: "product-ingredients", blockIndex: 5 }), "ingredients-nutrition");
+  assert.equal(label({ typeHint: "multicolumn", blockIndex: 5 }), "features-grid");
+});
+
 test("every label is in the taxonomy and gets a page role", () => {
   const hints = ["footer", "header", "review", "newsletter", "faq", "hero", "video", "testimonials", "logo-list", "instagram", "blog", "compare",
     "timeline", "contact", "quiz", "gift-card", "bundle", "trust-icons", "text-with-icons", "collection-list", "product-tabs", "cta", "announcement-bar"];
