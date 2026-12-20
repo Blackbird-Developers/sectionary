@@ -53,6 +53,9 @@
 //     AI unsure), no second one opens meanwhile, an agent can neither send it back nor close it, a person sends
 //     it back for one more try (undo puts it back), and npm run retakes -- --plan hands the crawler that try
 //     with its recipe and records both on the retake (migration 0030).
+// 28. a Keep can take the blocks like it on its page with it (lib/review-alike.ts): the same type in a row and about
+//     its size, each a review marked as a copy of the first; the learner reads one judgment; one undo takes all back;
+//     a hidden, flagged or already reviewed block is left out, and an agent cannot share a Keep.
 // Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
@@ -1924,6 +1927,73 @@ try {
         down27.status === "rejected" && down27.note.includes(`again (under ${oldUrl})`) && (await liveOf(oldUrl)) === oldCapture && (await liveOf(queryUrl)) === null
           && back27.status === 200 && boardBack.items?.[0]?.block?.id === x27.id && (await open27(y27)).status === 404 && (await one<{ n: number }>("SELECT live_capture_drift() AS n"))!.n === 0,
         JSON.stringify({ down: down27.note, status: back27.status }));
+    }
+  }
+
+  // ------------------------------------------------------------ 28. keep all like this
+  startPart("28. a Keep shared with the blocks like it on the page");
+  {
+    const alikeRoute = await import("@/app/api/reviews/alike/route");
+    const reviews28 = await import("@/server/reviews");
+    const learner28 = await import("@/server/learner-run");
+    const db28 = await import("@/server/db");
+    // A page nobody has reviewed, with six blocks or more in one viewport. Which page does not matter: the six are set up here.
+    const page28 = await one<{ capture_id: string; viewport: string }>(
+      `SELECT b.capture_id, b.viewport FROM blocks b
+       WHERE NOT EXISTS (SELECT 1 FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND (x.wall_hidden OR EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id OR x.id=ANY(r.applied_blocks))))
+       GROUP BY 1, 2 HAVING count(*) >= 6 ORDER BY min(b.id::text) LIMIT 1`);
+    check("a page nobody has reviewed is there to try it on", Boolean(page28));
+    if (page28) {
+      const ids28 = (await rows<{ id: string }>("SELECT id FROM blocks WHERE capture_id=$1 AND viewport=$2 ORDER BY block_index LIMIT 6", [page28.capture_id, page28.viewport])).map((r) => r.id);
+      const [b0, b1, tall, b3, other, beyond] = ids28;
+      // Four product cards in a row, one of them three times the height, then another section, then a card past it.
+      await local.db.query("UPDATE blocks SET block_type='product-card', height=300 WHERE id=ANY($1::uuid[])", [[b0, b1, b3, beyond]]);
+      await local.db.query("UPDATE blocks SET block_type='product-card', height=900 WHERE id=$1", [tall]);
+      await local.db.query("UPDATE blocks SET block_type='footer', height=300 WHERE id=$1", [other]);
+      const alike28 = async (id: string, cookie = staff) => {
+        const res = await alikeRoute.GET(req(`/api/reviews/alike?block=${id}`, { cookie }));
+        return { status: res.status, body: await res.json().catch(() => ({})) as { type?: string; blocks?: { id: string; at: number }[] } };
+      };
+      const group = await alike28(b0);
+      check("the blocks like it: the same type next to it and about its size, not the tall one, not past another section",
+        group.status === 200 && group.body.type === "product-card" && isDeepStrictEqual(group.body.blocks?.map((x) => x.id), [b1, b3]) && isDeepStrictEqual(group.body.blocks?.map((x) => x.at), [2, 4]), JSON.stringify(group.body));
+      check("only staff are told", (await alike28(b0, customer)).status === 404 && (await alikeRoute.GET(req(`/api/reviews/alike?block=${b0}`))).status === 404);
+
+      const keep28 = async (json: unknown) => {
+        const res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }));
+        return { status: res.status, body: await res.json() };
+      };
+      const count28 = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE block_id=ANY($1::uuid[])", [ids28]))!.n;
+      const refused = await keep28({ blockId: b0, action: "keep", alike: [b1, beyond] });
+      check("a block the rule does not allow refuses the whole Keep, and nothing is written", refused.status === 409 && refused.body.code === "ALIKE_CHANGED" && (await count28()) === 0, JSON.stringify(refused.body));
+
+      const kept = await keep28({ blockId: b0, action: "keep", alike: [b1, b3] });
+      const made = await rows<{ block_id: string; parent_id: string | null; action: string; status: string; reviewer_label: string; resolution_note: string; capture_key: { index: number; type: string } }>(
+        "SELECT block_id, parent_id, action, status, reviewer_label, resolution_note, capture_key FROM block_reviews WHERE block_id=ANY($1::uuid[]) ORDER BY created_at, id", [ids28]);
+      const copies28 = made.filter((r) => r.parent_id === kept.body.review?.id);
+      check("one Keep keeps the three: a review of each, the other two marked as copies of the first",
+        kept.status === 201 && isDeepStrictEqual([...(kept.body.copies as string[])].sort(), [b1, b3].sort()) && made.length === 3 && copies28.length === 2
+          && copies28.every((r) => r.action === "keep" && r.status === "applied" && r.reviewer_label === "reviewer@blimp.test" && r.capture_key.type === "product-card" && /the same decision as/.test(r.resolution_note))
+          && /with 2 more product-card blocks like it/.test(kept.body.review.resolutionNote), JSON.stringify({ kept: kept.body, made }).slice(0, 600));
+      const read = await learner28.loadDecisions(db28.database());
+      const copyIds = (await rows<{ id: string }>("SELECT id FROM block_reviews WHERE parent_id=$1", [kept.body.review.id])).map((r) => r.id);
+      check("the learner reads the one judgment, not its copies", read.some((d) => d.id === kept.body.review.id) && !read.some((d) => copyIds.includes(d.id)));
+      check("a block kept this way is not offered again", isDeepStrictEqual((await alike28(tall)).body.blocks, []) && isDeepStrictEqual((await alike28(b1)).body.blocks, []));
+
+      const undone28 = await reviewRoute.PATCH(req(`/api/reviews/${kept.body.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: kept.body.review.id }));
+      const undoneBody = await undone28.json();
+      const after28 = await rows<{ status: string }>("SELECT status FROM block_reviews WHERE block_id=ANY($1::uuid[])", [ids28]);
+      check("one undo takes all three back, and the blocks are offered again",
+        undone28.status === 200 && isDeepStrictEqual([...(undoneBody.copies as string[])].sort(), [b1, b3].sort()) && after28.length === 3 && after28.every((r) => r.status === "rejected")
+          && isDeepStrictEqual((await alike28(b0)).body.blocks?.map((x) => x.id), [b1, b3]), JSON.stringify({ undoneBody, after28 }).slice(0, 400));
+
+      const agent28 = await reviews28.createReview({ kind: "agent", label: "acceptance-agent" }, { blockId: b0, action: "keep", alike: [b1, b3] });
+      check("an agent's Keep is of the one block: sharing it is a person's", !agent28.copies && (await count28()) === 4);
+
+      await local.db.query("UPDATE blocks SET wall_hidden=true WHERE id=$1", [b1]);
+      const flag28 = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: b3, action: "hide", apply: false } }));
+      check("a hidden block and a flagged one are left out", flag28.status === 201 && isDeepStrictEqual((await alike28(beyond)).body.blocks, []) && isDeepStrictEqual((await alike28(b0)).body.blocks, []), JSON.stringify((await alike28(b0)).body));
+      check("a flagged block is decided on its own", isDeepStrictEqual((await alike28(b3)).body.blocks, []));
     }
   }
 } catch (error) {

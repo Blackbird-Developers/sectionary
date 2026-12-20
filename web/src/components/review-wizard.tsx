@@ -186,12 +186,18 @@ export function ReviewWizard({ taskId }: { taskId: string }) {
               position={`Block ${at + 1} of ${steps.length} in this store`}
               ends={{ first: at === 0, last: false }}
               onMove={move}
-              onDecided={(id) => {
-                setPlan((p) => p && withDone(p, id, true));
-                setAt((i) => (steps[i]?.id === id ? i + 1 : i));
+              onDecided={(id, copies) => {
+                // Kept with the blocks like it: they are done too, and the walk goes on past them.
+                setPlan((p) => p && [id, ...copies].reduce((q, b) => withDone(q, b, true), p));
+                setAt((i) => {
+                  if (steps[i]?.id !== id) return i;
+                  let to = i + 1;
+                  while (to < steps.length && copies.includes(steps[to].id)) to++;
+                  return to;
+                });
               }}
-              onUndone={(id) => {
-                setPlan((p) => p && withDone(p, id, false));
+              onUndone={(id, copies) => {
+                setPlan((p) => p && [id, ...copies].reduce((q, b) => withDone(q, b, false), p));
                 setAt((i) => {
                   const to = steps.findIndex((s) => s.id === id);
                   return to < 0 ? i : to;

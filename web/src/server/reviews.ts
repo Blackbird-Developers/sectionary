@@ -10,9 +10,10 @@ import {
   AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, isMachineReviewer, issueLabel, RULES_REVIEWER,
   markedLines, type CaptureKey, type ReviewAbout, type ReviewCheck, type ReviewRecord, type ReviewRegion, type ReviewStatus,
 } from "@/lib/review-rules";
-import type { QueueAges, QueueItem, QueueSource, RetakeWhen, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
+import type { AlikeGroup, AlikeTile, QueueAges, QueueItem, QueueSource, RetakeWhen, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
 import { cleanRecipe, escalationNote, MAX_ATTEMPTS, recipeLine, RETAKE_RULES } from "@/lib/recipes";
 import { pageTries } from "@/server/retake-plan";
+import { alikeRun } from "@/lib/review-alike";
 import { retryFailed } from "@/server/retake-jobs";
 
 // Block reviews (migration 22): the one place a block is hidden from the wall or brought back by
@@ -245,6 +246,30 @@ export function retakeWhenOf(input: Record<string, unknown>): RetakeWhen {
 const wallChanged = contentChanged;
 
 /**
+ * The blocks of a block's page that may be kept with it in one go (lib/review-alike.ts): the same section type in an
+ * unbroken run around it, about its height, on the wall, with nothing waiting on them and no standing review by this
+ * person. Empty when the block itself is hidden or has a flag waiting: that one is decided on its own.
+ */
+export async function alikeOf(db: Sql | Tx, me: string, blockId: string): Promise<AlikeGroup> {
+  if (!UUID.test(blockId)) return { type: "", blocks: [] };
+  const rows = await db`SELECT x.id, x.thumbnail_key, x.image_key, x.width, x.height, x.background, x.wall_hidden, coalesce(x.block_type, x.type_hint) AS type,
+      regexp_replace(coalesce(x.block_type, x.type_hint), '-part$', '') AS section,
+      EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id AND r.status IN ('open', 'needs_person')) AS waiting,
+      EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id AND r.reviewer_kind='agent' AND r.score=3 AND r.status<>'rejected'
+        AND NOT EXISTS (SELECT 1 FROM block_reviews h WHERE h.block_id=r.block_id AND h.reviewer_kind='person' AND h.created_at>r.created_at)) AS unsure,
+      EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id AND r.reviewer_id=${me} AND r.status='applied') AS mine
+    FROM blocks b JOIN blocks x ON x.capture_id=b.capture_id AND x.viewport=b.viewport WHERE b.id=${blockId} ORDER BY x.block_index`;
+  const source = rows.find((r) => r.id === blockId);
+  // A block the crawler gave no name ("unknown") has no type to share: two of them next to each other need not be the same thing.
+  if (!source || source.wall_hidden || source.waiting || source.section === "unknown") return { type: (source?.type as string | undefined) ?? "", blocks: [] };
+  const ids = new Set(alikeRun(rows.map((r) => ({ id: r.id as string, section: r.section as string, height: r.height as number, free: !r.wall_hidden && !r.waiting && !r.unsure && !r.mine })), blockId));
+  const blocks = rows.flatMap((r, i): AlikeTile[] => (ids.has(r.id as string)
+    ? [{ id: r.id as string, thumb: (r.thumbnail_key as string | null) ?? null, src: (r.image_key as string | null) ?? "", w: r.width as number, h: r.height as number, bg: r.background as string, type: r.type as string, at: i + 1 }]
+    : []));
+  return { type: source.section as string, blocks };
+}
+
+/**
  * A new review of a block. `apply: false` only records a hide as a flag for someone to decide;
  * otherwise a hide is done at once (it is reversible), a keep brings a hidden block back, and a
  * retake waits for the crawler.
@@ -306,9 +331,24 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
     if (clean.action === "keep") {
+      // Kept with the blocks like it on its page (alikeOf): a person's only, and only the ones the rule allows right now.
+      const me = idOf(by);
+      const also = me && Array.isArray(input.alike) ? [...new Set(input.alike.filter((id): id is string => typeof id === "string" && UUID.test(id) && id !== f.id))] : [];
+      if (also.length) {
+        const allowed = new Set((await alikeOf(tx, me!, f.id)).blocks.map((b) => b.id));
+        if (!also.every((id) => allowed.has(id))) throw new ReviewError("Some of these blocks were reviewed or changed in the meantime. Look at the list again.", 409, "ALIKE_CHANGED");
+      }
       const back = f.hidden ? await bringBack(tx, [f.id], by) : [];
-      const review = await insert({ scope: "block", status: "applied", note: back.length ? "Brought back to the wall." : "Kept on the wall.", checks: [], ids: back });
-      return { review, retake: null, hidden: false, changed: back.length > 0 };
+      const review = await insert({ scope: "block", status: "applied", checks: [], ids: back,
+        note: back.length ? "Brought back to the wall." : also.length ? `Kept on the wall, with ${also.length} more ${f.section} block${also.length === 1 ? "" : "s"} like it on its page.` : "Kept on the wall." });
+      if (!also.length) return { review, retake: null, hidden: false, changed: back.length > 0 };
+      // Each is a review of its own block, marked as a copy by its parent: one judgment, not one per block (the learner skips them).
+      const copies = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, parent_id, reviewer_kind, reviewer_id, reviewer_label, action, status, resolved_by, resolved_by_id, resolved_at, resolution_note)
+        SELECT b.id, jsonb_build_object('host', s.host, 'url', p.url, 'viewport', b.viewport, 'index', b.block_index, 'top', b.top, 'height', b.height, 'type', coalesce(b.block_type, b.type_hint)),
+          'block', 'block', ${review.id}::uuid, 'person', ${me}::uuid, ${by.label}::text, 'keep', 'applied', ${by.label}::text, ${me}::uuid, now(),
+          ${`Kept on the wall: the same decision as the ${f.section} block ${f.top}px down its page, which ${by.label} reviewed.`}::text
+        FROM ${anyBlockJoins(sql)} WHERE b.id=ANY(${pgArray(also)}::uuid[]) RETURNING block_id`;
+      return { review, retake: null, hidden: false, changed: back.length > 0, copies: copies.map((r) => r.block_id as string) };
     }
     // A hide or a retag recorded as a flag, or a page retake: all wait. A retake of a page its retakes did not fix
     // MAX_ATTEMPTS times waits for a person instead of the crawler (migration 0030, lib/recipes.ts).
@@ -346,6 +386,7 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
   const withRegions = marked.length ? sql`, regions=${json(marked)}` : sql``;
   const when = retakeWhenOf(input);
   if (decision === "retake" && when === "none") throw new ReviewError('A retake cannot be "none": say now or later.', 400, "BAD_REQUEST");
+  let undoneCopies: string[] = [];
   const outcome = await sql.begin(async (tx): Promise<ReviewOutcome> => {
     const [row] = await tx`SELECT * FROM block_reviews WHERE id=${id} FOR UPDATE`;
     if (!row) throw new ReviewError("Review not found", 404, "NOT_FOUND");
@@ -365,6 +406,10 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       // A retake this review opened goes with it.
       await tx`UPDATE block_reviews SET status='rejected', resolution_note='Undone with the review that opened it.', updated_at=now()
         WHERE parent_id=${id} AND action='retake' AND status IN ('open', 'needs_person')`;
+      // So do the copies of a Keep made for the blocks like it.
+      const copies = await tx`UPDATE block_reviews SET status='rejected', resolution_note=${`Undone by ${by.label}, with the review it was copied from.`}, updated_at=now()
+        WHERE parent_id=${id} AND action='keep' AND status='applied' RETURNING block_id`;
+      undoneCopies = copies.map((r) => r.block_id as string);
       // "One more try" taken back. Sending it back is the one decision that leaves a retake open, so a retake undone to
       // waiting from open waits for a person again, as before (with the retake rules' note when its page's tries ran out).
       if (row.action === "retake" && row.status === "open" && to === "open") {
@@ -494,7 +539,7 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
     throw new ReviewError("decision must be hide, keep, retake, retag, needs_person, detail or undo", 400, "BAD_REQUEST");
   });
   if (outcome.changed) wallChanged(sql);
-  return outcome;
+  return undoneCopies.length ? { ...outcome, copies: undoneCopies } : outcome;
 }
 
 const STATUSES: readonly string[] = ["open", "applied", "rejected", "needs_person"];

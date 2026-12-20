@@ -28,7 +28,7 @@ import {
   ABOUT_LABEL, ABOUT_WORDS, actionLabel, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, saidIssue, SCREEN_HEIGHT, STATUS_LABEL,
   type Issue, type ReviewRecord, type ReviewRegion, type SiteReviewRecord,
 } from "@/lib/review-rules";
-import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type RetakeWhen, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
+import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type AlikeGroup, type AlikeTile, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type RetakeWhen, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
  * Fix blocks, a tab of Sites (/review/blocks), and the retakes waiting in Retakes (/review/retakes): the staff queue of blocks
@@ -225,7 +225,10 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
 
   const decided = (key: string, result: Result, out: ReviewOutcome, blockId: string, now?: Tagging) => {
     // The entry keeps what the server wrote: the review as decided (with its marked parts) and the retake it opened.
-    setEntries((all) => all.map((e) => (keyOfEntry(e) === key ? { ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now } : e)));
+    // The blocks kept with it have left the pile too: each says so, and the walk goes on past them.
+    const copies = new Set(out.copies ?? []);
+    setEntries((all) => all.map((e) => (keyOfEntry(e) === key ? { ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now }
+      : copies.has(e.block.id) && !e.result ? { ...e, result: { text: "Kept with the block like it.", reviewId: result.reviewId, to: "rejected" } } : e)));
     if (now) setKnownType(blockId, now.type);
     setFlagged(blockId, out.review.status === "open" || out.review.status === "needs_person" || Boolean(out.retake));
     setLast(key);
@@ -234,7 +237,11 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
     pokeReviewSteps();
     // A retake opened (Retake page, One more try, or a hide that needs one): its run starts in AWS within seconds.
     if (out.retake || out.review.action === "retake") pokeRetakes();
-    move(1);
+    setAt((i) => {
+      let to = i + 1;
+      while (to < entries.length - 1 && copies.has(entries[to].block.id)) to++;
+      return Math.min(to, Math.max(entries.length - 1, 0));
+    });
   };
 
   const undo = useCallback(async () => {
@@ -246,6 +253,9 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
       pokeLaterRetakes();
       // Its review is waiting again (or withdrawn), and the retake that went with it is closed: shown as it now stands.
       patch(keyOfEntry(target), { result: undefined, hidden: out.hidden, reviews: withReviews(target.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...target.result.before });
+      // The blocks kept with it are open again.
+      const copied = target.result.reviewId;
+      setEntries((all) => all.map((e) => (e.block.id !== target.block.id && e.result?.reviewId === copied ? { ...e, result: undefined } : e)));
       if (target.result.before) setKnownType(target.block.id, target.result.before.type);
       setFlagged(target.block.id, out.review.status === "open" || out.review.status === "needs_person");
       setAt(entries.indexOf(target));
@@ -446,7 +456,9 @@ export function SingleBlockReview({ blockId, onClose, onDecided }: { blockId: st
  * decision Z took back, which may be the one before the block on screen.
  */
 export function BlockWalk({ blockId, position, ends, onMove, onDecided, onUndone }: {
-  blockId: string; position: string; ends: { first: boolean; last: boolean }; onMove: (by: number) => void; onDecided: (blockId: string) => void; onUndone: (blockId: string) => void;
+  blockId: string; position: string; ends: { first: boolean; last: boolean }; onMove: (by: number) => void;
+  /** `copies`: the blocks kept with it in the same go, or opened again with its undo. */
+  onDecided: (blockId: string, copies: string[]) => void; onUndone: (blockId: string, copies: string[]) => void;
 }) {
   const [loaded, setLoaded] = useState<Record<string, { entry: Entry | null; error: string | null }>>({});
   const asked = useRef(new Set<string>());
@@ -466,6 +478,12 @@ export function BlockWalk({ blockId, position, ends, onMove, onDecided, onUndone
   const entry = current?.entry ?? null;
   const entryKey = entry ? keyOfEntry(entry) : null;
   const patch = (id: string, change: (e: Entry) => Entry) => setLoaded((all) => (all[id]?.entry ? { ...all, [id]: { entry: change(all[id].entry!), error: null } } : all));
+  /** Blocks whose reviews changed without being on screen (kept with another, or that undone): read again when next opened. */
+  const forget = (ids: string[]) => {
+    if (!ids.length) return;
+    for (const id of ids) asked.current.delete(id);
+    setLoaded((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
+  };
 
   const decided = (_key: string, result: Result, out: ReviewOutcome, id: string, now?: Tagging) => {
     patch(id, (e) => ({ ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now }));
@@ -474,7 +492,8 @@ export function BlockWalk({ blockId, position, ends, onMove, onDecided, onUndone
     setLast(id);
     setNotice(null);
     if (out.retake || out.review.action === "retake") pokeRetakes();
-    onDecided(id);
+    forget(out.copies ?? []);
+    onDecided(id, out.copies ?? []);
   };
   const undo = async () => {
     const target = last ? loaded[last]?.entry : null;
@@ -489,7 +508,8 @@ export function BlockWalk({ blockId, position, ends, onMove, onDecided, onUndone
       setFlagged(last, out.review.status === "open" || out.review.status === "needs_person");
       setNotice({ id: last, text: "Undone." });
       setLast(null);
-      onUndone(last);
+      forget(out.copies ?? []);
+      onUndone(last, out.copies ?? []);
     } catch (e) {
       setNotice({ id: blockId, text: (e as Error).message });
     } finally {
@@ -709,6 +729,31 @@ function Decision({
   const [when, setWhen] = useState<RetakeWhen | null>(null);
   // With "Correct the type": the type picked in step 2, sent on Submit.
   const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null; also?: string[] } | null>(null);
+  // The blocks like this one on its page, which a Keep can take with it (lib/review-alike.ts). Asked for as the block
+  // opens, so a quick K and Enter never goes before the list is here. Null while it loads.
+  const canShare = !waiting && !entry.hidden && !entry.result;
+  const [asked, setAsked] = useState<{ ask: number; group: AlikeGroup } | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [alikeAsk, setAlikeAsk] = useState(0);
+  const sourceId = entry.block.id;
+  const alike = asked?.ask === alikeAsk ? asked.group : null;
+  useEffect(() => {
+    if (!canShare) return;
+    let alive = true;
+    const have = (group: AlikeGroup) => {
+      if (!alive) return;
+      setAsked({ ask: alikeAsk, group });
+      setPicked(new Set(group.blocks.map((b) => b.id)));
+    };
+    reviewApi.alike(sourceId).then(have, () => have({ type: "", blocks: [] }));
+    return () => {
+      alive = false;
+    };
+  }, [sourceId, canShare, alikeAsk]);
+  /** The blocks that go with a Keep of this one: the ticked ones. */
+  const together = useMemo(() => (kind === "keep" && canShare && alike ? alike.blocks.filter((b) => picked.has(b.id)) : []), [kind, canShare, alike, picked]);
+  const alikeShown = kind === "keep" && canShare && (alike?.blocks.length ?? 0) > 0;
+  const tickAll = (on: boolean) => setPicked(new Set(on && alike ? alike.blocks.map((b) => b.id) : []));
   // The marked parts go with whatever is decided; none marked sends nothing.
   const { regions, setRegions, marking, setMarking } = marks;
   const marked = regions.length ? regions : undefined;
@@ -765,7 +810,8 @@ function Decision({
     : kind === "retake" && retakeWaiting ? (retakeFailed ? "press Try again to send this page back to the crawler, or choose something else in step 1." : "this page is already waiting for a retake: choose something else in step 1.")
     : kind === "retag" && !newType ? "pick the right type (step 2)."
     : issueNeeded && !chosenIssue ? "say what is wrong (step 2)."
-    : unsaid ? `${unsaid} (step 3).`
+    : kind === "keep" && canShare && !alike ? "one moment: looking for blocks like this one on its page."
+    : unsaid ? `${unsaid} (step ${alikeShown ? 4 : 3}).`
     : commentNeeded ? "\"Other\" needs a comment saying what is wrong (step 4)."
     : askWhen && !when ? "choose when the retake starts (the last step)."
     : null;
@@ -811,7 +857,8 @@ function Decision({
           const out = await reviewApi.decide(waiting.id, { decision: kind, issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed, regions: marked, retake });
           onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open" }, out, entry.block.id);
         } else {
-          const out = await reviewApi.create({ blockId: entry.block.id, action: kind, issue: chosenIssue, comment: note, scope: kind === "hide" && section ? "section" : undefined, confirm: confirmed, regions: marked, retake });
+          const out = await reviewApi.create({ blockId: entry.block.id, action: kind, issue: chosenIssue, comment: note, scope: kind === "hide" && section ? "section" : undefined, confirm: confirmed, regions: marked, retake,
+            alike: kind === "keep" && together.length ? together.map((b) => b.id) : undefined });
           onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected" }, out, entry.block.id);
         }
         if (retake === "later") pokeLaterRetakes();
@@ -819,12 +866,16 @@ function Decision({
         if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") {
           const needed = e.checks.filter((c) => c.confirm);
           setConfirm({ codes: needed.map((c) => c.code), message: needed.map((c) => c.message).join(" ") });
-        } else setHint((e as Error).message);
+        } else {
+          // The list of blocks like it went stale (someone reviewed one meanwhile): it is read again, nothing was kept.
+          if (e instanceof ReviewApiError && e.code === "ALIKE_CHANGED") setAlikeAsk((n) => n + 1);
+          setHint((e as Error).message);
+        }
       } finally {
         setBusy(false);
       }
     },
-    [entry, entryKey, busy, setBusy, issue, chosenIssue, waiting, decideIt, comment, section, confirm, onDecided, marked, askWhen, when],
+    [entry, entryKey, busy, setBusy, issue, chosenIssue, waiting, decideIt, comment, section, confirm, onDecided, marked, askWhen, when, together],
   );
 
   /** The last step: only when every needed step is done. */
@@ -867,6 +918,7 @@ function Decision({
       else if (askWhen && kind === "hide" && key === "d") run(() => setWhen("none"));
       else if (key === "z") run(onUndo);
       else if (key === "s") run(() => setSection((on) => !on));
+      else if (key === "a" && alikeShown) run(() => tickAll(together.length === 0));
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "m") run(() => !entry.result && setMarking(!marking));
       else if (!onBack && (key === "arrowright" || key === "arrowdown")) run(() => onMove(1));
@@ -875,13 +927,15 @@ function Decision({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tickAll only reads `alike`, which `together` follows
+  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind, alikeShown, together]);
 
   const needsPerson = waiting?.action === "retake" && waiting.status === "needs_person";
   const submitLabel =
     kind === "hide" ? (confirm ? "Hide it anyway" : section ? `Hide every ${labelFor(entry.type).toLowerCase()} block`
       : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
-    : kind === "keep" ? (entry.hidden && !onRetake ? "Bring it back to the wall" : onRetake ? `Close the retake of ${ABOUT_WORDS[about]}` : "Keep it on the wall")
+    : kind === "keep" ? (entry.hidden && !onRetake ? "Bring it back to the wall" : onRetake ? `Close the retake of ${ABOUT_WORDS[about]}`
+      : together.length ? `Keep all ${together.length + 1} ${labelFor(entry.type).toLowerCase()} blocks` : "Keep it on the wall")
     : kind === "retake" ? (needsPerson ? (when === "later" ? "Send for one more try, later" : "Send for one more try") : when === "later" ? "Retake this block later" : "Retake this block now")
     : kind === "retag" ? (newType ? `${newType.type === entry.blockType ? "Keep the type as" : "Set the type to"} ${labelFor(newType.type)}` : "Correct the type")
     : "Submit";
@@ -910,6 +964,27 @@ function Decision({
         </div>
       ),
     },
+    ...(alikeShown && alike ? [{
+      key: "alike",
+      title: `${alike.blocks.length} more like it on this page`,
+      state: together.length ? "done" : "optional",
+      hint: together.length ? `The ${together.length} ticked ${together.length === 1 ? "is" : "are"} kept with this one. Untick any that look different: ${together.length === alike.blocks.length ? "those" : "the unticked ones"} stay to be reviewed.`
+        : "None ticked: only this block is kept.",
+      body: (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="outline" disabled={together.length === alike.blocks.length} onClick={() => tickAll(true)}>Tick all</Button>
+            <Button size="sm" variant="outline" disabled={together.length === 0} onClick={() => tickAll(false)}>Just this one</Button>
+            <span className="text-[11px] text-muted-foreground"><Kbd>A</Kbd> all or none</span>
+          </div>
+          <AlikeTiles blocks={alike.blocks} picked={picked} onToggle={(id) => setPicked((now) => {
+            const next = new Set(now);
+            if (!next.delete(id)) next.add(id);
+            return next;
+          })} />
+        </div>
+      ),
+    } satisfies GuideStep] : []),
     kind === "retag"
       ? {
           key: "what",
@@ -1179,6 +1254,38 @@ function Decision({
         {!entry.result && <SubmitStep compact step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
       </div>
     </aside>
+  );
+}
+
+/**
+ * The blocks that can be kept with the one being reviewed, small, each a tick box: ticked ones share its Keep. Wide
+ * blocks (a product card in a list) are shown whole; tall ones from their top.
+ */
+function AlikeTiles({ blocks, picked, onToggle }: { blocks: AlikeTile[]; picked: ReadonlySet<string>; onToggle: (id: string) => void }) {
+  return (
+    <ul aria-label="Blocks like this one" className="grid max-h-72 grid-cols-2 gap-1.5 overflow-y-auto p-0.5 [scrollbar-width:thin]">
+      {blocks.map((b) => {
+        const on = picked.has(b.id);
+        return (
+          <li key={b.id}>
+            <button
+              type="button" role="checkbox" aria-checked={on} aria-label={`Block ${b.at} on this page`} title={`Block ${b.at} on this page`} onClick={() => onToggle(b.id)}
+              className={cn(
+                "relative block w-full overflow-hidden rounded-md border outline-none transition-[opacity,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                on ? "border-primary ring-1 ring-primary" : "opacity-50 hover:opacity-80",
+              )}
+              style={{ aspectRatio: Math.min(Math.max(b.w / Math.max(b.h, 1), 1), 5), backgroundColor: b.bg }}
+            >
+              <BlockImage thumb={b.thumb} src={b.src} w={b.w} h={b.h} fromTop className="block h-full w-full object-cover object-top" />
+              <span className={cn("absolute top-1 left-1 grid size-4 place-items-center rounded-sm border", on ? "border-primary bg-primary text-primary-foreground" : "bg-background")} aria-hidden>
+                {on && <Check className="size-3" strokeWidth={3} />}
+              </span>
+              <span className="absolute right-1 bottom-1 rounded-sm bg-background/85 px-1 font-mono text-[10px] leading-4 tabular-nums text-muted-foreground" aria-hidden>{b.at}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
