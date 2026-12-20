@@ -80,7 +80,9 @@ export async function loadDecisions(sql: Sql): Promise<Decision[]> {
     LEFT JOIN captures c ON c.id = b.capture_id
     LEFT JOIN pages p ON p.id = c.page_id
     LEFT JOIN captures an ON an.id = r.answer_capture_id
-    WHERE r.reviewer_kind = 'person' OR r.resolved_by_id IS NOT NULL
+    WHERE (r.reviewer_kind = 'person' OR r.resolved_by_id IS NOT NULL)
+      -- A Keep copied to the blocks like it is one judgment: the review it was copied from is read, its copies are not.
+      AND NOT (r.action = 'keep' AND r.parent_id IS NOT NULL)
     ORDER BY r.updated_at, r.id`;
   const rejected = await sql`
     SELECT c.id, c.reviewed_at, c.reviewed_by, c.review_note, c.captured_at, c.settings, coalesce(c.incoming->'page'->>'type', p.type) AS page_type,
