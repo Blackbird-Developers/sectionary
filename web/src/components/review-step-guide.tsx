@@ -78,20 +78,24 @@ export function StepGuide({ steps, label }: { steps: GuideStep[]; label: string 
  * The last step, pinned under the panel: grey until every needed step is done, and saying which one is
  * still missing. `missing` is null when it can go.
  */
-export function SubmitStep({ step, label, missing, busy, onSubmit, enter = true }: {
+export function SubmitStep({ step, label, missing, busy, onSubmit, enter = true, compact = false }: {
   step: number; label: string; missing: string | null; busy: boolean; onSubmit: () => void;
+  /** Leave out the numbered heading: for a narrow panel where the pinned part must stay short. */
+  compact?: boolean;
   /** Whether Enter submits where this is drawn (the review queues): the ready line says so. */
   enter?: boolean;
 }) {
   const ready = missing === null;
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="flex items-center gap-2 text-[12px] font-semibold">
-        <span className={cn("grid size-5 place-items-center rounded-full text-[10px] tabular-nums", ready ? "bg-primary text-primary-foreground" : "border text-muted-foreground")} aria-hidden>
-          {step}
+      {!compact && (
+        <span className="flex items-center gap-2 text-[12px] font-semibold">
+          <span className={cn("grid size-5 place-items-center rounded-full text-[10px] tabular-nums", ready ? "bg-primary text-primary-foreground" : "border text-muted-foreground")} aria-hidden>
+            {step}
+          </span>
+          Submit your review
         </span>
-        Submit your review
-      </span>
+      )}
       <Button size="lg" className="w-full" disabled={!ready || busy} onClick={onSubmit}>
         <Send /> {busy ? "Submitting…" : label}
       </Button>
