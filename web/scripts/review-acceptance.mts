@@ -22,6 +22,8 @@
 //     flags people left, --status counts people and agents together, --unhide closes what it reverses;
 // 13. a type corrected by hand is set, locked against the tagger, recorded with what it replaced,
 //     and undone exactly; a suggestion waits for a decision; only types and tags from the taxonomy pass;
+//     with ALSO_TYPES on, a correction also sets up to two more types (migration 0058): stored in order, found on the
+//     wall under each, undone exactly, and neither read nor written while the switch is off;
 // 14. nothing ever deletes a block or moves it off its page;
 // 15. npm run retakes hands the crawler its pages, each with its try and recipe, and importing a newer capture of a page
 //     answers its retake. Whether the retake worked is set when that capture is decided (approved:
@@ -631,6 +633,79 @@ try {
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: customer, json: { blockId: e.id, action: "retag", type: "hero" } }));
   check("a customer cannot correct a type", res.status === 404 && (await tagging(e.id)).block_type === "faq");
 
+  // ------------------------------------------------------------ 13b. a block that is two things at once (migration 0058)
+  startPart("13b. also types");
+  const alsoOf = async (id: string) => (await local.db.query<{ type: string }>("SELECT type FROM block_also_types WHERE block_id=$1 ORDER BY position, type", [id])).rows.map((r) => r.type);
+  // The wall's own answer for one type. `e` may be off the wall (its capture is not the live one), so the wall is asked about a block that is on it.
+  await rebuildWall();
+  const alsoWall = (await one<{ id: string; block: string }>("SELECT w.id, w.block FROM wall_shown w WHERE w.block NOT IN ('faq','how-it-works','testimonials','footer') AND w.id<>$1 ORDER BY w.id LIMIT 1", [e.id]))!;
+  const under = async (type: string) => {
+    await rebuildWall();
+    return JSON.stringify(await (await blocksRoute.GET(req(afresh(`/api/blocks?limit=200&block=${type}`)))).json()).includes(alsoWall.id);
+  };
+  const retagE = async (json: Record<string, unknown>) => {
+    const r = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: e.id, action: "retag", ...json } }));
+    return { status: r.status, review: (await r.json()).review };
+  };
+  const undoOf = (id: string) => reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id }));
+  const panel = async () => (await (await reviewsRoute.GET(req(`/api/reviews?block=${e.id}`, { cookie: staff }))).json()) as { alsoTypes?: string[] };
+  check("migration 58 applied: block_also_types, and the two review columns",
+    (await one<{ n: number }>("SELECT count(*)::int AS n FROM information_schema.columns WHERE (table_name='block_also_types' AND column_name='type') OR (table_name='block_reviews' AND column_name IN ('proposed_also','previous_also'))"))!.n === 3);
+  check("a block on the wall is found under its type", await under(alsoWall.block), JSON.stringify(alsoWall));
+  // Off: the switch is not set, so nothing is read or written.
+  delete process.env.ALSO_TYPES;
+  let also = await retagE({ type: "faq", also: ["how-it-works"] });
+  check("switched off, an also type is not stored and the panel is sent none", also.status === 201 && (await alsoOf(e.id)).length === 0 && (await panel()).alsoTypes === undefined);
+  await undoOf(also.review.id);
+  process.env.ALSO_TYPES = "on";
+  check("switched on, a block with none is sent an empty list", JSON.stringify((await panel()).alsoTypes) === "[]");
+  also = await retagE({ type: "faq", also: ["how-it-works", "testimonials", "faq", "how-it-works"] });
+  check("a correction adds also types in the order given, without the main type or repeats",
+    also.status === 201 && same(await alsoOf(e.id), ["how-it-works", "testimonials"]) && (await tagging(e.id)).block_type === "faq", JSON.stringify(await alsoOf(e.id)));
+  check("the record and the panel say so", same(also.review.proposedAlso, ["how-it-works", "testimonials"]) && /Also: how-it-works, testimonials\./.test(also.review.resolutionNote)
+    && same((await panel()).alsoTypes, ["how-it-works", "testimonials"]), also.review.resolutionNote);
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: alsoWall.id, action: "retag", type: "faq", also: ["how-it-works", "testimonials"] } }));
+  const walled = (await res.json()).review;
+  check("the wall finds a block under its main type and under each also type, and not under another",
+    res.status === 201 && (await under("faq")) && !(await under(alsoWall.block)) && (await under("how-it-works")) && (await under("testimonials")) && !(await under("footer")));
+  delete process.env.ALSO_TYPES;
+  check("switched off, the wall finds it under its main type only", (await under("faq")) && !(await under("how-it-works")));
+  process.env.ALSO_TYPES = "on";
+  await undoOf(walled.id);
+  check("undone, the wall no longer finds it under them, and the block is the tagger's again",
+    !(await under("how-it-works")) && (await under(alsoWall.block)) && (await alsoOf(alsoWall.id)).length === 0 && (await tagging(alsoWall.id)).tag_source !== "manual");
+  check("refused: three also types, or one outside the taxonomy; nothing changed",
+    (await bad({ blockId: e.id, action: "retag", type: "faq", also: ["hero", "footer", "newsletter"] })) === 400 && (await bad({ blockId: e.id, action: "retag", type: "faq", also: ["my-own-type"] })) === 400
+    && (await bad({ blockId: e.id, action: "retag", type: "faq", also: "hero" })) === 400 && same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  const plain = await retagE({ type: "faq" });
+  check("a correction that says nothing of them leaves them, and records none", same(await alsoOf(e.id), ["how-it-works", "testimonials"]) && plain.review.proposedAlso === null);
+  const promoted = await retagE({ type: "how-it-works" });
+  check("an also type made the main type stops being an also type", (await tagging(e.id)).block_type === "how-it-works" && same(await alsoOf(e.id), ["testimonials"]) && same(promoted.review.proposedAlso, ["testimonials"]));
+  await undoOf(promoted.review.id);
+  check("undo puts back the main type and the also types", (await tagging(e.id)).block_type === "faq" && same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  const cleared = await retagE({ type: "faq", also: [] });
+  check("an empty list takes them all away", (await alsoOf(e.id)).length === 0 && /No other type any more\./.test(cleared.review.resolutionNote), cleared.review.resolutionNote);
+  await undoOf(cleared.review.id);
+  check("and undo brings them back", same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: e.id, action: "retag", type: "faq", also: ["hero"], apply: false } }));
+  const alsoSuggestion = (await res.json()).review;
+  check("a suggested also type waits: open, block untouched", res.status === 201 && alsoSuggestion.status === "open" && same(alsoSuggestion.proposedAlso, ["hero"]) && same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  res = await reviewRoute.PATCH(req(`/api/reviews/${alsoSuggestion.id}`, { method: "PATCH", cookie: staff, json: { decision: "retag" } }), ctx({ id: alsoSuggestion.id }));
+  check("a decision sets what was suggested", res.status === 200 && same(await alsoOf(e.id), ["hero"]));
+  await reviewRoute.PATCH(req(`/api/reviews/${alsoSuggestion.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "open" } }), ctx({ id: alsoSuggestion.id }));
+  check("and its undo puts back what the block had", same(await alsoOf(e.id), ["how-it-works", "testimonials"]), JSON.stringify(await alsoOf(e.id)));
+  await reviewRoute.PATCH(req(`/api/reviews/${alsoSuggestion.id}`, { method: "PATCH", cookie: staff, json: { decision: "keep" } }), ctx({ id: alsoSuggestion.id }));
+  // A recapture's new row for the same block takes them over with the hand-set type (server/recapture.ts).
+  const { copyAlso } = await import("@/server/also-types");
+  const { database: db13 } = await import("@/server/db");
+  const twin = blocks.find((k) => k.id !== e.id)!;
+  await db13().begin((tx) => copyAlso(tx, e.id, twin.id));
+  check("a recapture's block takes over the also types", same(await alsoOf(twin.id), ["how-it-works", "testimonials"]));
+  await local.db.query("DELETE FROM block_also_types WHERE block_id=$1", [twin.id]);
+  delete process.env.ALSO_TYPES;
+  check("switched off again, the panel is sent none and the rows stay", (await panel()).alsoTypes === undefined && (await alsoOf(e.id)).length === 2);
+  process.env.ALSO_TYPES = "on";
+  {
   // ------------------------------------------------------------ 13c. a layout next to the type (migration 0059)
   startPart("13c. a layout next to the type");
   const layoutOf = async (id: string) => (await one<{ layout: string | null }>("SELECT layout FROM blocks WHERE id=$1", [id]))!.layout;
@@ -670,6 +745,7 @@ try {
     check("the block ends as it began: the first correction's type, still a person's", typeNow.block_type === "faq" && typeNow.tag_source === "manual" && typeNow.locked, JSON.stringify(typeNow));
   } finally {
     delete process.env.BLOCK_LAYOUT;
+  }
   }
 
   // ------------------------------------------------------------ 14. nothing leaves its page

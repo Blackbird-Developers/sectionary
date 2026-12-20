@@ -4,6 +4,7 @@ import type { BlockStyle, OutlineNode } from "@/contracts/manifest";
 import { BLOCKS_SRC } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { database, limited, pgArray } from "@/server/db";
+import { hasAlso } from "@/server/also-types";
 import { NAMED, rowName } from "@/server/page-named";
 import { versioned } from "@/lib/image-version";
 import { LAYOUT_NOTE_PREFIX, PEOPLE_BLOCK_TYPES, PEOPLE_HINT_PATTERN, peopleKind, shownDescription, shownHeadline, shownText } from "@/lib/people-data";
@@ -187,7 +188,10 @@ function condition(sql: Sql, f: BlockFilters, key: FilterKey, from: From = "join
     if (!f.bg) throw new Error("color filter used before withColours");
     return sql`coalesce(${valueOf(sql, "color", from)}=ANY(${pgArray(f.bg)}::text[]), false)`;
   }
-  return sql`coalesce(${valueOf(sql, key, from)}=ANY(${pgArray(f[key]!)}::text[]), false)`;
+  const is = sql`coalesce(${valueOf(sql, key, from)}=ANY(${pgArray(f[key]!)}::text[]), false)`;
+  // A block is also found by its also types (migration 0058), the other kinds of section a reviewer said it is.
+  const also = key === "block" ? hasAlso(sql, f.block!) : null;
+  return also ? sql`(${is} OR ${from === "wall" ? sql`w.id` : sql`b.id`} IN ${also})` : is;
 }
 
 /**
