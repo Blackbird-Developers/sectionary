@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Check, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { BlockCard } from "@/components/block-card";
@@ -665,7 +665,7 @@ function Bench({ entry, stage, decision }: { entry: Entry; stage: (marks: Marks)
   const locked = Boolean(entry.result);
   const marks: Marks = { regions, setRegions, marking: marking && !locked && regions.length < MAX_REGIONS, setMarking, locked };
   return (
-    <div className="grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_390px]">
+    <div className="grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_440px] 2xl:grid-cols-[minmax(0,1fr)_480px]">
       {stage(marks)}
       {decision(marks)}
     </div>
@@ -1101,7 +1101,11 @@ function Decision({
             </Button>
           </>
         )}
-        <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
+        <span className="min-w-0 truncate font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
+        {/* Undo lives up here, not under Submit: the pinned part below stays short, so the steps get the room. */}
+        <Button size="sm" variant="ghost" className="ml-auto shrink-0" disabled={busy || !canUndo} onClick={onUndo}>
+          <Undo2 /> Undo <Kbd>Z</Kbd>
+        </Button>
       </div>
 
       <div className="flex flex-col gap-4 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
@@ -1172,10 +1176,7 @@ function Decision({
             {hint ?? notice}
           </p>
         )}
-        {!entry.result && <SubmitStep step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
-        <Button size="sm" variant="ghost" className="self-start" disabled={busy || !canUndo} onClick={onUndo}>
-          <Undo2 /> Undo last <Kbd>Z</Kbd>
-        </Button>
+        {!entry.result && <SubmitStep compact step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
       </div>
     </aside>
   );
@@ -1289,30 +1290,8 @@ function About({ item }: { item: Entry }) {
         <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", item.hidden ? "bg-amber-400/25 text-foreground" : "bg-muted text-muted-foreground")}>
           {item.hidden ? "Hidden from the wall" : "On its page"}
         </span>
+        {shape && <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">{shape}</span>}
       </div>
-      <CurrentType now={typeNowOf(item)} />
-      {(item.alsoTypes?.length ?? 0) > 0 && <p className="text-muted-foreground">Also: {item.alsoTypes!.map(labelFor).join(", ")}</p>}
-      {item.layout && <p className="text-muted-foreground">Layout: {layoutLabel(item.layout)}</p>}
-      {item.tags.length > 0 && <p className="text-muted-foreground">Style tags: {item.tags.join(", ")}</p>}
-      <p className="text-muted-foreground">
-        {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
-        <span className="font-mono text-[12px] tabular-nums">
-          {b.w}×{b.h}
-        </span>
-      </p>
-      <p className="text-muted-foreground">
-        Block {item.page.at} of {item.page.of} on the page{item.capturedAt ? ` · captured ${day(item.capturedAt)}` : ""}
-      </p>
-      {isFlowPage(b.pageType) && (
-        <p className="text-muted-foreground">
-          A step in{" "}
-          <a href={`/sites/${encodeURIComponent(b.host)}/flow`} target="_blank" rel="noopener noreferrer" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-            the store’s flow
-          </a>
-          : a hide leaves it there.
-        </p>
-      )}
-      {shape && <p className="font-medium text-amber-700 dark:text-amber-400">{shape}</p>}
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-[12px]">
         <a href={b.pageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           Source page <ExternalLink className="size-3" aria-hidden />
@@ -1321,6 +1300,39 @@ function About({ item }: { item: Entry }) {
           Open the block <ExternalLink className="size-3" aria-hidden />
         </a>
       </div>
+      {/* The facts about the block are not what the reviewer decides by: one line, opened on demand. */}
+      <details className="group/about">
+        <summary className="flex cursor-pointer list-none items-center gap-1 rounded-sm text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="size-3.5 shrink-0 transition-transform duration-150 group-open/about:rotate-90" aria-hidden />
+          <span className="min-w-0 truncate">
+            Details: {item.blockType ? labelFor(item.blockType) : "no type yet"} · {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}
+          </span>
+        </summary>
+        <div className="mt-1.5 flex flex-col gap-1.5 pl-[18px]">
+          <CurrentType now={typeNowOf(item)} />
+          {(item.alsoTypes?.length ?? 0) > 0 && <p className="text-muted-foreground">Also: {item.alsoTypes!.map(labelFor).join(", ")}</p>}
+          {item.layout && <p className="text-muted-foreground">Layout: {layoutLabel(item.layout)}</p>}
+          {item.tags.length > 0 && <p className="text-muted-foreground">Style tags: {item.tags.join(", ")}</p>}
+          <p className="text-muted-foreground">
+            {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
+            <span className="font-mono text-[12px] tabular-nums">
+              {b.w}×{b.h}
+            </span>
+          </p>
+          <p className="text-muted-foreground">
+            Block {item.page.at} of {item.page.of} on the page{item.capturedAt ? ` · captured ${day(item.capturedAt)}` : ""}
+          </p>
+          {isFlowPage(b.pageType) && (
+            <p className="text-muted-foreground">
+              A step in{" "}
+              <a href={`/sites/${encodeURIComponent(b.host)}/flow`} target="_blank" rel="noopener noreferrer" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                the store’s flow
+              </a>
+              : a hide leaves it there.
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   );
 }
