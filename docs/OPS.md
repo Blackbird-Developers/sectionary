@@ -163,3 +163,16 @@ The review team's daily list (`/review/day`, migration 0056), off unless
 - **Times.** Review times are deleted after 12 months, the decisions stay. This
   runs only while `REVIEW_DAY` is `on`: after turning it off for good, delete
   what is left in `review_time` by hand.
+
+## Block layout
+
+A block's layout is how it is arranged (image beside text, grid, steps), kept apart from its type, which says what it is for. The list is in `web/src/lib/layouts.ts`. A reviewer picks it right after the type when correcting a block.
+
+Off until both of these are done, in this order:
+
+1. Apply `platform/drizzle/0059_block_layout.sql` (one nullable column on `blocks`, two on `block_reviews`, a partial index and a column grant).
+2. Set `BLOCK_LAYOUT=on` for the web app.
+
+While the switch is off nothing reads or writes the new columns, so the code can be deployed first. Turning it off again hides the layout step and leaves what was saved in place.
+
+Not done yet: neither tagger suggests a layout, the wall cannot be filtered by one, and the public API and MCP do not send it. The two types that are really layouts ("image with text" and "video") are still in the type list; the picker puts them last and marks them.

@@ -25,6 +25,8 @@ export type QueueItem = {
   blockType: string | null;
   tags: string[];
   tagSource: "ai" | "manual";
+  /** How it is arranged (migration 0059, lib/layouts.ts); null when nobody has said. Absent while BLOCK_LAYOUT is off: the screen then offers no layout step. */
+  layout?: string | null;
   hidden: boolean;
   hiddenReason: string | null;
   capturedAt: string | null;
@@ -65,6 +67,8 @@ export type NewReview = {
   blockId: string; action: "keep" | "hide" | "retake" | "retag"; issue?: string | null; comment?: string; scope?: "block" | "section"; apply?: boolean; confirm?: string[];
   /** For a retag: the block type to set, and the style tags to set with it (left out, the block keeps its tags). */
   type?: string; tags?: string[];
+  /** For a retag: the layout to set, or null to clear it (left out, the block keeps its layout). */
+  layout?: string | null;
   /** The parts of the block the review is about (marked in the queue). */
   regions?: ReviewRegion[];
   /** When the page retake that comes with it starts (migration 0047): now (the default), later, or none (a hide only). */
@@ -73,12 +77,12 @@ export type NewReview = {
 /** When a page retake starts: now, later (Start all, or 02:00 UTC), or none, for the one a hide would open by itself. */
 export type RetakeWhen = "now" | "later" | "none";
 export type Decision =
-  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; regions?: ReviewRegion[]; retake?: RetakeWhen }
+  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; layout?: string | null; regions?: ReviewRegion[]; retake?: RetakeWhen }
   /** Say what is wrong on a flag and leave it waiting. */
   | { decision: "detail"; issue?: string | null; comment?: string; regions?: ReviewRegion[] }
   | { decision: "undo"; to: "open" | "rejected" };
 /** A block as the flag panel shows it. */
-export type BlockState = { hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; items: ReviewListItem[] };
+export type BlockState = { hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; layout?: string | null; items: ReviewListItem[] };
 
 export const reviewApi = {
   create: (body: NewReview) => call<ReviewOutcome>("/api/reviews", { method: "POST", body: JSON.stringify(body) }),
