@@ -52,7 +52,7 @@ does three things:
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
   - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
-    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `ab-run`, `name-pages`, `retake-run` and `retake-dispatch` run in `platform/`.
+    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `ab-run`, `name-pages`, `retake-run`, `retake-dispatch`, `tag-blocks` and `rule-tag` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -282,7 +282,7 @@ are done, which failed and which wait. The captures stay on the computer.
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
-  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` and `name-pages`
+  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe`, `name-pages` and `tag-blocks`
     (Setting it up, step 7). The task gets it only while the repository variable
     `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
     not start at all, so the key goes in first and the variable after, and to
