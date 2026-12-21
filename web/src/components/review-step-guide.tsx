@@ -107,7 +107,7 @@ export function SubmitStep({ step, label, missing, busy, onSubmit, enter = true,
 }
 
 /** A choice in a step: a card with a title and a line on what it does. */
-export function ChoiceCard({ on, onClick, icon, title, about, kbd, disabled }: { on: boolean; onClick: () => void; icon?: ReactNode; title: string; about: string; kbd?: string; disabled?: boolean }) {
+export function ChoiceCard({ on, onClick, icon, title, about, kbd, disabled, note }: { on: boolean; onClick: () => void; icon?: ReactNode; title: string; about: string; kbd?: string; disabled?: boolean; /** A fact the choice is judged by, shown on the card (the type a block has now). */ note?: ReactNode }) {
   return (
     <button
       type="button"
@@ -127,6 +127,7 @@ export function ChoiceCard({ on, onClick, icon, title, about, kbd, disabled }: {
           {kbd && <kbd className={cn("inline-grid h-4 min-w-4 place-items-center rounded px-1 font-mono text-[10px] leading-none font-normal", on ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground")}>{kbd}</kbd>}
         </span>
         <span className="text-[11px] leading-snug text-pretty text-muted-foreground">{about}</span>
+        {note && <span className="mt-1 inline-flex max-w-full items-center gap-1 self-start rounded-md border bg-muted/60 px-1.5 py-0.5 text-[11px] leading-snug">{note}</span>}
       </span>
     </button>
   );
