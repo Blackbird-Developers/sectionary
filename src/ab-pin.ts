@@ -142,8 +142,14 @@ export function samePage(a: string, b: string): boolean {
 
 // ---- What a block shows ----
 
-/** What a block shows, as far as a version can change it (readLooks): its visible text, its visible pictures, and the colours and type of its headings, buttons and links. */
-export type BlockLook = { text: string; pictures: string[]; style: string };
+/**
+ * What a block shows, as far as a version can change it (readLooks): its visible text, its visible pictures, the
+ * colours and type of its headings, buttons and links, and the embedded frames it shows, by their host (`frames`,
+ * 21 Dec 2026: alyahealth's test hides a doctor-endorsement badge another company serves in a frame, which has no
+ * text, picture or colour of the page's own, so both versions read alike). `aimed`: the block holds a part of the
+ * page the test's own styles or edits name (readAimed), in a pinned rendering only.
+ */
+export type BlockLook = { text: string; pictures: string[]; style: string; frames?: string[]; aimed?: boolean };
 
 const UNIT = String.raw`\d+\s*(?:d|h|m|s|hrs?|hours?|mins?|minutes?|secs?|seconds?|days?)\b`;
 const CLOCK = /\b\d{1,2}(?:\s*:\s*\d{2}){1,2}\b/g;
@@ -167,7 +173,7 @@ export function pictureName(src: string): string {
 }
 
 /** A block's look as one string, two of which are equal when a shopper would see the same thing. */
-export const lookKey = (l: BlockLook) => `${maskClock(l.text)}\n${l.pictures.map(pictureName).join(' ')}\n${l.style}`;
+export const lookKey = (l: BlockLook) => `${maskClock(l.text)}\n${l.pictures.map(pictureName).join(' ')}\n${l.style}${l.frames?.length ? `\n${l.frames.join(' ')}` : ''}`;
 
 /** Where a block sits on its page, to find it again on another rendering of the page. */
 export type BlockPlace = { ref: string; index: number; typeHint: string; top: number };
@@ -211,8 +217,15 @@ export function matchBlocks(ordinary: readonly BlockPlace[], pinned: readonly Bl
 
 // ---- Which blocks the test changes ----
 
-/** What a test says it changes, where its configuration says so: texts (lower case, at most 80 characters) and pictures (by file). */
-export type Hints = { texts: string[]; pictures: string[] };
+/**
+ * What a test says it changes, where its configuration says so: texts (lower case, at most 80 characters), pictures
+ * (by file), and the parts of the page its own styles and edits name, as CSS selectors (src/ab-targets.ts
+ * aimSelectors): a block holds those when a pinned rendering found one of them in it (BlockLook.aimed).
+ */
+export type Hints = { texts: string[]; pictures: string[]; selectors?: string[] };
+
+/** Whether a test says anything about what it changes. */
+export const hasHints = (h: Hints): boolean => h.texts.length + h.pictures.length + (h.selectors?.length ?? 0) > 0;
 
 const hintText = (s: string) => s.replace(/…$/, '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
 
@@ -245,7 +258,7 @@ export function otherHints(reading: AbReading, pinned: AbExperiment, pageUrl: st
 export function holdsHint(l: BlockLook, h: Hints): boolean {
   const text = l.text.replace(/\s+/g, ' ').toLowerCase();
   const names = l.pictures.map(pictureName);
-  return h.texts.some((t) => text.includes(t)) || h.pictures.some((p) => names.includes(p));
+  return h.texts.some((t) => text.includes(t)) || h.pictures.some((p) => names.includes(p)) || (!!h.selectors?.length && l.aimed === true);
 }
 
 export type ChangedInput = {
@@ -292,7 +305,7 @@ export function chooseChanged(input: ChangedInput): { refs: string[]; dealt: num
   let cands = input.refs.filter((r) => ordinary[r] && pinned.length > 1 && pinned.every((p) => p[r]) && new Set(pinned.map((p) => key(p[r]!))).size > 1);
   if (!cands.length) return none('a test that changes no block of this page');
   const holds = (h: Hints) => (r: string) => [ordinary[r], ...pinned.map((p) => p[r]!)].some((l) => holdsHint(l, h));
-  if (input.hints.texts.length || input.hints.pictures.length) {
+  if (hasHints(input.hints)) {
     cands = cands.filter(holds(input.hints));
     if (!cands.length) return none('no block that changes holds what the test changes');
   } else {
@@ -679,9 +692,9 @@ export function barCandidates(max: number): BarCandidate[] {
   return found.sort((a, b) => Number(b.c.named) - Number(a.c.named) || b.z - a.z).slice(0, max).map((f) => f.c);
 }
 
-/** What each block shows (BlockLook): visible text, visible pictures by their address, and the look of its headings, buttons and links. */
-export function readLooks(refs: string[]): Record<string, { text: string; pictures: string[]; style: string }> {
-  const out: Record<string, { text: string; pictures: string[]; style: string }> = {};
+/** What each block shows (BlockLook): visible text, visible pictures by their address, the look of its headings, buttons and links, and the frames it shows. */
+export function readLooks(refs: string[]): Record<string, { text: string; pictures: string[]; style: string; frames?: string[] }> {
+  const out: Record<string, { text: string; pictures: string[]; style: string; frames?: string[] }> = {};
   const sig = (e: Element) => {
     const cs = getComputedStyle(e);
     return [cs.color, cs.backgroundColor, cs.fontSize, cs.fontWeight, cs.fontFamily.split(',')[0].trim(), cs.textTransform].join('/');
@@ -702,9 +715,49 @@ export function readLooks(refs: string[]): Record<string, { text: string; pictur
       const r = e.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) parts.push(`${e.tagName.toLowerCase()}:${sig(e)}`);
     }
-    out[ref] = { text: (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2000), pictures, style: parts.join(' ') };
+    // Frames a shopper sees (a badge, a reviews widget, a video another company serves), by host: what is in them
+    // cannot be read from here, but whether one is shown can. Smaller than 8px is a tracker, not something shown.
+    const frames = Array.from(el.querySelectorAll('iframe, embed, object'))
+      .filter((f) => {
+        const r = f.getBoundingClientRect();
+        const cs = getComputedStyle(f);
+        return r.width >= 8 && r.height >= 8 && cs.visibility !== 'hidden' && cs.opacity !== '0';
+      })
+      .map((f) => {
+        const src = f.getAttribute('src') || f.getAttribute('data') || '';
+        try {
+          return new URL(src, location.href).hostname.toLowerCase() || 'frame';
+        } catch {
+          return 'frame';
+        }
+      })
+      .sort()
+      .slice(0, 12);
+    out[ref] = { text: (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2000), pictures, style: parts.join(' '), ...(frames.length ? { frames } : {}) };
   }
   return out;
+}
+
+/**
+ * The blocks that hold a part of the page the test's own styles or edits name (Hints.selectors): the block is that
+ * part, holds it, or lies in it. A part a version hides is still on the page, so it is found in every version. A
+ * selector this browser cannot read is passed over; one that takes in the whole page (it matches <html> or <body>)
+ * says nothing about where.
+ */
+export function readAimed(input: { refs: string[]; selectors: string[] }): string[] {
+  const parts: Element[] = [];
+  for (const s of input.selectors) {
+    try {
+      for (const el of Array.from(document.querySelectorAll(s))) if (el !== document.documentElement && el !== document.body) parts.push(el);
+    } catch {
+      // a selector this browser does not take
+    }
+  }
+  if (!parts.length) return [];
+  return input.refs.filter((ref) => {
+    const el = document.querySelector(`[data-secref="${ref}"]`);
+    return !!el && parts.some((p) => p === el || el.contains(p) || p.contains(el));
+  });
 }
 
 /** The preview widget's elements on the page, and how many of them are hidden. */

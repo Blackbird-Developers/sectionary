@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/src/contracts/ab-tests.js';
 import { pinnableTests } from './ab-capture-plan.js';
 import {
-  audienceRule, chooseChanged, dealtVersion, floats, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
+  audienceRule, chooseChanged, dealtVersion, floats, hasHints, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
   pinViewports, barKey, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
 } from './ab-pin.js';
 import type { ReportSeen } from './ab-guard.js';
@@ -299,6 +299,28 @@ test('a block of a pinned rendering stands for the capture\'s: same type, then t
 const look = (text: string, pictures: string[] = [], style = 's'): BlockLook => ({ text, pictures, style });
 const HINTS = testHints(experiment('e1'));
 const NONE = { texts: [], pictures: [] };
+
+test("a frame shown in one version and not the other is a change, and the test's own styles say which block is its own", () => {
+  // Alyahealth, 21 Dec 2026: the test hides a badge another company serves in a frame. No text, picture or colour differs.
+  const hero = look('One Ingredient Naturally Potent.');
+  const badge: BlockLook = { ...hero, frames: ['app.thefrontrowhealth.com'] };
+  assert.notEqual(lookKey(badge), lookKey(hero));
+  assert.equal(lookKey({ ...hero, frames: [] }), lookKey(hero));
+  // A block read before frames were (an older capture's) keeps the key it had.
+  assert.equal(lookKey(hero), 'One Ingredient Naturally Potent.\n\ns');
+  const ordinary = { b1: look('Header'), b2: badge, b3: look('Rotating reviews 1') };
+  const pinned = [{ b1: look('Header'), b2: { ...badge, aimed: true }, b3: look('Rotating reviews 2') }, { b1: look('Header'), b2: { ...hero, aimed: true }, b3: look('Rotating reviews 3') }];
+  const aims = { texts: [], pictures: [], selectors: ['#iframe-frontrow-brand-sticker'] };
+  assert.equal(hasHints(aims), true);
+  assert.equal(hasHints(NONE), false);
+  assert.deepEqual(chooseChanged({ refs: ['b1', 'b2', 'b3'], ordinary, pinned, hints: aims, others: NONE }), { refs: ['b2'], dealt: 0, note: null });
+  // With a person's words that are nowhere on the page (the run of 16 Dec 2026): the styles still say which block.
+  assert.deepEqual(chooseChanged({ refs: ['b1', 'b2', 'b3'], ordinary, pinned, hints: { ...aims, texts: ['the clinical choice badges are hidden'] }, others: NONE }).refs, ['b2']);
+  // Being aimed at is a hint, not a look: a block is not changed by it, and it means nothing without selectors.
+  assert.equal(lookKey({ ...hero, aimed: true }), lookKey(hero));
+  assert.equal(holdsHint({ ...hero, aimed: true }, NONE), false);
+  assert.equal(holdsHint(hero, aims), false);
+});
 
 test("the blocks a test changes: those that hold what it says it changes, and what another test changes is left out", () => {
   assert.deepEqual(HINTS, { texts: ['free shipping over $50', 'free returns, always'], pictures: [] });

@@ -148,3 +148,32 @@ export const bothWidths = (before: TargetCheck | undefined, now: TargetCheck): T
 
 /** Whole days from one UTC day (YYYY-MM-DD) to another. */
 export const daysBetween = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+/** At most this many selectors a test: a stylesheet pasted whole would name every part of the page. */
+export const AIM_SELECTORS_MAX = 60;
+
+/** A selector that says where on the page: not the page itself, not every element, not an at-rule's own words. */
+const placed = (s: string): boolean => !!s && s.length <= 300 && !/^(?:html|body|:root|\*)$/i.test(s) && !/^(?:@|from$|to$|\d+(?:\.\d+)?%$)/i.test(s);
+
+/**
+ * The parts of the page a test's versions name, as CSS selectors: the rules of the styles its versions add (a test
+ * that hides a badge with `#badge { display: none }` names #badge) and where its edits look. For choosing which
+ * block of the page the test changes (src/ab-pin.ts Hints.selectors): only a hint, never a verdict, so every test
+ * counts here, whatever else it does. Alyahealth, 21 Dec 2026: a test that hides the frames of a doctor-endorsement
+ * widget changed no text or picture of the page, and its own styles were the one thing that said where it shows.
+ */
+export function aimSelectors(reading: Pick<AbReading, 'tool' | 'config'> | null | undefined, experimentId: string): string[] {
+  if (!reading || reading.tool !== 'intelligems' || !isObj(reading.config)) return [];
+  const c = reading.config;
+  const versions = new Set(objs(c.variations).filter((v) => v.experienceId === experimentId).map((v) => v.id));
+  const mine = (key: string) => objs(c[key]).filter((x) => x.skip !== true && versions.has(x.variationId));
+  const out = new Set<string>();
+  for (const inj of mine('onsiteInjections')) {
+    const css = (str(inj.customCss) ?? str(inj.css) ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const rule of css.matchAll(/([^{}]+)\{[^{}]*\}/g)) for (const s of rule[1].split(',').map(norm)) if (placed(s)) out.add(s);
+  }
+  for (const edit of mine('onsiteEdits')) {
+    for (const s of (Array.isArray(edit.querySelectors) ? edit.querySelectors : []).map(str)) if (s && placed(norm(s))) out.add(norm(s));
+  }
+  return [...out].slice(0, AIM_SELECTORS_MAX);
+}

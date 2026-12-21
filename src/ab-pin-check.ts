@@ -42,7 +42,7 @@ const note = (name: string, ok: boolean, said: string) => {
 type Edit = { selector: string; find: string; replace: string };
 type Exp = {
   id: string;
-  versions: { id: string; name: string; edit?: Edit; js?: string }[];
+  versions: { id: string; name: string; edit?: Edit; js?: string; css?: string }[];
   devices?: string[];
   /** The version a visitor is dealt; in preview, "opposite" deals the other version from the one pinned (another test dealt again). */
   dealt: { ordinary: number; preview?: 'opposite' };
@@ -55,7 +55,7 @@ function config(exps: Exp[]) {
     experiences: exps.map((e) => ({ id: e.id, isPreview: false, type: 'content/onsiteEdits', category: 'experiment', testTypes: { hasTestPricing: false, hasTestCampaign: false } })),
     variations: exps.flatMap((e) => e.versions.map((v, i) => ({ id: v.id, experienceId: e.id, name: v.name, percentage: 50, isControl: i === 0 }))),
     onsiteEdits: exps.flatMap((e) => e.versions.flatMap((v) => (v.edit ? [{ id: `ed-${v.id}`, variationId: v.id, onsiteEditType: 'text', querySelectors: [v.edit.selector], find: v.edit.find, replace: v.edit.replace }] : []))),
-    onsiteInjections: exps.flatMap((e) => e.versions.flatMap((v) => (v.js ? [{ id: `in-${v.id}`, variationId: v.id, customJs: v.js }] : []))),
+    onsiteInjections: exps.flatMap((e) => e.versions.flatMap((v) => (v.js || v.css ? [{ id: `in-${v.id}`, variationId: v.id, ...(v.js ? { customJs: v.js } : {}), ...(v.css ? { customCss: v.css } : {}) }] : []))),
     audiences: exps.flatMap((e) => (e.devices ? [{ experienceId: e.id, enabled: true, elseAction: 'assignVariation', filters: e.devices.map((d, i) => ({ id: `f${i}`, priority: i, action: 'randomVariation', expression: [{ query: { key: 'device', value: d, filter: 'equals', type: 'device' } }] })) }] : [])),
     experiencePageTargeting: [], experienceProductTargeting: [], redirects: [], offers: [], exclusionGroups: [],
   };
@@ -70,7 +70,10 @@ const APPLY = `
     kv.onsiteEdits.filter(function (x) { return x.variationId === v.id; }).forEach(function (ed) {
       document.querySelectorAll(ed.querySelectors[0]).forEach(function (el) { if (el.textContent.indexOf(ed.find) >= 0) el.textContent = el.textContent.replace(ed.find, ed.replace); });
     });
-    kv.onsiteInjections.filter(function (x) { return x.variationId === v.id; }).forEach(function (inj) { new Function(inj.customJs)(); });
+    kv.onsiteInjections.filter(function (x) { return x.variationId === v.id; }).forEach(function (inj) {
+      if (inj.customJs) new Function(inj.customJs)();
+      if (inj.customCss) { var st = document.createElement('style'); st.textContent = inj.customCss; document.head.appendChild(st); }
+    });
   }`;
 
 /** The page view, reported three ways, a moment after the page is up. */
@@ -471,6 +474,26 @@ async function main(): Promise<void> {
         && c.versions.length === 0 && left === 0 && c.navigations.length === 2
         && lines.includes('    a block looks different on screen and the reading saw no change: 1 (shop.test desktop)');
       note(name, ok, `${row?.verdict ?? 'no pictures row'} · ${row?.details.join(' | ') ?? ''} · ${left} picture(s) left`);
+    }
+    {
+      // Alyahealth, 21 Dec 2026: a badge another company serves in a frame, which one version hides with a style of
+      // its own. No text, picture or colour of the page differs. The reading sees the frame shown in one version and
+      // not the other, and the test's own style says which block: chosen by the reading, not by the pictures.
+      const name = 'a frame one version hides is read as a change, in the block the test\'s own style names';
+      const badge = "var s = document.querySelector('.section-testimonials section'); var f = document.createElement('iframe'); f.id = 'endorsed-badge'; f.setAttribute('srcdoc', '<p>Clinicians choice</p>'); f.style.cssText = 'display:block;width:240px;height:60px;border:0'; s.insertBefore(f, s.firstChild);";
+      const frame: Exp = {
+        id: 'exp-frame',
+        versions: [
+          { id: 'exp-frame-a', name: 'With the badge', js: badge },
+          { id: 'exp-frame-b', name: 'Without', js: badge, css: '/* holdout */ #endorsed-badge, #not-on-this-page { display: none !important; }' },
+        ],
+        dealt: { ordinary: 0 },
+      };
+      const c = await capture(browser, name, { url: `${ORIGIN}/pages/third`, exps: [frame], variant: { widget: 'none' }, pin: ['exp-frame'] });
+      const [a, b] = c.versions;
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error && v.ref === a.ref) && a.captured && !b.captured
+        && !/chosen by their pictures/.test(c.said) && c.navigations.length === 2 && !c.run.stopped;
+      note(name, ok, `${c.versions.map((v) => `${v.variationId} ${v.file ?? v.error}`).join(', ')} · ${c.said}`);
     }
     {
       // The same border in a pinned run: chosen by the pictures, each version's picture its own visit's, the border

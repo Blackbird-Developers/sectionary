@@ -749,6 +749,11 @@ export function runWords(run: AbRun, clicked = false): { line: string; fix: stri
   if (/audience|a width the crawler does not take/i.test(r)) return { line: "The test is only for some shoppers, and Blimp never pretends to be one of them.", fix: null };
   if (/pinning stopped|preview bar|safety/i.test(r)) return { line: "A safety check stopped the run before it was pictured.", fix: null };
   if (/part of the page the test changes is not on it|not on the page|target/i.test(r)) return { line: "The part of the page the test changes was not on that page.", fix: "Pick another page." };
+  // Every version was opened and read alike (src/ab-pin.ts chooseChanged): what differs is something Blimp does not
+  // read, so a person has to point at it. With a part clicked the run pictures that part whatever it reads.
+  if (!clicked && /changes no block of this page|no block looks different/i.test(r)) {
+    return { line: "Blimp opened every version and they looked the same to it on that page.", fix: "Click the part that changes on Blimp’s picture of the page, or pick another page." };
+  }
   if (/no block that changes|nothing to picture|changes on its own|could not tell|part you clicked/i.test(r)) {
     return clicked
       ? { line: "Blimp could not find the part you clicked on that page.", fix: "Click the part again, or add your pictures." }
