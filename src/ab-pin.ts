@@ -255,6 +255,15 @@ export function otherHints(reading: AbReading, pinned: AbExperiment, pageUrl: st
   return { texts: [...texts], pictures: [...pictures] };
 }
 
+/**
+ * The hints to choose by, once every version was read: a test's selectors count only when a rendering found one of
+ * their parts in a block. Where none did, they are dropped, so a test whose only hint they were is chosen as one
+ * that says nothing (the no-hint rules, and its pictures compared without asking for a hinted block).
+ */
+export function usedHints(h: Hints, looks: readonly (BlockLook | undefined)[]): Hints {
+  return !h.selectors?.length || looks.some((l) => l?.aimed === true) ? h : { ...h, selectors: [] };
+}
+
 export function holdsHint(l: BlockLook, h: Hints): boolean {
   const text = l.text.replace(/\s+/g, ' ').toLowerCase();
   const names = l.pictures.map(pictureName);
@@ -720,8 +729,10 @@ export function readLooks(refs: string[]): Record<string, { text: string; pictur
     const frames = Array.from(el.querySelectorAll('iframe, embed, object'))
       .filter((f) => {
         const r = f.getBoundingClientRect();
-        const cs = getComputedStyle(f);
-        return r.width >= 8 && r.height >= 8 && cs.visibility !== 'hidden' && cs.opacity !== '0';
+        if (r.width < 8 || r.height < 8 || getComputedStyle(f).visibility === 'hidden') return false;
+        // Opacity is not inherited: a wrapper at 0 hides the frame all the same, up to the block itself.
+        for (let e: Element | null = f; e; e = e === el ? null : e.parentElement) if (getComputedStyle(e).opacity === '0') return false;
+        return true;
       })
       .map((f) => {
         const src = f.getAttribute('src') || f.getAttribute('data') || '';

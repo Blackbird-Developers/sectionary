@@ -156,6 +156,13 @@ export const AIM_SELECTORS_MAX = 60;
 const placed = (s: string): boolean => !!s && s.length <= 300 && !/^(?:html|body|:root|\*)$/i.test(s) && !/^(?:@|from$|to$|\d+(?:\.\d+)?%$)/i.test(s);
 
 /**
+ * A selector as the page can be asked for it: without the pseudo-elements and states no element ever matches when
+ * looked for (".card::after" is ".card", ".btn:hover" is ".btn"), and without a combinator left hanging by that.
+ */
+const findable = (s: string): string =>
+  norm(s.replace(/::[a-z-]+(?:\([^)]*\))?/gi, '').replace(/:(?:before|after|first-line|first-letter|hover|active|visited|focus(?:-visible|-within)?)(?![\w-])/gi, '')).replace(/\s*[>+~]$/, '');
+
+/**
  * The parts of the page a test's versions name, as CSS selectors: the rules of the styles its versions add (a test
  * that hides a badge with `#badge { display: none }` names #badge) and where its edits look. For choosing which
  * block of the page the test changes (src/ab-pin.ts Hints.selectors): only a hint, never a verdict, so every test
@@ -170,10 +177,10 @@ export function aimSelectors(reading: Pick<AbReading, 'tool' | 'config'> | null 
   const out = new Set<string>();
   for (const inj of mine('onsiteInjections')) {
     const css = (str(inj.customCss) ?? str(inj.css) ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const rule of css.matchAll(/([^{}]+)\{[^{}]*\}/g)) for (const s of rule[1].split(',').map(norm)) if (placed(s)) out.add(s);
+    for (const rule of css.matchAll(/([^{}]+)\{[^{}]*\}/g)) for (const s of rule[1].split(',').map(findable)) if (placed(s)) out.add(s);
   }
   for (const edit of mine('onsiteEdits')) {
-    for (const s of (Array.isArray(edit.querySelectors) ? edit.querySelectors : []).map(str)) if (s && placed(norm(s))) out.add(norm(s));
+    for (const s of (Array.isArray(edit.querySelectors) ? edit.querySelectors : []).map(str)) if (s && placed(findable(s))) out.add(findable(s));
   }
   return [...out].slice(0, AIM_SELECTORS_MAX);
 }

@@ -7,7 +7,7 @@ import type { AbChange, AbExperiment, AbObservation, AbReading } from '../web/sr
 import { pinnableTests } from './ab-capture-plan.js';
 import {
   audienceRule, chooseChanged, dealtVersion, floats, hasHints, holdsHint, reportsLine, surveyLines, lookKey, maskClock, matchBlocks, otherHints, pictureName, pinCheck, pinnableHere, PinRun, pinSupport, pinUrl,
-  pinViewports, barKey, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
+  pinViewports, barKey, previewBarFlagLines, previewReportLines, reportsCheck, reportStops, samePage, testHints, usedHints, unknownBar, unmarkedSummary, type BarCandidate, type BlockLook,
 } from './ab-pin.js';
 import type { ReportSeen } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, previewMarked, previewMarkOf, reportEvents } from './ab-tools.js';
@@ -316,6 +316,19 @@ test("a frame shown in one version and not the other is a change, and the test's
   assert.deepEqual(chooseChanged({ refs: ['b1', 'b2', 'b3'], ordinary, pinned, hints: aims, others: NONE }), { refs: ['b2'], dealt: 0, note: null });
   // With a person's words that are nowhere on the page (the run of 16 Dec 2026): the styles still say which block.
   assert.deepEqual(chooseChanged({ refs: ['b1', 'b2', 'b3'], ordinary, pinned, hints: { ...aims, texts: ['the clinical choice badges are hidden'] }, others: NONE }).refs, ['b2']);
+  // Styles that land in no block (a cart drawer, a ::after): no hint at all, so the test is chosen as one that says
+  // nothing, as before there were selectors (Ben, 21 Dec 2026).
+  const plain = { refs: ['b1', 'b2'], ordinary: { b1: look('Hero A'), b2: look('Reviews') }, pinned: [{ b1: look('Hero A'), b2: look('Reviews') }, { b1: look('Hero B'), b2: look('Reviews') }], others: NONE };
+  const drawer = { texts: [], pictures: [], selectors: ['.cart-drawer'] };
+  const landed = usedHints(drawer, plain.pinned.flatMap((p) => Object.values(p)));
+  assert.deepEqual(landed, { texts: [], pictures: [], selectors: [] });
+  assert.equal(hasHints(landed), false);
+  assert.deepEqual(chooseChanged({ ...plain, hints: landed }), { refs: ['b1'], dealt: 0, note: null });
+  assert.deepEqual(chooseChanged({ ...plain, hints: landed }), chooseChanged({ ...plain, hints: NONE }));
+  // Found in a block somewhere: kept, with whatever else the test says. No selectors: the hints as they were.
+  assert.equal(usedHints(aims, pinned.flatMap((p) => Object.values(p))), aims);
+  assert.equal(usedHints(HINTS, []), HINTS);
+  assert.deepEqual(usedHints({ ...drawer, texts: ['free shipping'] }, [look('x'), undefined]), { texts: ['free shipping'], pictures: [], selectors: [] });
   // Being aimed at is a hint, not a look: a block is not changed by it, and it means nothing without selectors.
   assert.equal(lookKey({ ...hero, aimed: true }), lookKey(hero));
   assert.equal(holdsHint({ ...hero, aimed: true }, NONE), false);

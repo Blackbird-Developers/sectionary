@@ -97,6 +97,8 @@ test("the parts a test's own styles and edits name: alyahealth's hidden endorsem
   assert.deepEqual(aimSelectors(reading([], { scripts: [{ customCss: css, skip: true }] }), 'e1'), []);
   assert.deepEqual(aimSelectors(reading([], { scripts: [{ customCss: css }], tool: 'other' }), 'e1'), []);
   assert.deepEqual(aimSelectors(null, 'e1'), []);
+  // A pseudo-element or a state is never matched when looked for: the part it hangs on is what the test names.
+  assert.deepEqual(aimSelectors(reading([], { scripts: [{ customCss: ".card::after { content: 'Bestseller' } .btn:hover, a.cta:focus-visible { color: red } .list > ::before { content: '' } ::selection { color: red } li:not(.x):nth-child(2) { color: red }" }] }), 'e1'), ['.card', '.btn', 'a.cta', '.list', 'li:not(.x):nth-child(2)']);
   // A stylesheet pasted whole names every part of the page: only so many are kept.
   const many = Array.from({ length: 200 }, (_, i) => `.c${i} { color: red }`).join(' ');
   assert.equal(aimSelectors(reading([], { scripts: [{ css: many }] }), 'e1').length, AIM_SELECTORS_MAX);

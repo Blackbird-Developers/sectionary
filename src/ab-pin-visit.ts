@@ -50,7 +50,7 @@ import type { ReportSeen, TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
   AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, barLine, reportsLine, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, unknownBar, widgetCss,
-  reportsCheck, hasHints, readAimed, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
+  reportsCheck, hasHints, readAimed, usedHints, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { PIXEL_LIMITS, choosePictured, pictureDiff, pixelRow, type PictureBlock, type PixelShot } from './ab-pixels.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
@@ -431,12 +431,16 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
     const every = visits.length === test.variations.length && visits.every((v) => v.ok);
     const pictures = visits.length > 1 && visits[0].ok ? await comparePictures(input, places, visits, hints, others) : [];
     // The blocks the test changes, by the reading; when it sees none, by the pictures (see the top of this file).
+    // The test's own styles are a hint only where a rendering found one of their parts in a block (Ben, 21 Dec 2026):
+    // styles that land in no block (a cart drawer, a pop-up, a part shown at another width, a ::after) say nothing
+    // about which block, and the test is chosen as one that says nothing, pictures included.
+    const landed = usedHints(hints, visits.flatMap((v) => (v.ok ? Object.values(v.looks) : [])));
     const choose = () => {
-      const reading = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: (visits as Extract<Visit, { ok: true }>[]).map((v) => v.looks), hints, others });
+      const reading = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: (visits as Extract<Visit, { ok: true }>[]).map((v) => v.looks), hints: landed, others });
       // The part a person clicked, whatever the reading says: they saw it change.
       if (part) return { ...reading, refs: [part.ref], note: null, by: 'part' as const };
       if (reading.refs.length) return { ...reading, by: 'reading' as const };
-      const pixels = choosePictured(pictures, { hints: hasHints(hints), blocks: AB_PIN_LIMITS.blocks, unhinted: AB_PIN_LIMITS.unhinted });
+      const pixels = choosePictured(pictures, { hints: hasHints(landed), blocks: AB_PIN_LIMITS.blocks, unhinted: AB_PIN_LIMITS.unhinted });
       if (pixels.refs.length) return { ...pixels, by: 'pictures' as const };
       return { ...reading, note: [reading.note ?? 'nothing to picture', pixels.note].filter(Boolean).join('; '), by: 'reading' as const };
     };
