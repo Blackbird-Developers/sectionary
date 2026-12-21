@@ -13,7 +13,8 @@ import {
   captureAt, claimQueued, failedRetakes, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, retryFailed, setJobs,
   startLater,
 } from "../../web/src/server/retake-jobs.ts";
-import { aboutNewPages, newPagesOf, pageKey, progressLine } from "../../web/src/lib/retake-progress.ts";
+import { aboutNewPages, newPagesOf, pageKey, progressLine, siteRetakes } from "../../web/src/lib/retake-progress.ts";
+import { inPartNote } from "../../web/src/lib/capture-failure.ts";
 
 let local: LocalDb;
 let sql: postgres.Sql;
@@ -216,6 +217,25 @@ test("the app reads the number of new pages from the note a run leaves", () => {
   assert.equal(newPagesOf({ state: "capturing", note: exploreNote({ found: 7, captured: 2 }, true) }), 0, "not while it goes");
   const job = { id: "j", host: HOST, url: URL2, attempt: 1, recipe: null, captureId: "c", requestedAt: "2026-12-15T14:00:00.000Z", startedAt: null, etaAt: null, finishedAt: null, updatedAt: "2026-12-15T14:00:00.000Z" };
   assert.equal(progressLine({ ...job, ...done(7, 7) }, null, 0), "Retake done: the new capture and 7 new pages wait in Incoming.");
+});
+
+test("a page captured at one width only: the done retake says which and why, with or without new pages (nike.com, 21 Dec 2026)", () => {
+  const job = { id: "j", host: HOST, url: URL2, attempt: 1, recipe: null, captureId: "c", requestedAt: "2026-12-21T15:33:00.000Z", startedAt: null, etaAt: null, finishedAt: null, updatedAt: "2026-12-21T15:36:00.000Z" };
+  const inPart = inPartNote("desktop: page-left: reloaded itself, on both tries");
+  const why = "Captured in part: the web version did not capture (the page reloaded itself while Blimp was reading it, on both tries).";
+  assert.equal(inPart, why);
+  assert.equal(progressLine({ ...job, state: "done", note: inPart }, null, 0), `Retake done: the new capture waits in Incoming. ${why}`);
+  // After what the search for new pages found, as the run writes it: the number is still read from the start.
+  const both = `${exploreNote({ found: 7, captured: 7 }, false)} ${inPart}`;
+  assert.equal(newPagesOf({ state: "done", note: both }), 7);
+  assert.equal(progressLine({ ...job, state: "done", note: both }, null, 0), `Retake done: the new capture and 7 new pages wait in Incoming. ${why}`);
+  assert.equal(siteRetakes([{ ...job, state: "done", note: inPart }], HOST, null, 0)?.line, `Retake done: the new capture waits in Incoming. ${why}`);
+  // Two widths, one of them an older crawler's words, and a page with neither width.
+  assert.equal(inPartNote("mobile: page-timeout"), "Captured in part: the mobile version did not capture (the page took too long (page-timeout)).");
+  assert.equal(
+    failureNote({ action: "failed", reason: "desktop: page-left: went to https://shop.test/x, on both tries; mobile: page.evaluate: Execution context was destroyed, most likely because of a navigation" }),
+    "The capture did not work: the web version: the page moved to https://shop.test/x while Blimp was reading it, on both tries; the mobile version: the page reloaded or moved while Blimp was reading it",
+  );
 });
 
 test("the run's helpers: its folder and label, a page's log lines, its manifest and its part of a plan", () => {

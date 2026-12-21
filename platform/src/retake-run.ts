@@ -28,6 +28,7 @@ import path from "node:path";
 import postgres from "postgres";
 import type { RetakePlan } from "../../web/src/contracts/manifest.ts";
 import { planRetakes, recipeLine, type RetakePlanResult } from "../../web/src/lib/recipes.ts";
+import { failureInWords, inPartNote } from "../../web/src/lib/capture-failure.ts";
 import { captureSeconds, ESTIMATE, pageKey, type RetakeJob } from "../../web/src/lib/retake-progress.ts";
 import { EXPLORE_WORDS } from "../../web/src/lib/review-rules.ts";
 import { addExplore, pagesToPlan, recordPlan, storeFailures } from "../../web/src/server/retake-plan.ts";
@@ -59,14 +60,9 @@ export const roundFolder = (now: Date, runId: string, round: number) =>
 /** With this many new pages or fewer, the note says what else there was: "why only two?" (Ben, 15 Dec 2026). */
 const FEW_PAGES = 3;
 
-/** Why the crawler could not capture a page, in words: what the store did, then the crawler's own words for it. */
+/** Why the crawler could not capture a page, in words: what the store did, then the crawler's own words for it (web/src/lib/capture-failure.ts). */
 function inWords(reason: string): string {
-  const own = reason.replace(/\s+/g, " ").trim();
-  if (!own) return "the crawler does not say why";
-  const short = own.length > 160 ? `${own.slice(0, 157)}…` : own;
-  if (/http-(401|403|429|503)|human-check|access-denied/i.test(own)) return `the store refused the crawler (${short})`;
-  if (/timeout|timed out/i.test(own)) return `the page took too long (${short})`;
-  return short;
+  return failureInWords(reason);
 }
 
 /** "Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out, 3 gone." */
@@ -185,6 +181,8 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
 
   const scripts = readScripts();
   const failed = new Set<string>();
+  // The pages captured at one width only, by their job: what their note says once the job is done ("Captured in part: …").
+  const inPart = new Map<string, string>();
   // The new pages a home page's retake found and captured, by its job, for the job's note.
   const explored = new Map<string, Explored>();
   // Each page's line in the crawl's log moves its job on while the crawl goes.
@@ -212,8 +210,9 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
       const w = working.find((x) => pageKey(x.page.host, x.page.url) === pageKey(line.host!, line.url!));
       if (!w) continue;
       if (line.action === "captured" || line.action === "partial") {
+        if (line.action === "partial") inPart.set(w.job.id, inPartNote(line.reason));
         if (w.page.explore) await setJobs(sql, [w.job.id], { note: `Home page captured${line.action === "partial" ? " in part" : ""}: looking for ${EXPLORE_WORDS[w.page.explore]}…` });
-        else await setJobs(sql, [w.job.id], { etaSeconds: ESTIMATE.finishSeconds + ESTIMATE.importSeconds + 15, note: line.action === "partial" ? "Captured in part." : null });
+        else await setJobs(sql, [w.job.id], { etaSeconds: ESTIMATE.finishSeconds + ESTIMATE.importSeconds + 15, note: inPart.get(w.job.id) ?? null });
       } else if (line.action === "failed" || line.action === "skipped") {
         failed.add(w.job.id);
         await finishJob(sql, w.job.id, { state: "failed", note: failureNote(line) });
@@ -255,7 +254,9 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
     const captureId = at ? await captureAt(sql, job.host, job.url, at) : null;
     const e = explored.get(job.id);
     const asked = working.find((w) => w.job.id === job.id)?.page.explore;
-    if (captureId) await finishJob(sql, job.id, { state: "done", captureId, note: asked ? exploreNote(e ?? { found: 0, captured: 0 }, false) : null });
+    // What the search for new pages found first, as the app reads it from the start (newPagesOf), then a width that did not capture.
+    const note = [asked ? exploreNote(e ?? { found: 0, captured: 0 }, false) : null, inPart.get(job.id) ?? null].filter(Boolean).join(" ") || null;
+    if (captureId) await finishJob(sql, job.id, { state: "done", captureId, note });
     else await finishJob(sql, job.id, { state: "failed", note: at ? "The new capture did not reach the database." : "The crawler made no capture of the page." });
   }
 }
