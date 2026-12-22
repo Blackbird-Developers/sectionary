@@ -185,7 +185,12 @@ export function WatchIndexingRequest({ accountKey, address, status, declineReaso
   }
 
   const declined = status === "declined";
-  const form = (
+  // A library address comes from the store record. The customer has no field to correct it.
+  const form = library && (!address || !storeHost(address)) ? (
+    <p role="status" className={cn("text-[13px] text-muted-foreground", !declined && className)}>
+      Weekly monitoring is unavailable for this store.
+    </p>
+  ) : (
     <form noValidate onSubmit={submit} aria-busy={busy || undefined} className={cn("flex flex-col gap-2", !declined && className)}>
       {!library && (
         <label htmlFor={`${id}-address`} className="text-[13px] font-medium">

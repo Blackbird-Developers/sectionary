@@ -89,3 +89,20 @@ test("the store not in the library keeps the form as drafted", () => {
   assert.equal(count(index, "<input"), 1);
   assert.equal(text(html({ kind: undefined, status: "requested" })), INDEXING_REQUESTED);
 });
+
+test("an unusable library address gives no action or instruction to enter an address", () => {
+  for (const address of ["", "   ", "broken", "ftp://shelfonly.example"]) {
+    const unavailable = html({ address });
+    assert.equal(text(unavailable), "Weekly monitoring is unavailable for this store.");
+    assert.doesNotMatch(unavailable, /<(form|input|button|label)\b/);
+  }
+  assert.match(html({ kind: "index", address: "" }), /<input\b/);
+});
+
+test("an unusable library address preserves the server decision", () => {
+  assert.equal(text(html({ address: "", status: "requested" })), MONITORING_REQUESTED);
+  assert.equal(text(html({ address: "", status: "published" }, "Choose store")), "Choose store");
+  const declined = html({ address: "", status: "declined", declineReason: "This store has closed." });
+  assert.match(text(declined), /Your request was declined Reasoning: This store has closed\./);
+  assert.doesNotMatch(declined, /<(form|input|button)\b/);
+});
