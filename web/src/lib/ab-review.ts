@@ -7,6 +7,7 @@
 // ab_test_reviews (migration 0043) for the crawler and, later, the learner.
 
 import type { AbChange, AbPageRule } from "../contracts/ab-tests.ts";
+import { nightlyLocal, timeLeft } from "./retake-progress.ts";
 
 export const AB_VERDICTS = ["can", "cannot", "later"] as const;
 export type AbVerdict = (typeof AB_VERDICTS)[number];
@@ -29,7 +30,7 @@ export const AB_REVIEW_LIMITS = { note: 1000, url: 2000, idea: 280 } as const;
 export const AB_FILTERS = ["open", "waiting", "missed", "pictured", "cannot", "all", "archive"] as const;
 export type AbFilter = (typeof AB_FILTERS)[number];
 export const AB_FILTER_LABELS: Record<AbFilter, string> = {
-  open: "To answer", waiting: "Waiting for a run", missed: "Missed", pictured: "Pictured", cannot: "Can’t picture", all: "All live", archive: "Finished",
+  open: "To answer", waiting: "Waiting", missed: "Missed", pictured: "Pictured", cannot: "Can’t picture", all: "All live", archive: "Finished",
 };
 
 /** Where a test stands: never pictured (price, shipping, offer), to answer, waiting for a run, missed, pictured, or can't be. */
@@ -63,6 +64,17 @@ export type AbPicture = { id: string; versionId: string; url: string };
 /** How the crawler's newest run went for an answer (ab_answer_runs, kept by ab-outcomes). */
 export type AbRun = { at: string; outcome: "pictured" | "partly" | "not-pictured" | "skipped"; pictures: number; reason: string | null; checked: "match" | "no-match" | null };
 
+/** When a "Can picture" answer is pictured (migration 0051): now, or later (Start all, or 02:00 UTC), as page retakes. */
+export const AB_WHENS = ["now", "later"] as const;
+export type AbWhen = (typeof AB_WHENS)[number];
+
+export const AB_JOB_STATES = ["queued", "starting", "capturing", "uploading", "importing", "done", "failed"] as const;
+export type AbJobState = (typeof AB_JOB_STATES)[number];
+
+/** An answer's newest job (ab_picture_jobs): on its way, or ended. How it went is the answer's run; `note` says why one broke, or waits. */
+export type AbJob = { id: string; state: AbJobState; note: string | null; requestedAt: string; etaAt: string | null; finishedAt: string | null };
+export const jobActive = (job: AbJob | null) => !!job && job.state !== "done" && job.state !== "failed";
+
 export type AbReviewVersion = {
   /** The tool's id of the version. */
   id: string;
@@ -90,6 +102,10 @@ export type AbReviewAnswer = {
   pictures: AbPicture[];
   /** The crawler's newest run for this answer, once there was one. */
   run: AbRun | null;
+  /** Left for later, since when: it starts with Start all, or at the next 02:00 UTC (migration 0051). */
+  laterAt: string | null;
+  /** Its newest job, once it was asked for. */
+  job: AbJob | null;
   /** Who answered: the part of their email before the @. */
   by: string;
   at: string;
@@ -236,6 +252,8 @@ export function whereOf(rules: AbPageRule[]): string {
       case "ends-with": return `Pages ending in “${value}”`;
       case "contains": return `Pages with “${value}” in the address`;
       case "not-contains": return `Pages without “${value}” in the address`;
+      case "not-starts-with": return `Every page but those under ${path}`;
+      case "not-ends-with": return `Pages not ending in “${value}”`;
       default: return NEGATIVE.test(r.match) ? `Pages not matching “${value}”` : "Pages matching a pattern";
     }
   };
@@ -506,11 +524,17 @@ export function runOf(v: unknown): AbRun | null {
   };
 }
 
+/** The answer's newest job, as the store reads it (a row of ab_picture_jobs as JSON), or null. */
+export function jobOf(v: unknown): AbJob | null {
+  if (!isObj(v) || !isUuid(v.id) || typeof v.state !== "string" || !(AB_JOB_STATES as readonly string[]).includes(v.state)) return null;
+  return { id: v.id, state: v.state as AbJobState, note: str(v.note), requestedAt: iso(v.requested_at) ?? "", etaAt: iso(v.eta_at), finishedAt: iso(v.finished_at) };
+}
+
 /** The reviewer's pictures, as the store reads them: [{ id, version }]. */
 const picturesOf = (v: unknown): AbPicture[] =>
   (Array.isArray(v) ? v : []).filter(isObj).filter((p) => isUuid(p.id) && typeof p.version === "string").map((p) => ({ id: String(p.id), versionId: String(p.version), url: pictureUrl(String(p.id)) }));
 
-/** A test's answer, from the columns the store reads (answer_id, verdict, reason, page_url, note, part, pictures, run, reviewer_label, answered_at). */
+/** A test's answer, from the columns the store reads (answer_id, verdict, reason, page_url, note, part, pictures, run, later_at, job, reviewer_label, answered_at). */
 export function answerOf(row: Record<string, unknown>): AbReviewAnswer | null {
   if (!row.answer_id || !isVerdict(row.verdict)) return null;
   let part: AbPart | null = null;
@@ -528,6 +552,8 @@ export function answerOf(row: Record<string, unknown>): AbReviewAnswer | null {
     part,
     pictures: picturesOf(row.pictures),
     run: runOf(row.run),
+    laterAt: iso(row.later_at),
+    job: jobOf(row.job),
     by: (str(row.reviewer_label) ?? "someone").split("@")[0],
     at: iso(row.answered_at) ?? "",
   };
@@ -578,8 +604,8 @@ type Standing = Pick<AbReviewTest, "never" | "answer" | "live"> & { versions?: P
 
 /**
  * Where a test stands: pictured once every version has a picture, or the crawler's newest run for its answer pictured
- * it; otherwise by its answer: none or skipped, to answer; "Can picture", waiting for a run, or missed by the newest one;
- * "Can't picture".
+ * it; otherwise by its answer: none or skipped, to answer; "Can picture", waiting (left for later, or on its way), or
+ * missed by the newest run (or by one that broke); "Can't picture".
  */
 export function statusOf(t: Standing): AbStatus {
   if (t.never) return "never";
@@ -587,9 +613,22 @@ export function statusOf(t: Standing): AbStatus {
   const a = t.answer;
   if (!a || a.verdict === "later") return "open";
   if (a.verdict === "cannot") return "cannot";
-  if (!a.run) return "waiting";
-  return a.run.outcome === "pictured" ? "pictured" : "missed";
+  if (stillLater(a) || jobActive(a.job)) return "waiting";
+  if (brokeOff(a)) return "missed";
+  if (a.run) return a.run.outcome === "pictured" ? "pictured" : "missed";
+  return a.job ? "missed" : "waiting";
 }
+
+/** Whether an answer left for later still waits: not once a run has tried it since (the command, run by hand). */
+const stillLater = (a: Pick<AbReviewAnswer, "run" | "laterAt">) => !!a.laterAt && (!a.run || Date.parse(a.run.at) < Date.parse(a.laterAt));
+
+/** Whether the newest word on an answer is a job that failed: its run broke, or what it pictured never reached Blimp. */
+const brokeOff = (a: Pick<AbReviewAnswer, "run" | "job">) => a.job?.state === "failed" && (!a.run || Date.parse(a.run.at) < Date.parse(a.job.finishedAt ?? a.job.requestedAt));
+
+/** Whether a test's answer is left for later: what Start all starts. */
+export const isLater = (t: Standing) => t.live && statusOf(t) === "waiting" && !!t.answer?.laterAt;
+/** Whether a test is on its way: the page looks again every few seconds while one is. */
+export const isOnItsWay = (t: Standing) => t.live && statusOf(t) === "waiting" && jobActive(t.answer?.job ?? null);
 
 /** Whether a test is in a pile: All live holds every live test; Finished the tests no longer live, whatever their answer. */
 export function inPile(t: Standing, pile: AbFilter): boolean {
@@ -623,8 +662,10 @@ export function reviewList(rows: Record<string, unknown>[]): AbReviewList {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
 
+export const isWhen = (v: unknown): v is AbWhen => typeof v === "string" && (AB_WHENS as readonly string[]).includes(v);
+
 /** `partId`: the part clicked on Blimp's picture of the page; the server keeps it by its place (AbPart). */
-export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null; partId: string | null; pictures: string[] };
+export type CleanAnswer = { testId: string; verdict: AbVerdict; reason: AbReason | null; pageUrl: string | null; note: string | null; partId: string | null; pictures: string[]; when: AbWhen };
 
 const webAddress = (v: unknown, what: string): string => {
   const raw = typeof v === "string" ? v.trim() : "";
@@ -660,7 +701,8 @@ export function cleanPart(v: unknown): AbPart {
 
 /**
  * An answer as it may be kept, or AbReviewError: the test's id, a verdict, a reason for "cannot" and only for it, a
- * web address for "can" (the page to picture), and a note of at most AB_REVIEW_LIMITS.note characters.
+ * web address for "can" (the page to picture) and when to picture it (later unless it says now), and a note of at most
+ * AB_REVIEW_LIMITS.note characters.
  */
 export function cleanAnswer(input: Record<string, unknown>): CleanAnswer {
   if (!isUuid(input.testId)) throw new AbReviewError("testId must be the test's id.");
@@ -681,7 +723,10 @@ export function cleanAnswer(input: Record<string, unknown>): CleanAnswer {
   if (!pictures || !pictures.every(isUuid)) throw new AbReviewError("pictures must be the ids of your pictures.");
   if (pictures.length > AB_PICTURE_LIMITS.perAnswer) throw new AbReviewError(`At most ${AB_PICTURE_LIMITS.perAnswer} pictures an answer.`);
   if (verdict !== "can" && (partId || pictures.length)) throw new AbReviewError("A part and pictures go with Can picture only.");
-  return { testId: input.testId, verdict, reason, pageUrl, note: note || null, partId, pictures: [...new Set(pictures as string[])] };
+  // Left out, it waits: nothing starts in AWS that nobody asked for now.
+  const when = input.when ?? "later";
+  if (!isWhen(when)) throw new AbReviewError("when must be now or later.");
+  return { testId: input.testId, verdict, reason, pageUrl, note: note || null, partId, pictures: [...new Set(pictures as string[])], when };
 }
 
 /** What a picture's first bytes say it is: PNG, JPEG or WebP, else null (never what the browser claims). */
@@ -702,15 +747,60 @@ export function runWords(run: AbRun, clicked = false): { line: string; fix: stri
   if (run.outcome === "pictured") return { line: `Pictured: ${run.pictures} picture(s).`, fix: null };
   if (run.checked === "no-match") return { line: "Blimp’s pictures did not match yours.", fix: "Check the page and the part, or add clearer pictures." };
   if (/audience|a width the crawler does not take/i.test(r)) return { line: "The test is only for some shoppers, and Blimp never pretends to be one of them.", fix: null };
-  if (/pinning stopped|preview bar|safety/i.test(r)) return { line: "A safety check stopped the run. It is tried again next time.", fix: null };
+  if (/pinning stopped|preview bar|safety/i.test(r)) return { line: "A safety check stopped the run before it was pictured.", fix: null };
   if (/part of the page the test changes is not on it|not on the page|target/i.test(r)) return { line: "The part of the page the test changes was not on that page.", fix: "Pick another page." };
+  // Every version was opened and read alike (src/ab-pin.ts chooseChanged): what differs is something Blimp does not
+  // read, so a person has to point at it. With a part clicked the run pictures that part whatever it reads.
+  if (!clicked && /changes no block of this page|no block looks different/i.test(r)) {
+    return { line: "Blimp opened every version and they looked the same to it on that page.", fix: "Click the part that changes on Blimp’s picture of the page, or pick another page." };
+  }
   if (/no block that changes|nothing to picture|changes on its own|could not tell|part you clicked/i.test(r)) {
     return clicked
       ? { line: "Blimp could not find the part you clicked on that page.", fix: "Click the part again, or add your pictures." }
       : { line: "Blimp could not tell which part of the page the test changes.", fix: "Click the part on Blimp’s picture of the page." };
   }
-  if (/not on this page|no test|not here|runs elsewhere/i.test(r)) return { line: "The test did not run on that page.", fix: "Pick another page." };
+  if (/does not run on|not on this page|no test|not here|runs elsewhere/i.test(r)) return { line: "The test does not run on that page.", fix: "Pick a page it runs on." };
+  // A version's page that sent the browser on (src/ab-page-versions.ts, src/ab-pin-visit.ts): another page here may
+  // do the same, so the pictures are what is left to add.
+  if (/opened another (?:address|page)/i.test(r)) {
+    return run.outcome === "partly"
+      ? { line: "Only some versions were pictured: for the rest, the store sent Blimp to another page.", fix: "Add your pictures." }
+      : { line: "The store sent Blimp to another page each time it opened a version.", fix: "Pick another page, or add your pictures." };
+  }
   return { line: run.outcome === "partly" ? "Only some versions were pictured." : "Blimp could not picture it.", fix: "Pick another page, or click the part." };
+}
+
+const JOB_STEPS: Record<Exclude<AbJobState, "done" | "failed">, string> = {
+  queued: "Queued: the crawler starts within a minute or two",
+  starting: "The crawler is starting",
+  capturing: "Picturing it now",
+  uploading: "Loading the pictures into Blimp",
+  importing: "Loading the pictures into Blimp",
+};
+
+/**
+ * Words on the card for an answer that waits: its step and the time left once it is on its way, or when it starts by
+ * itself while it is left for later. Null for one that does not wait.
+ */
+export function waitWords(a: Pick<AbReviewAnswer, "laterAt" | "job">, now: number): { title: string; line: string } | null {
+  const job = a.job;
+  if (job && job.state !== "done" && job.state !== "failed") {
+    const left = job.etaAt ? ` ${timeLeft(Math.max(0, Math.round((Date.parse(job.etaAt) - now) / 1000)))}.` : "";
+    const trouble = job.state === "queued" && job.note ? ` ${job.note}` : "";
+    return { title: `${JOB_STEPS[job.state]}${job.state === "queued" ? "." : "…"}`, line: `${left}${trouble}`.trim().replace(/^./, (c) => c.toUpperCase()) };
+  }
+  if (!a.laterAt) return null;
+  // Why it waits, when a run put it back for the night.
+  const why = job?.state === "done" && job.note && Date.parse(job.finishedAt ?? "") <= Date.parse(a.laterAt) ? `${job.note} ` : "";
+  return { title: "Later.", line: `${why}Starts by itself at 02:00 UTC (${nightlyLocal(new Date(now))} your time), or with Start all under Waiting.` };
+}
+
+/** Why a "Can picture" answer was missed: the run that broke, when it is newer than the last one that ended, else how that one went. */
+export function missedWords(a: Pick<AbReviewAnswer, "run" | "job" | "part">): { at: string; line: string; fix: string | null } | null {
+  const { job, run } = a;
+  if (job && brokeOff(a)) return { at: job.finishedAt ?? job.requestedAt, line: job.note ?? "The run broke off.", fix: null };
+  if (run) return { at: run.at, ...runWords(run, !!a.part) };
+  return job ? { at: job.finishedAt ?? job.requestedAt, line: job.note ?? "Nothing came of the run.", fix: null } : null;
 }
 
 // ---- The page's calls to /api/reviews/ab (staff only) ----
@@ -727,8 +817,12 @@ const post = <T>(body: Record<string, unknown>) => call<T>("/api/reviews/ab", { 
 export const abReviewApi = {
   list: () => call<AbReviewList>("/api/reviews/ab"),
   counts: () => call<{ counts: AbReviewCounts }>("/api/reviews/ab?counts=1").then((r) => r.counts),
-  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string; partId?: string; pictures?: string[] }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
+  answer: (body: { testId: string; verdict: AbVerdict; reason?: AbReason; pageUrl?: string; note?: string; partId?: string; pictures?: string[]; when?: AbWhen }) => post<{ answer: AbReviewAnswer }>({ action: "answer", ...body }),
   undo: (id: string) => post<{ answer: AbReviewAnswer | null }>({ action: "undo", id }),
+  /** Picture a "Can picture" answer again, now or later. */
+  again: (id: string, when: AbWhen) => post<{ answer: AbReviewAnswer }>({ action: "again", id, when }),
+  /** Start all: every answer left for later is queued now. How many started. */
+  startLater: () => post<{ started: number }>({ action: "start-later" }).then((r) => r.started),
   /** One picture of one version, sent as it is: the server checks what it is. */
   picture: (testId: string, versionId: string, file: Blob) => {
     const form = new FormData();

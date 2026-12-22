@@ -31,7 +31,7 @@ does three things:
 | Retakes, from plan to import (`image-process` does only the retaken pages and any it has not finished; `import` still reads every page) | `retakes --plan retakes.json && crawl --retakes retakes.json && image-process data && import ../data` |
 | A crawl that follows the stores' recipes | `recipes --out recipes.json && crawl --recipes recipes.json` |
 | The day's A/B tests pass, then a capture of each new test, pinned versions included (`docs/AB-PINNING.md`) | `ab-library && ab-pass --seed data/ab-tests/library.csv && ab-capture --pin && ab-broken` |
-| Picture the tests people answered "Can picture" on /review/ab, on the pages they gave (after the day's pass) | `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes` |
+| Picture the tests people answered "Can picture" on /review/ab, by hand (the review starts it by itself: [A/B pictures](#ab-pictures)) | `ab-asked --out ../data/ab-tests/asked.json && ab-capture --asked data/ab-tests/asked.json && ab-broken && ab-outcomes` |
 | Blimp's own "Can't picture" answer on /review/ab for the tests a capture found cannot show (`docs/AB-PINNING.md`) | `ab-broken` |
 | What the pass saw, into the database, its numbers, and what each new version does (Claude's key) | `ab-import && ab-report && ab-describe` |
 | The smoke test: capture example.com, upload it, read it back | `hello-capture` |
@@ -52,7 +52,7 @@ does three things:
 - **Each command runs in its own folder,** as on a computer:
   - the crawler's commands run in the repository;
   - `import`, `retakes`, `recipes`, `ab-library`, `ab-import`, `ab-report`,
-    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `name-pages`, `retake-run` and `retake-dispatch` run in `platform/`.
+    `ab-describe`, `ab-asked`, `ab-broken`, `ab-outcomes`, `ab-run`, `name-pages`, `retake-run`, `retake-dispatch`, `tag-blocks` and `rule-tag` run in `platform/`.
 
   So write paths as you would there (`import ../data`), and leave out `cd`.
   The commands `ab-capture` prints at the end for the pages it kept are typed
@@ -145,6 +145,43 @@ under 1 to upload and import) and then follows the typical retake of late.
 - **The dispatcher runs the crawler image it was set up with.** The runs
   themselves always use the newest. After a change to `retake-dispatch`, run
   the setup script again to move the dispatcher to the newest image.
+
+## A/B pictures
+
+Answering **Can picture** on /review/ab (or **Try again** on a test that was
+missed) asks when, as a page retake does. Nobody runs a command for it.
+
+- **Now**: the database queues a job for the answer (migration 0051, the trigger
+  on `ab_test_reviews`). The same dispatcher sees it within 5 seconds and starts
+  the same crawler task, with `ab-run --run <id>`.
+- **Later, with others**: the answer waits (`ab_test_reviews.later_at`) until
+  someone presses **Start all** under Waiting, or the first 02:00 UTC after it.
+
+`ab-run` (`platform/src/ab-run.ts`) takes the queued answers and does what the
+commands above did by hand:
+
+1. reads the stores' tests as they are today (`ab-pass --hosts`, `ab-import`);
+2. pictures the answers (`ab-capture --asked`) into its own folder under
+   `data/ab-runs/`, so it runs while a long crawl goes on. It shares the one
+   ledger, `data/ab-captures.jsonl` (`--beside data`), so the limits hold
+   whichever run visits a store: two pages and eight preview visits a day;
+3. uploads and imports the pictures it kept, which wait in Incoming under the
+   run "ab-capture <day>";
+4. runs `ab-broken` and `ab-outcomes`, so each card says how it went.
+
+The card shows the step and the time left, then **Pictured**, or **Missed** with
+the reason. One page takes about 8 minutes from the press; a store's pages go one
+after another, two stores at a time.
+
+- **A store whose visits for the day are used up** puts its answer back to Later
+  for the next night, and the card says why.
+- **Trying again counts as a new answer**: the limits of one try a day and two
+  tries an answer start afresh from the press. The store's own limits do not.
+- **One A/B run at a time**, beside a retake run if one is going. Trouble with one
+  kind never holds up the other.
+- **Two A/B captures never share the ledger**: `data/ab-captures.lock`. While an
+  `ab-capture` started by hand is going, an A/B run fails with a note. Press Try
+  again once it has ended.
 
 ## What is kept between runs
 
@@ -245,7 +282,7 @@ are done, which failed and which wait. The captures stay on the computer.
     This is the `postgres` login, the same one `platform/.env` has. The web
     app's `sectionary_app` may not write captures, so it will not do.
   - `FIRECRAWL_API_KEY`: the harvester's key. It may be empty.
-  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe` and `name-pages`
+  - `ANTHROPIC_API_KEY`: Claude's key, for `ab-describe`, `name-pages` and `tag-blocks`
     (Setting it up, step 7). The task gets it only while the repository variable
     `CRAWLER_ANTHROPIC` is `on`: a task that names a key its secret lacks does
     not start at all, so the key goes in first and the variable after, and to

@@ -75,12 +75,35 @@ export function namedOnly<T extends { value: string }>(options: T[]): T[] {
  */
 export const typeOf = (block: Pick<Block, "typeHint" | "blockType">): string => block.blockType ?? block.typeHint;
 
+/**
+ * Types whose key reads as one industry's wording. The key is what the database, search and the MCP store, so it
+ * stays; only the name people read changes, to the job the section does on any store (a tech specs table is
+ * "ingredients-nutrition" by its meaning, and nobody finds it under that name).
+ */
+const TYPE_LABELS: Record<string, string> = {
+  "ingredients-nutrition": "Specs and composition",
+  "size-guide": "Size and fit guide",
+  "product-tabs": "Product details",
+};
+
+/**
+ * Other words people look a type up by: its old name, and what other industries call the same section. The type
+ * picker matches these as well as the label, the key and the meaning.
+ */
+export const TYPE_ALSO_CALLED: Record<string, readonly string[]> = {
+  "ingredients-nutrition": ["ingredients", "nutrition", "tech specs", "specifications", "materials", "composition", "what's inside", "datasheet"],
+  "size-guide": ["size guide", "size chart", "measurements", "dimensions", "compatibility", "fit"],
+  "product-tabs": ["product tabs", "tabs", "accordion", "description", "how to use", "details"],
+};
+
 /** "featured-collection" -> "Featured collection" */
 export function labelFor(typeHint: string): string {
   // Capture found no name for it. Nobody should read "Unknown" on a card: it
   // is a section like any other, just one without a label yet.
   if (isUnnamed(typeHint)) return "Section";
-  const s = typeHint.replace(/-part$/, "").replace(/[-_]+/g, " ").trim();
+  const key = typeHint.replace(/-part$/, "");
+  if (Object.hasOwn(TYPE_LABELS, key)) return TYPE_LABELS[key];
+  const s = key.replace(/[-_]+/g, " ").trim();
   return s ? s[0].toUpperCase() + s.slice(1) : "Block";
 }
 

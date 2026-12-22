@@ -4,6 +4,7 @@ import type { BlockStyle, OutlineNode } from "@/contracts/manifest";
 import { BLOCKS_SRC } from "@/lib/data-source";
 import { bucketFor } from "@/lib/colour";
 import { database, limited, pgArray } from "@/server/db";
+import { hasAlso } from "@/server/also-types";
 import { NAMED, rowName } from "@/server/page-named";
 import { versioned } from "@/lib/image-version";
 import { LAYOUT_NOTE_PREFIX, PEOPLE_BLOCK_TYPES, PEOPLE_HINT_PATTERN, peopleKind, shownDescription, shownHeadline, shownText } from "@/lib/people-data";
@@ -46,7 +47,7 @@ export const APPROVED = (sql: Sql) => sql`c.review_status='approved'`;
  * board, a share link, a direct link or the MCP, whatever the rest of the query says. An old block id is followed
  * to the block now in its place with replacementFor. Staff screens that work on waiting captures use anyBlockJoins.
  */
-export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id AND p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id`;
+export const blockJoins = (sql: Sql) => sql`blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id`;
 /**
  * Every approved capture, the replaced ones too. Only for records that are history on purpose and show no block
  * picture of a replaced capture: the pictures Blimp made of A/B test versions (server/ab-tests.ts).
@@ -187,7 +188,10 @@ function condition(sql: Sql, f: BlockFilters, key: FilterKey, from: From = "join
     if (!f.bg) throw new Error("color filter used before withColours");
     return sql`coalesce(${valueOf(sql, "color", from)}=ANY(${pgArray(f.bg)}::text[]), false)`;
   }
-  return sql`coalesce(${valueOf(sql, key, from)}=ANY(${pgArray(f[key]!)}::text[]), false)`;
+  const is = sql`coalesce(${valueOf(sql, key, from)}=ANY(${pgArray(f[key]!)}::text[]), false)`;
+  // A block is also found by its also types (migration 0058), the other kinds of section a reviewer said it is.
+  const also = key === "block" ? hasAlso(sql, f.block!) : null;
+  return also ? sql`(${is} OR ${from === "wall" ? sql`w.id` : sql`b.id`} IN ${also})` : is;
 }
 
 /**

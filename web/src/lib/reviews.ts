@@ -9,7 +9,9 @@ import type { RetakeReach, ReviewAbout, ReviewCheck, ReviewRecord, ReviewRegion,
 // Every route answers 404 to anyone who is not staff (server/staff.ts).
 
 /** What a create or a decision did. `hidden` is the block's state on the wall afterwards. */
-export type ReviewOutcome = { review: ReviewRecord; retake: ReviewRecord | null; hidden: boolean; changed: boolean };
+export type ReviewOutcome = { review: ReviewRecord; retake: ReviewRecord | null; hidden: boolean; changed: boolean;
+  /** The blocks a Keep was copied to (kept with the ones like it), or whose copies an undo took back. */
+  copies?: string[] };
 
 export type Shot = { thumb: string | null; src: string; w: number; h: number; bg: string };
 export type ReviewListItem = { review: ReviewRecord; shot: Shot | null; hidden: boolean };
@@ -17,6 +19,10 @@ export type ReviewListItem = { review: ReviewRecord; shot: Shot | null; hidden: 
 export type QueueSource = "open" | "retakes" | "hidden" | "unreviewed" | "ai-unsure";
 /** The block next to the reviewed one on its page. */
 export type Neighbour = { id: string; thumb: string | null; src: string; w: number; h: number; bg: string; type: string };
+/** A block that can be kept with the one being reviewed: `at` is where it sits on its page (1-based). */
+export type AlikeTile = Neighbour & { at: number };
+/** The blocks of a page that may share the reviewed block's Keep (lib/review-alike.ts), and the section type they all are. */
+export type AlikeGroup = { type: string; blocks: AlikeTile[] };
 export type QueueItem = {
   block: Block & { top: number; thumb?: string; slices?: { src: string; w: number; h: number }[] };
   /** Its section type: the tagger's block_type, or the capture's type hint. */
@@ -25,6 +31,10 @@ export type QueueItem = {
   blockType: string | null;
   tags: string[];
   tagSource: "ai" | "manual";
+  /** How it is arranged (migration 0059, lib/layouts.ts); null when nobody has said. Absent while BLOCK_LAYOUT is off: the screen then offers no layout step. */
+  layout?: string | null;
+  /** The other kinds of section it is, next to its type (migration 0058). Absent while ALSO_TYPES is off: the screen then offers none. */
+  alsoTypes?: string[];
   hidden: boolean;
   hiddenReason: string | null;
   capturedAt: string | null;
@@ -64,27 +74,33 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 export type NewReview = {
   blockId: string; action: "keep" | "hide" | "retake" | "retag"; issue?: string | null; comment?: string; scope?: "block" | "section"; apply?: boolean; confirm?: string[];
   /** For a retag: the block type to set, and the style tags to set with it (left out, the block keeps its tags). */
-  type?: string; tags?: string[];
+  type?: string; tags?: string[]; also?: string[];
+  /** For a retag: the layout to set, or null to clear it (left out, the block keeps its layout). */
+  layout?: string | null;
   /** The parts of the block the review is about (marked in the queue). */
   regions?: ReviewRegion[];
   /** When the page retake that comes with it starts (migration 0047): now (the default), later, or none (a hide only). */
   retake?: RetakeWhen;
+  /** For a keep: the blocks like it on its page to keep with it, from `reviewApi.alike`. */
+  alike?: string[];
 };
 /** When a page retake starts: now, later (Start all, or 02:00 UTC), or none, for the one a hide would open by itself. */
 export type RetakeWhen = "now" | "later" | "none";
 export type Decision =
-  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; regions?: ReviewRegion[]; retake?: RetakeWhen }
+  | { decision: "hide" | "keep" | "retake" | "retag" | "needs_person"; issue?: string | null; note?: string; scope?: "block" | "section"; confirm?: string[]; type?: string; tags?: string[]; layout?: string | null; also?: string[]; regions?: ReviewRegion[]; retake?: RetakeWhen }
   /** Say what is wrong on a flag and leave it waiting. */
   | { decision: "detail"; issue?: string | null; comment?: string; regions?: ReviewRegion[] }
   | { decision: "undo"; to: "open" | "rejected" };
 /** A block as the flag panel shows it. */
-export type BlockState = { hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; items: ReviewListItem[] };
+export type BlockState = { hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; layout?: string | null; alsoTypes?: string[]; items: ReviewListItem[] };
 
 export const reviewApi = {
   create: (body: NewReview) => call<ReviewOutcome>("/api/reviews", { method: "POST", body: JSON.stringify(body) }),
   decide: (id: string, body: Decision) => call<ReviewOutcome>(`/api/reviews/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   /** One block: whether it is hidden now, and its reviews, newest first. */
   ofBlock: (blockId: string) => call<BlockState>(`/api/reviews?block=${encodeURIComponent(blockId)}`),
+  /** The blocks of this block's page that can be kept with it in one go. */
+  alike: (blockId: string) => call<AlikeGroup>(`/api/reviews/alike?block=${encodeURIComponent(blockId)}`),
   mine: (offset = 0) => call<{ items: ReviewListItem[]; total: number }>(`/api/reviews?mine=1&limit=50&offset=${offset}`),
   queue: (params: URLSearchParams, signal?: AbortSignal) => call<QueueResponse>(`/api/reviews/queue?${params}`, { signal }),
   /** One block as the queue shows it (its page context and its waiting flag, if any), opened on its own from a site's review. Null when it is gone. */

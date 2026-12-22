@@ -22,6 +22,8 @@
 //     flags people left, --status counts people and agents together, --unhide closes what it reverses;
 // 13. a type corrected by hand is set, locked against the tagger, recorded with what it replaced,
 //     and undone exactly; a suggestion waits for a decision; only types and tags from the taxonomy pass;
+//     with ALSO_TYPES on, a correction also sets up to two more types (migration 0058): stored in order, found on the
+//     wall under each, undone exactly, and neither read nor written while the switch is off;
 // 14. nothing ever deletes a block or moves it off its page;
 // 15. npm run retakes hands the crawler its pages, each with its try and recipe, and importing a newer capture of a page
 //     answers its retake. Whether the retake worked is set when that capture is decided (approved:
@@ -51,6 +53,9 @@
 //     AI unsure), no second one opens meanwhile, an agent can neither send it back nor close it, a person sends
 //     it back for one more try (undo puts it back), and npm run retakes -- --plan hands the crawler that try
 //     with its recipe and records both on the retake (migration 0030).
+// 28. a Keep can take the blocks like it on its page with it (lib/review-alike.ts): the same type in a row and about
+//     its size, each a review marked as a copy of the first; the learner reads one judgment; one undo takes all back;
+//     a hidden, flagged or already reviewed block is left out, and an agent cannot share a Keep.
 // Exit 0 when every check passes.
 
 import { execFile } from "node:child_process";
@@ -59,6 +64,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
 import { startLocalDb } from "../../platform/src/local-db.ts";
+import { acceptanceReport } from "./acceptance-report.mts";
 
 const run = promisify(execFile);
 const here = import.meta.dirname;
@@ -69,11 +75,8 @@ const local = await startLocalDb();
 // run by hand where it is checked, never by a timer in the middle of another section.
 Object.assign(process.env, { DATABASE_URL: local.url, DATABASE_POOL_MAX: "1", PLAN_GATES: "off", AUTH_ENCRYPTION_KEY: "acceptance-key", DESIGN_REBUILD_DELAY_MS: "3600000" });
 
-let failed = 0;
-const check = (name: string, ok: boolean, detail = "") => {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail && !ok ? `  (${detail})` : ""}`);
-  if (!ok) failed++;
-};
+// The log names each part as it starts, and its end lists every failed check under its part (scripts/acceptance-report.mts).
+const { startPart, check, crashed, finish } = acceptanceReport("review");
 const rows = async <T,>(text: string, params: unknown[] = []) => (await local.db.query<T>(text, params)).rows;
 const one = async <T,>(text: string, params: unknown[] = []) => (await rows<T>(text, params))[0];
 
@@ -85,6 +88,7 @@ try {
   check("fixtures imported", before!.blocks > 20 && before!.pages > 2, JSON.stringify(before));
 
   // ------------------------------------------------------------ 1. schema
+  startPart("1. schema");
   const cols = await rows<{ table_name: string; column_name: string }>(
     "SELECT table_name, column_name FROM information_schema.columns WHERE (table_name='users' AND column_name='is_staff') OR table_name='block_reviews'");
   check("migration 22: users.is_staff and block_reviews", cols.some((c) => c.column_name === "is_staff") && ["capture_key", "status", "resolution_note", "applied_blocks", "checks"].every((n) => cols.some((c) => c.column_name === n)));
@@ -120,6 +124,7 @@ try {
   await local.db.query("UPDATE users SET is_staff=true WHERE email='reviewer@blimp.test'");
 
   // ------------------------------------------------------------ 23. incoming approval (brief section 8, migration 26)
+  startPart("23. incoming approval (brief section 8, migration 26)");
   // Before anything else: the fixtures were only imported, so nothing of them may be visible anywhere.
   const blocksRoute = await import("@/app/api/blocks/route");
   const sitesRoute23 = await import("@/app/api/sites/route");
@@ -384,6 +389,7 @@ try {
   check("a rule's flag hides nothing and opens no retake", atImport.hidden === 0);
 
   // ------------------------------------------------------------ 2. only staff
+  startPart("2. only staff");
   const hide = { blockId: a.id, action: "hide", issue: "low-value", comment: "A bare line of text" };
   for (const [who, cookie] of [["signed out", undefined], ["a customer", customer]] as const) {
     const answers = [
@@ -403,6 +409,7 @@ try {
   check("a write from another site is refused, staff cookie or not", res.status === 404 && !(await hidden(a.id)), String(res.status));
 
   // ------------------------------------------------------------ 3. a hide
+  startPart("3. a hide");
   const onWall = async (id: string) => {
     await local.db.query("SELECT refresh_wall_shown()");
     return Boolean(await one("SELECT 1 FROM wall_shown WHERE id=$1", [id]));
@@ -417,6 +424,7 @@ try {
   check("the block carries the reason hide-blocks --status reads", reason === "review: low-value: A bare line of text", reason);
 
   // ------------------------------------------------------------ 4. still opens
+  startPart("4. still opens");
   res = await blockRoute.GET(req(`/api/blocks/${wallBlock}`), ctx({ id: wallBlock }));
   check("a hidden block still opens by its link", res.status === 200 && (await res.json()).id === wallBlock, String(res.status));
   const board = await (await boardsRoute.POST(req("/api/boards", { method: "POST", cookie: customer, json: { name: "Saved before the hide" } }))).json();
@@ -426,6 +434,7 @@ try {
   check("a block saved on a board is still on it, with its picture, after it is hidden", (await hidden(b.id)) && saved.items?.length === 1 && saved.items[0].block?.id === b.id && Boolean(saved.items[0].block?.src), JSON.stringify(saved).slice(0, 200));
 
   // ------------------------------------------------------------ 5. a page fault opens a retake
+  startPart("5. a page fault opens a retake");
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: c.id, action: "hide", issue: "blank" } }));
   out = await res.json();
   check("hiding a blank block opens a page retake without being asked", res.status === 201 && out.retake?.action === "retake" && out.retake.status === "open" && out.retake.scope === "page"
@@ -437,6 +446,7 @@ try {
   }
 
   // ------------------------------------------------------------ 6. bring back
+  startPart("6. bring back");
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: wallBlock, action: "keep" } }));
   out = await res.json();
   const closed = await one<{ status: string; resolution_note: string }>("SELECT status, resolution_note FROM block_reviews WHERE action='hide' AND block_id=$1", [wallBlock]);
@@ -445,6 +455,7 @@ try {
   check("the wall shows it again", await onWall(wallBlock));
 
   // ------------------------------------------------------------ 7. flag, decide, undo
+  startPart("7. flag, decide, undo");
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: d.id, action: "hide", issue: "duplicate", apply: false } }));
   const flag = (await res.json()).review;
   check("a flag waits: open, block untouched", res.status === 201 && flag.status === "open" && !(await hidden(d.id)));
@@ -465,6 +476,7 @@ try {
   check("needs_person asks for a reason", res.status === 400);
 
   // ------------------------------------------------------------ 8. bad input
+  startPart("8. bad input");
   const bad = async (json: unknown) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).status;
   check("refused: other without a comment, an unknown issue, no issue, retag, an unknown block",
     (await bad({ blockId: a.id, action: "hide", issue: "other" })) === 400 && (await bad({ blockId: a.id, action: "hide", issue: "ugly" })) === 400
@@ -472,6 +484,7 @@ try {
     && (await bad({ blockId: "00000000-0000-4000-8000-00000000dead", action: "hide", issue: "sliver" })) === 404 && !(await hidden(a.id)));
 
   // ------------------------------------------------------------ 9. a section, once
+  startPart("9. a section, once");
   const repeated = await one<{ id: string; section: string; viewport: string; n: number }>(
     `SELECT (array_agg(b.id ORDER BY b.id))[1] AS id, regexp_replace(coalesce(b.block_type, b.type_hint), '-part$', '') AS section, b.viewport, count(*)::int AS n
      FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id
@@ -491,6 +504,7 @@ try {
   } else check("a store with a repeated section in the fixtures", false);
 
   // ------------------------------------------------------------ 10. the last block of a store
+  startPart("10. the last block of a store");
   const other = (await one<{ id: string; host: string }>("SELECT id, host FROM sites WHERE id<>$1 ORDER BY host LIMIT 1", [store.id]))!;
   const last = (await one<{ id: string }>("SELECT b.id FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 ORDER BY b.id LIMIT 1", [other.id]))!.id;
   await local.db.query("UPDATE blocks SET wall_hidden=true WHERE id<>$1 AND capture_id IN (SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id WHERE p.site_id=$2)", [last, other.id]);
@@ -502,6 +516,7 @@ try {
   check("confirmed, it is done and the override is on the record", res.status === 201 && (await hidden(last)) && out.review.checks.some((k: { code: string; overridden?: boolean }) => k.code === "empties-store" && k.overridden === true));
 
   // ------------------------------------------------------------ 11. the queue and My reviews
+  startPart("11. the queue and My reviews");
   const queue = async (query: string) => (await queueRoute.GET(req(`/api/reviews/queue?${query}`, { cookie: staff }))).json();
   // The numbers on the pills come from their own request.
   const counts = async () => (await queue("counts=1")).counts as Record<string, number>;
@@ -535,6 +550,7 @@ try {
   check("a block's history: hidden, then brought back", history.hidden === false && history.items.length === 2 && history.items[0].review.action === "keep" && history.items[1].review.action === "hide");
 
   // ------------------------------------------------------------ 12. the script, on the same table
+  startPart("12. the script, on the same table");
   const third = (await one<{ id: string }>("SELECT id FROM sites WHERE id NOT IN ($1, $2) ORDER BY host LIMIT 1", [store.id, other.id]))!;
   const [x, y, w] = await rows<{ id: string; url: string }>(
     "SELECT b.id, p.url FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id WHERE p.site_id=$1 AND b.viewport='mobile' ORDER BY p.url, b.block_index LIMIT 3", [third.id]);
@@ -577,6 +593,7 @@ try {
     && (await one<{ status: string }>("SELECT status FROM block_reviews WHERE reviewer_label='acceptance-agent' AND block_id=$1 AND action='hide'", [x.id]))?.status === "rejected");
 
   // ------------------------------------------------------------ 13. a type corrected by hand
+  startPart("13. a type corrected by hand");
   const used = new Set([a.id, b.id, c.id, d.id, wallBlock, samePage?.id]);
   const e = blocks.filter((k) => !used.has(k.id)).at(-1)!;
   const tagging = async (id: string) => (await one<{ block_type: string | null; tags: string[]; tag_source: string; locked: boolean }>(
@@ -619,11 +636,140 @@ try {
   res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: customer, json: { blockId: e.id, action: "retag", type: "hero" } }));
   check("a customer cannot correct a type", res.status === 404 && (await tagging(e.id)).block_type === "faq");
 
+  // ------------------------------------------------------------ 13b. a block that is two things at once (migration 0058)
+  startPart("13b. also types");
+  const alsoOf = async (id: string) => (await local.db.query<{ type: string }>("SELECT type FROM block_also_types WHERE block_id=$1 ORDER BY position, type", [id])).rows.map((r) => r.type);
+  // The wall's own answer for one type. `e` may be off the wall (its capture is not the live one), so the wall is asked about a block that is on it.
+  await rebuildWall();
+  // The wall shows one block per store, viewport and type, so a block corrected to faq stays on the wall only where its
+  // store shows no faq already. Picked by chance (the first by id, and ids are random), it dropped off the wall in about
+  // one run in four. So: from another store than the block above, where no block of the page it shows is a faq or one of
+  // the also types, never reviewed, the first by host and place on the page. Not from a page the capture rules flagged
+  // either: section 22 needs those untouched.
+  const alsoWall = (await one<{ id: string; block: string }>(
+    `SELECT w.id, w.block FROM wall_shown w JOIN captures c ON c.id=w.capture_id JOIN pages p ON p.id=c.page_id
+     WHERE w.block NOT IN ('faq','how-it-works','testimonials','footer') AND w.store_id<>$1
+       AND NOT EXISTS (SELECT 1 FROM blocks b2 JOIN captures c2 ON c2.id=b2.capture_id JOIN pages p2 ON p2.live_capture_id=c2.id
+         WHERE p2.site_id=w.store_id AND b2.viewport=w.viewport AND regexp_replace(coalesce(b2.block_type, b2.type_hint), '-part$', '') IN ('faq','how-it-works','testimonials'))
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=w.id OR w.id=ANY(r.applied_blocks))
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r JOIN blocks rb ON rb.id=r.block_id WHERE rb.capture_id=w.capture_id AND r.reviewer_label='capture rules')
+     ORDER BY w.host, p.url, w.viewport, w.block_index LIMIT 1`, [store.id]))!;
+  const under = async (type: string) => {
+    await rebuildWall();
+    return JSON.stringify(await (await blocksRoute.GET(req(afresh(`/api/blocks?limit=200&block=${type}`)))).json()).includes(alsoWall.id);
+  };
+  const retagE = async (json: Record<string, unknown>) => {
+    const r = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: e.id, action: "retag", ...json } }));
+    return { status: r.status, review: (await r.json()).review };
+  };
+  const undoOf = (id: string) => reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id }));
+  const panel = async () => (await (await reviewsRoute.GET(req(`/api/reviews?block=${e.id}`, { cookie: staff }))).json()) as { alsoTypes?: string[] };
+  check("migration 58 applied: block_also_types, and the two review columns",
+    (await one<{ n: number }>("SELECT count(*)::int AS n FROM information_schema.columns WHERE (table_name='block_also_types' AND column_name='type') OR (table_name='block_reviews' AND column_name IN ('proposed_also','previous_also'))"))!.n === 3);
+  check("a block on the wall is found under its type", await under(alsoWall.block), JSON.stringify(alsoWall));
+  // Off: the switch is not set, so nothing is read or written.
+  delete process.env.ALSO_TYPES;
+  let also = await retagE({ type: "faq", also: ["how-it-works"] });
+  check("switched off, an also type is not stored and the panel is sent none", also.status === 201 && (await alsoOf(e.id)).length === 0 && (await panel()).alsoTypes === undefined);
+  await undoOf(also.review.id);
+  process.env.ALSO_TYPES = "on";
+  check("switched on, a block with none is sent an empty list", JSON.stringify((await panel()).alsoTypes) === "[]");
+  also = await retagE({ type: "faq", also: ["how-it-works", "testimonials", "faq", "how-it-works"] });
+  check("a correction adds also types in the order given, without the main type or repeats",
+    also.status === 201 && same(await alsoOf(e.id), ["how-it-works", "testimonials"]) && (await tagging(e.id)).block_type === "faq", JSON.stringify(await alsoOf(e.id)));
+  check("the record and the panel say so", same(also.review.proposedAlso, ["how-it-works", "testimonials"]) && /Also: how-it-works, testimonials\./.test(also.review.resolutionNote)
+    && same((await panel()).alsoTypes, ["how-it-works", "testimonials"]), also.review.resolutionNote);
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: alsoWall.id, action: "retag", type: "faq", also: ["how-it-works", "testimonials"] } }));
+  const walled = (await res.json()).review;
+  check("the wall finds a block under its main type and under each also type, and not under another",
+    res.status === 201 && (await under("faq")) && !(await under(alsoWall.block)) && (await under("how-it-works")) && (await under("testimonials")) && !(await under("footer")));
+  delete process.env.ALSO_TYPES;
+  check("switched off, the wall finds it under its main type only", (await under("faq")) && !(await under("how-it-works")));
+  process.env.ALSO_TYPES = "on";
+  await undoOf(walled.id);
+  check("undone, the wall no longer finds it under them, and the block is the tagger's again",
+    !(await under("how-it-works")) && (await under(alsoWall.block)) && (await alsoOf(alsoWall.id)).length === 0 && (await tagging(alsoWall.id)).tag_source !== "manual");
+  check("refused: three also types, or one outside the taxonomy; nothing changed",
+    (await bad({ blockId: e.id, action: "retag", type: "faq", also: ["hero", "footer", "newsletter"] })) === 400 && (await bad({ blockId: e.id, action: "retag", type: "faq", also: ["my-own-type"] })) === 400
+    && (await bad({ blockId: e.id, action: "retag", type: "faq", also: "hero" })) === 400 && same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  const plain = await retagE({ type: "faq" });
+  check("a correction that says nothing of them leaves them, and records none", same(await alsoOf(e.id), ["how-it-works", "testimonials"]) && plain.review.proposedAlso === null);
+  const promoted = await retagE({ type: "how-it-works" });
+  check("an also type made the main type stops being an also type", (await tagging(e.id)).block_type === "how-it-works" && same(await alsoOf(e.id), ["testimonials"]) && same(promoted.review.proposedAlso, ["testimonials"]));
+  await undoOf(promoted.review.id);
+  check("undo puts back the main type and the also types", (await tagging(e.id)).block_type === "faq" && same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  const cleared = await retagE({ type: "faq", also: [] });
+  check("an empty list takes them all away", (await alsoOf(e.id)).length === 0 && /No other type any more\./.test(cleared.review.resolutionNote), cleared.review.resolutionNote);
+  await undoOf(cleared.review.id);
+  check("and undo brings them back", same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: e.id, action: "retag", type: "faq", also: ["hero"], apply: false } }));
+  const alsoSuggestion = (await res.json()).review;
+  check("a suggested also type waits: open, block untouched", res.status === 201 && alsoSuggestion.status === "open" && same(alsoSuggestion.proposedAlso, ["hero"]) && same(await alsoOf(e.id), ["how-it-works", "testimonials"]));
+  res = await reviewRoute.PATCH(req(`/api/reviews/${alsoSuggestion.id}`, { method: "PATCH", cookie: staff, json: { decision: "retag" } }), ctx({ id: alsoSuggestion.id }));
+  check("a decision sets what was suggested", res.status === 200 && same(await alsoOf(e.id), ["hero"]));
+  await reviewRoute.PATCH(req(`/api/reviews/${alsoSuggestion.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "open" } }), ctx({ id: alsoSuggestion.id }));
+  check("and its undo puts back what the block had", same(await alsoOf(e.id), ["how-it-works", "testimonials"]), JSON.stringify(await alsoOf(e.id)));
+  await reviewRoute.PATCH(req(`/api/reviews/${alsoSuggestion.id}`, { method: "PATCH", cookie: staff, json: { decision: "keep" } }), ctx({ id: alsoSuggestion.id }));
+  // A recapture's new row for the same block takes them over with the hand-set type (server/recapture.ts).
+  const { copyAlso } = await import("@/server/also-types");
+  const { database: db13 } = await import("@/server/db");
+  const twin = blocks.find((k) => k.id !== e.id)!;
+  await db13().begin((tx) => copyAlso(tx, e.id, twin.id));
+  check("a recapture's block takes over the also types", same(await alsoOf(twin.id), ["how-it-works", "testimonials"]));
+  await local.db.query("DELETE FROM block_also_types WHERE block_id=$1", [twin.id]);
+  delete process.env.ALSO_TYPES;
+  check("switched off again, the panel is sent none and the rows stay", (await panel()).alsoTypes === undefined && (await alsoOf(e.id)).length === 2);
+  process.env.ALSO_TYPES = "on";
+  {
+  // ------------------------------------------------------------ 13c. a layout next to the type (migration 0059)
+  startPart("13c. a layout next to the type");
+  const layoutOf = async (id: string) => (await one<{ layout: string | null }>("SELECT layout FROM blocks WHERE id=$1", [id]))!.layout;
+  const retagE = async (json: Record<string, unknown>) => {
+    const r = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: e.id, action: "retag", type: "faq", ...json } }));
+    return { status: r.status, review: (await r.json()).review };
+  };
+  const undoE = async (id: string) => (await reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id }))).status;
+  const panelOf = async () => (await reviewsRoute.GET(req(`/api/reviews?block=${e.id}`, { cookie: staff }))).json();
+  // Off (the default): a layout sent anyway changes nothing, and the panel is not told of one, so it offers no layout step.
+  let laid = await retagE({ layout: "grid" });
+  check("while the switch is off a layout is not saved, and the panel is sent none", laid.status === 201 && (await layoutOf(e.id)) === null && !("layout" in (await panelOf())) && laid.review.proposedLayout == null, JSON.stringify(laid.review));
+  await undoE(laid.review.id);
+  process.env.BLOCK_LAYOUT = "on";
+  try {
+    check("on, a block with no layout is sent as having none", (await panelOf()).layout === null);
+    laid = await retagE({ layout: "accordion-tabs" });
+    check("a correction can set the layout, and says so", laid.status === 201 && (await layoutOf(e.id)) === "accordion-tabs" && laid.review.proposedLayout === "accordion-tabs"
+      && /Layout set to accordion or tabs\.$/.test(laid.review.resolutionNote), laid.review.resolutionNote);
+    check("the type stays what it was: the layout is its own field", (await tagging(e.id)).block_type === "faq" && (await panelOf()).layout === "accordion-tabs");
+    const plain = await retagE({});
+    check("a correction that names no layout leaves it alone", plain.status === 201 && (await layoutOf(e.id)) === "accordion-tabs" && plain.review.proposedLayout == null && !/Layout/.test(plain.review.resolutionNote), plain.review.resolutionNote);
+    await undoE(plain.review.id);
+    check("and undoing that one leaves the layout too", (await layoutOf(e.id)) === "accordion-tabs");
+    const cleared = await retagE({ layout: null });
+    check("a correction can clear the layout", cleared.status === 201 && (await layoutOf(e.id)) === null && cleared.review.proposedLayout === "none" && /Layout cleared\.$/.test(cleared.review.resolutionNote), cleared.review.resolutionNote);
+    check("undo puts the cleared layout back", (await undoE(cleared.review.id)) === 200 && (await layoutOf(e.id)) === "accordion-tabs");
+    check("undoing the correction that set it takes it away again", (await undoE(laid.review.id)) === 200 && (await layoutOf(e.id)) === null);
+    check("refused: a layout outside the list", (await bad({ blockId: e.id, action: "retag", type: "faq", layout: "zigzag" })) === 400 && (await bad({ blockId: e.id, action: "retag", type: "faq", layout: 7 })) === 400 && (await layoutOf(e.id)) === null);
+    const suggested = await retagE({ layout: "list", apply: false });
+    check("a suggested layout waits with its type", suggested.status === 201 && suggested.review.status === "open" && suggested.review.proposedLayout === "list" && (await layoutOf(e.id)) === null);
+    res = await reviewRoute.PATCH(req(`/api/reviews/${suggested.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "retag" } }), ctx({ id: suggested.review.id }));
+    check("deciding it sets the suggested layout", res.status === 200 && (await layoutOf(e.id)) === "list");
+    res = await reviewRoute.PATCH(req(`/api/reviews/${suggested.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: suggested.review.id }));
+    check("and undoing the decision takes it away", res.status === 200 && (await layoutOf(e.id)) === null, String(res.status));
+    const typeNow = await tagging(e.id);
+    check("the block ends as it began: the first correction's type, still a person's", typeNow.block_type === "faq" && typeNow.tag_source === "manual" && typeNow.locked, JSON.stringify(typeNow));
+  } finally {
+    delete process.env.BLOCK_LAYOUT;
+  }
+  }
+
   // ------------------------------------------------------------ 14. nothing leaves its page
+  startPart("14. nothing leaves its page");
   const after = await one<{ blocks: number; pages: number }>("SELECT (SELECT count(*)::int FROM blocks) AS blocks, (SELECT count(*)::int FROM pages) AS pages");
   check("no block was deleted or moved on its page by any of this", after!.blocks === before!.blocks && after!.pages === before!.pages && (await layout()) === pageLayout);
 
   // ------------------------------------------------------------ 15. retakes reach the crawler, and a new capture answers them
+  startPart("15. retakes reach the crawler, and a new capture answers them");
   said = await script2("retakes");
   const waitingFor = await rows<{ host: string; url: string }>("SELECT DISTINCT capture_key->>'host' AS host, capture_key->>'url' AS url FROM block_reviews WHERE action='retake' AND status='open'");
   // Page by page, each with its try and recipe (migration 0030): the plan goes to the crawler as a file, not a list of stores.
@@ -686,6 +832,7 @@ try {
     check("and only that page's: the other retakes still wait", others!.n > 0, String(others?.n));
 
     // ---------------------------------------------------------- 23b. a recapture of a live page waits (brief section 8)
+    startPart("23b. a recapture of a live page waits (brief section 8)");
     const pageKey = [store.host, c.url];
     const review0 = async (id: string) => (await one<{ block_id: string }>("SELECT block_id FROM block_reviews WHERE id=$1", [id]))!;
     const newCapture = (await one<{ id: string }>("SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id WHERE s.host=$1 AND p.url=$2 AND c.review_status='pending'", pageKey))!.id;
@@ -776,6 +923,7 @@ try {
       && r.resolution_note.endsWith("The new capture was approved: the retake worked.")) && readRetake?.outcome === "worked" && !readRetake.outcomeNote, JSON.stringify({ retakesNow, readRetake }));
 
     // ---------------------------------------------------------- 16. reviews survive the recapture
+    startPart("16. reviews survive the recapture");
     const fresh = await rows<PageBlock>(
       `SELECT b.id, b.viewport, b.block_index FROM blocks b WHERE b.capture_id=(SELECT c.id FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
          WHERE s.host=$1 AND p.url=$2 ORDER BY c.captured_at DESC LIMIT 1)`, [store.host, c.url]);
@@ -830,6 +978,7 @@ try {
   } else check("a fixture manifest for the page with a retake", false, c.url);
 
   // ------------------------------------------------------------ 17. an agent, through the MCP (brief section 5)
+  startPart("17. an agent, through the MCP (brief section 5)");
   // The real /api/mcp route, in process, with the official client: its key check, plan gate and rate limits included.
   // Plain JSON-RPC over the route's own handler: what any MCP client sends, with no client library in the way.
   const apiKeys = await import("@/server/api-keys");
@@ -937,13 +1086,20 @@ try {
   // In a block of their own: the names below are free to repeat the ones above.
   {
   // ------------------------------------------------------------ 18. one press, what is wrong added later, and marked parts
+  startPart("18. one press, what is wrong added later, and marked parts");
   // One block each from three pages with no retake waiting: a page takes one retake at a time, and two of these ask for one.
+  // Only from the capture each page shows, as on the wall: the MCP hands an agent no block of a replaced capture, and one
+  // picked by chance (the pages come in id order, and ids are random) made the examples check below fail now and then.
+  // Not from a page the capture rules flagged: section 22 needs a page with a rule's flag and four blocks nobody has
+  // touched, only three page views in the fixtures have that many, and a block taken here by chance left it none now and
+  // then. And the first by host and address, not by id, so every run takes the same three.
   const fresh = await rows<{ id: string; width: number; height: number }>(
-    `SELECT DISTINCT ON (p.id) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
+    `SELECT DISTINCT ON (s.host, p.url) b.id, b.width, b.height FROM blocks b JOIN captures c ON c.id=b.capture_id JOIN pages p ON p.live_capture_id=c.id JOIN sites s ON s.id=p.site_id
      WHERE NOT b.wall_hidden AND b.viewport='desktop'
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id OR b.id=ANY(r.applied_blocks))
        AND NOT EXISTS (SELECT 1 FROM block_reviews r WHERE r.action='retake' AND r.status='open' AND r.capture_key->>'host'=s.host AND r.capture_key->>'url'=p.url)
-     ORDER BY p.id, b.id LIMIT 3`);
+       AND NOT EXISTS (SELECT 1 FROM block_reviews r JOIN blocks rb ON rb.id=r.block_id WHERE rb.capture_id=c.id AND r.reviewer_label='capture rules')
+     ORDER BY s.host, p.url, b.block_index, b.id LIMIT 3`);
   check("blocks nobody has reviewed, for the last sections", fresh.length === 3, String(fresh.length));
   const post = (json: unknown) => reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }));
   const patch = (id: string, json: unknown) => reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }));
@@ -1003,9 +1159,14 @@ try {
     && part.box.y === 0.66 && part.pixels.width === fresh[0].width && part.pixels.top === Math.round(0.66 * fresh[0].height) && /part 1:/.test(example.text), example.text.slice(0, 300));
   const examples = await staffAgent.call("blimp_review_examples", { with_regions: true });
   const mine = examples.data?.items?.find((i: { review: { id: string } }) => i.review.id === pressed);
-  check("the examples tool hands an agent what a person decided, with the block and the marked parts", !examples.isError && Boolean(mine) && mine.outcome === "hidden from the wall"
-    && mine.block?.id === fresh[0].id && mine.review.regions[0].note === banner.note
-    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"), examples.text.slice(0, 300));
+  // One check for each thing the agent is handed, so a failure says which one it was.
+  check("the examples tool hands an agent what a person decided", !examples.isError && Boolean(mine), examples.text.slice(0, 600));
+  check("and what came of it: hidden from the wall", mine?.outcome === "hidden from the wall", String(mine?.outcome));
+  check("with the block it was about", mine?.block?.id === fresh[0].id, `${JSON.stringify(mine?.block ?? null).slice(0, 200)}, not ${fresh[0].id}`);
+  check("and the part the person marked", mine?.review.regions[0]?.note === banner.note, JSON.stringify(mine?.review.regions ?? null).slice(0, 300));
+  check("and only reviews a person decided, each with a part marked", Boolean(examples.data?.items?.length)
+    && examples.data.items.every((i: { review: { regions: unknown[]; status: string } }) => i.review.regions.length > 0 && i.review.status !== "open"),
+    JSON.stringify(examples.data?.items?.map((i: { review: { id: string; status: string; regions: unknown[] } }) => [i.review.id, i.review.status, i.review.regions.length]) ?? null));
   const popups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "overlay" });
   const noBlankPopups = await staffAgent.call("blimp_review_examples", { element: "popup", element_issue: "blank" });
   check("examples can be asked for by the kind of part and its fault, on one part", !popups.isError && popups.data.items.some((i: { review: { id: string } }) => i.review.id === pressed)
@@ -1018,6 +1179,7 @@ try {
   check("nothing in these sections deleted a block or moved one", (await layout()) === (await layout()) && (await one<{ n: number }>("SELECT count(*)::int AS n FROM blocks WHERE id=ANY($1::uuid[])", [fresh.map((f) => f.id)]))!.n === 3);
 
   // ------------------------------------------------------------ 19. sites
+  startPart("19. sites");
   const sitesRoute = await import("@/app/api/reviews/sites/route");
   const siteRoute = await import("@/app/api/reviews/sites/[id]/route");
   const siteQueueRoute = await import("@/app/api/reviews/sites/queue/route");
@@ -1095,6 +1257,7 @@ try {
     && (await one<{ n: number }>("SELECT count(*)::int AS n FROM sites"))!.n === sitesBefore);
 
   // ------------------------------------------------------------ 20. a whole site: hide from the wall, bring back, retake
+  startPart("20. a whole site: hide from the wall, bring back, retake");
   {
   // The store, other than the one worked on above, with the most blocks still on the wall.
   const { host: other, id: otherId } = (await one<{ host: string; id: string }>(
@@ -1203,6 +1366,7 @@ try {
   check("undo withdraws the retakes it asked for and no others", res.status === 200 && (await waitingRetakes()) === retakesBefore && (await siteCounts()).retakes === 0);
 
   // ------------------------------------------------------------ 21. one page of a site
+  startPart("21. one page of a site");
   const onePage = (await one<{ url: string; n: number }>(
     `SELECT p.url, count(*)::int AS n FROM pages p JOIN captures c ON c.page_id=p.id JOIN blocks b ON b.capture_id=c.id
      WHERE p.site_id=$1 AND NOT b.wall_hidden AND c.id=(SELECT c2.id FROM captures c2 WHERE c2.page_id=p.id ORDER BY c2.captured_at DESC LIMIT 1)
@@ -1249,6 +1413,7 @@ try {
   }
   }
   // ------------------------------------------------------------ 22. the capture rules, and the small gaps
+  startPart("22. the capture rules, and the small gaps");
   {
     const post = async (json: unknown) => (await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }))).json();
     const patch = async (id: string, json: unknown) => (await reviewRoute.PATCH(req(`/api/reviews/${id}`, { method: "PATCH", cookie: staff, json }), ctx({ id }))).json();
@@ -1491,6 +1656,7 @@ try {
   }
 
   // ------------------------------------------------------------ 24. taking a live page down (brief sections 8 and 9)
+  startPart("24. taking a live page down (brief sections 8 and 9)");
   // A store with two pages users see, each with one approved capture: nothing to fall back to.
   const down = (await one<{ host: string; site_id: string }>(
     `SELECT s.host, s.id AS site_id FROM sites s JOIN pages p ON p.site_id=s.id AND p.live_capture_id IS NOT NULL
@@ -1534,6 +1700,7 @@ try {
   }
 
   // ------------------------------------------------------------ 25. a hidden block is never recommended as similar (MCP)
+  startPart("25. a hidden block is never recommended as similar (MCP)");
   // A live block whose kind of section is live in at least two other stores, so one of them can be hidden and another still found.
   const SECTION = (b: string) => `regexp_replace(coalesce(${b}.block_type, ${b}.type_hint), '-part$', '')`;
   const likeOf = await one<{ id: string }>(
@@ -1554,6 +1721,7 @@ try {
   }
 
   // ------------------------------------------------------------ 26. tries that did not work go to a person (migration 0030)
+  startPart("26. tries that did not work go to a person (migration 0030)");
   // A page nobody has reviewed: its first two retakes go to the crawler; when the captures that answered both were
   // turned down, the third waits for a person, who sends it back for one more try (undone, it waits again). The plan
   // then hands the crawler that try, with everything that waits or looks again, and records it on the retake.
@@ -1619,6 +1787,7 @@ try {
     }
   }
   // ------------------------------------------------------------ 27. an approval replaces the page everywhere (migration 0045)
+  startPart("27. an approval replaces the page everywhere (migration 0045)");
   // After the blurred Moon Juice recapture was approved, the old capture's review block still opened by its link, from
   // boards and through the MCP. A live page is captured again under another address of the same page (a locale prefix,
   // then a query string as well), and approved: none of the old capture's blocks reach anyone but staff; old links follow
@@ -1760,12 +1929,77 @@ try {
         JSON.stringify({ down: down27.note, status: back27.status }));
     }
   }
+
+  // ------------------------------------------------------------ 28. keep all like this
+  startPart("28. a Keep shared with the blocks like it on the page");
+  {
+    const alikeRoute = await import("@/app/api/reviews/alike/route");
+    const reviews28 = await import("@/server/reviews");
+    const learner28 = await import("@/server/learner-run");
+    const db28 = await import("@/server/db");
+    // A page nobody has reviewed, with six blocks or more in one viewport. Which page does not matter: the six are set up here.
+    const page28 = await one<{ capture_id: string; viewport: string }>(
+      `SELECT b.capture_id, b.viewport FROM blocks b
+       WHERE NOT EXISTS (SELECT 1 FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND (x.wall_hidden OR EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id OR x.id=ANY(r.applied_blocks))))
+       GROUP BY 1, 2 HAVING count(*) >= 6 ORDER BY min(b.id::text) LIMIT 1`);
+    check("a page nobody has reviewed is there to try it on", Boolean(page28));
+    if (page28) {
+      const ids28 = (await rows<{ id: string }>("SELECT id FROM blocks WHERE capture_id=$1 AND viewport=$2 ORDER BY block_index LIMIT 6", [page28.capture_id, page28.viewport])).map((r) => r.id);
+      const [b0, b1, tall, b3, other, beyond] = ids28;
+      // Four product cards in a row, one of them three times the height, then another section, then a card past it.
+      await local.db.query("UPDATE blocks SET block_type='product-card', height=300 WHERE id=ANY($1::uuid[])", [[b0, b1, b3, beyond]]);
+      await local.db.query("UPDATE blocks SET block_type='product-card', height=900 WHERE id=$1", [tall]);
+      await local.db.query("UPDATE blocks SET block_type='footer', height=300 WHERE id=$1", [other]);
+      const alike28 = async (id: string, cookie = staff) => {
+        const res = await alikeRoute.GET(req(`/api/reviews/alike?block=${id}`, { cookie }));
+        return { status: res.status, body: await res.json().catch(() => ({})) as { type?: string; blocks?: { id: string; at: number }[] } };
+      };
+      const group = await alike28(b0);
+      check("the blocks like it: the same type next to it and about its size, not the tall one, not past another section",
+        group.status === 200 && group.body.type === "product-card" && isDeepStrictEqual(group.body.blocks?.map((x) => x.id), [b1, b3]) && isDeepStrictEqual(group.body.blocks?.map((x) => x.at), [2, 4]), JSON.stringify(group.body));
+      check("only staff are told", (await alike28(b0, customer)).status === 404 && (await alikeRoute.GET(req(`/api/reviews/alike?block=${b0}`))).status === 404);
+
+      const keep28 = async (json: unknown) => {
+        const res = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json }));
+        return { status: res.status, body: await res.json() };
+      };
+      const count28 = async () => (await one<{ n: number }>("SELECT count(*)::int AS n FROM block_reviews WHERE block_id=ANY($1::uuid[])", [ids28]))!.n;
+      const refused = await keep28({ blockId: b0, action: "keep", alike: [b1, beyond] });
+      check("a block the rule does not allow refuses the whole Keep, and nothing is written", refused.status === 409 && refused.body.code === "ALIKE_CHANGED" && (await count28()) === 0, JSON.stringify(refused.body));
+
+      const kept = await keep28({ blockId: b0, action: "keep", alike: [b1, b3] });
+      const made = await rows<{ block_id: string; parent_id: string | null; action: string; status: string; reviewer_label: string; resolution_note: string; capture_key: { index: number; type: string } }>(
+        "SELECT block_id, parent_id, action, status, reviewer_label, resolution_note, capture_key FROM block_reviews WHERE block_id=ANY($1::uuid[]) ORDER BY created_at, id", [ids28]);
+      const copies28 = made.filter((r) => r.parent_id === kept.body.review?.id);
+      check("one Keep keeps the three: a review of each, the other two marked as copies of the first",
+        kept.status === 201 && isDeepStrictEqual([...(kept.body.copies as string[])].sort(), [b1, b3].sort()) && made.length === 3 && copies28.length === 2
+          && copies28.every((r) => r.action === "keep" && r.status === "applied" && r.reviewer_label === "reviewer@blimp.test" && r.capture_key.type === "product-card" && /the same decision as/.test(r.resolution_note))
+          && /with 2 more product-card blocks like it/.test(kept.body.review.resolutionNote), JSON.stringify({ kept: kept.body, made }).slice(0, 600));
+      const read = await learner28.loadDecisions(db28.database());
+      const copyIds = (await rows<{ id: string }>("SELECT id FROM block_reviews WHERE parent_id=$1", [kept.body.review.id])).map((r) => r.id);
+      check("the learner reads the one judgment, not its copies", read.some((d) => d.id === kept.body.review.id) && !read.some((d) => copyIds.includes(d.id)));
+      check("a block kept this way is not offered again", isDeepStrictEqual((await alike28(tall)).body.blocks, []) && isDeepStrictEqual((await alike28(b1)).body.blocks, []));
+
+      const undone28 = await reviewRoute.PATCH(req(`/api/reviews/${kept.body.review.id}`, { method: "PATCH", cookie: staff, json: { decision: "undo", to: "rejected" } }), ctx({ id: kept.body.review.id }));
+      const undoneBody = await undone28.json();
+      const after28 = await rows<{ status: string }>("SELECT status FROM block_reviews WHERE block_id=ANY($1::uuid[])", [ids28]);
+      check("one undo takes all three back, and the blocks are offered again",
+        undone28.status === 200 && isDeepStrictEqual([...(undoneBody.copies as string[])].sort(), [b1, b3].sort()) && after28.length === 3 && after28.every((r) => r.status === "rejected")
+          && isDeepStrictEqual((await alike28(b0)).body.blocks?.map((x) => x.id), [b1, b3]), JSON.stringify({ undoneBody, after28 }).slice(0, 400));
+
+      const agent28 = await reviews28.createReview({ kind: "agent", label: "acceptance-agent" }, { blockId: b0, action: "keep", alike: [b1, b3] });
+      check("an agent's Keep is of the one block: sharing it is a person's", !agent28.copies && (await count28()) === 4);
+
+      await local.db.query("UPDATE blocks SET wall_hidden=true WHERE id=$1", [b1]);
+      const flag28 = await reviewsRoute.POST(req("/api/reviews", { method: "POST", cookie: staff, json: { blockId: b3, action: "hide", apply: false } }));
+      check("a hidden block and a flagged one are left out", flag28.status === 201 && isDeepStrictEqual((await alike28(beyond)).body.blocks, []) && isDeepStrictEqual((await alike28(b0)).body.blocks, []), JSON.stringify((await alike28(b0)).body));
+      check("a flagged block is decided on its own", isDeepStrictEqual((await alike28(b3)).body.blocks, []));
+    }
+  }
 } catch (error) {
-  console.error(error);
-  failed++;
+  crashed(error);
 } finally {
   await local.stop();
 }
 
-console.log(failed ? `\n${failed} check(s) failed` : "\nAll review checks passed");
-process.exit(failed ? 1 : 0);
+process.exit(finish());

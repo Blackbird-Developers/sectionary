@@ -42,7 +42,7 @@ const note = (name: string, ok: boolean, said: string) => {
 type Edit = { selector: string; find: string; replace: string };
 type Exp = {
   id: string;
-  versions: { id: string; name: string; edit?: Edit; js?: string }[];
+  versions: { id: string; name: string; edit?: Edit; js?: string; css?: string }[];
   devices?: string[];
   /** The version a visitor is dealt; in preview, "opposite" deals the other version from the one pinned (another test dealt again). */
   dealt: { ordinary: number; preview?: 'opposite' };
@@ -55,7 +55,7 @@ function config(exps: Exp[]) {
     experiences: exps.map((e) => ({ id: e.id, isPreview: false, type: 'content/onsiteEdits', category: 'experiment', testTypes: { hasTestPricing: false, hasTestCampaign: false } })),
     variations: exps.flatMap((e) => e.versions.map((v, i) => ({ id: v.id, experienceId: e.id, name: v.name, percentage: 50, isControl: i === 0 }))),
     onsiteEdits: exps.flatMap((e) => e.versions.flatMap((v) => (v.edit ? [{ id: `ed-${v.id}`, variationId: v.id, onsiteEditType: 'text', querySelectors: [v.edit.selector], find: v.edit.find, replace: v.edit.replace }] : []))),
-    onsiteInjections: exps.flatMap((e) => e.versions.flatMap((v) => (v.js ? [{ id: `in-${v.id}`, variationId: v.id, customJs: v.js }] : []))),
+    onsiteInjections: exps.flatMap((e) => e.versions.flatMap((v) => (v.js || v.css ? [{ id: `in-${v.id}`, variationId: v.id, ...(v.js ? { customJs: v.js } : {}), ...(v.css ? { customCss: v.css } : {}) }] : []))),
     audiences: exps.flatMap((e) => (e.devices ? [{ experienceId: e.id, enabled: true, elseAction: 'assignVariation', filters: e.devices.map((d, i) => ({ id: `f${i}`, priority: i, action: 'randomVariation', expression: [{ query: { key: 'device', value: d, filter: 'equals', type: 'device' } }] })) }] : [])),
     experiencePageTargeting: [], experienceProductTargeting: [], redirects: [], offers: [], exclusionGroups: [],
   };
@@ -70,7 +70,10 @@ const APPLY = `
     kv.onsiteEdits.filter(function (x) { return x.variationId === v.id; }).forEach(function (ed) {
       document.querySelectorAll(ed.querySelectors[0]).forEach(function (el) { if (el.textContent.indexOf(ed.find) >= 0) el.textContent = el.textContent.replace(ed.find, ed.replace); });
     });
-    kv.onsiteInjections.filter(function (x) { return x.variationId === v.id; }).forEach(function (inj) { new Function(inj.customJs)(); });
+    kv.onsiteInjections.filter(function (x) { return x.variationId === v.id; }).forEach(function (inj) {
+      if (inj.customJs) new Function(inj.customJs)();
+      if (inj.customCss) { var st = document.createElement('style'); st.textContent = inj.customCss; document.head.appendChild(st); }
+    });
   }`;
 
 /** The page view, reported three ways, a moment after the page is up. */
@@ -216,6 +219,11 @@ async function proxy(): Promise<http.Server> {
       return;
     }
     asked.push({ method: req.method ?? '', url: u.href, mobile: /Mobile/.test(String(req.headers['user-agent'] ?? '')), page: /text\/html/.test(String(req.headers.accept ?? '')) });
+    // A store that moved: every page of its old address opens on the new one.
+    if (u.hostname === 'old.test') {
+      res.writeHead(301, { location: `${ORIGIN}${u.pathname}${u.search}` }).end();
+      return;
+    }
     if (u.hostname === 'shop.test') {
       res.writeHead(u.pathname === '/favicon.ico' ? 404 : 200, { 'content-type': 'text/html; charset=utf-8' }).end(u.pathname === '/favicon.ico' ? '' : site.html);
       return;
@@ -239,18 +247,18 @@ async function proxy(): Promise<http.Server> {
 
 // ---- One capture ----
 
-const polite = new Politeness({ ownSites: ['shop.test'] });
+const polite = new Politeness({ ownSites: ['shop.test', 'old.test'] });
 /** A pinned page the crawler asked for: one that names a version. A page the store's script opens afterwards does not (the tool takes igTg out first). */
 const pinned = (a: Asked) => a.page && a.url.includes('igTg=');
 
-async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[] }) {
+async function capture(browser: Browser, name: string, opts: { url?: string; html?: string; exps: Exp[]; variant?: Parameters<typeof toolScript>[1]; pin: string[]; run?: PinRun; both?: boolean; bar?: string[]; blur?: boolean; pages?: AbExperiment[]; host?: string }) {
   site = { html: opts.html ?? STORE, script: toolScript(opts.exps, opts.variant) };
   const out = path.join(DIR, name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60));
   const run = opts.run ?? new PinRun(8);
-  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
+  const capture: CaptureOptions = { ...DEFAULT_CAPTURE, out, only: opts.both ? null : 'desktop', quality: 80, host: opts.host ?? 'shop.test', lane: 'other', abVersions: true, abPin: true, abPinBar: opts.bar, blurPeople: opts.blur ?? true };
   const from = asked.length;
   const r: PageResult = await capturePage(browser, opts.url ?? `${ORIGIN}/`, capture, polite, { run, tests: opts.pin, pages: opts.pages });
-  const dir = path.join(out, 'shop.test', r.slug);
+  const dir = path.join(out, opts.host ?? 'shop.test', r.slug);
   const manifest = JSON.parse(await readFile(path.join(dir, 'manifest.json'), 'utf8').catch(() => 'null')) as Manifest | null;
   const mine = asked.slice(from);
   return { r, run, dir, manifest, versions: manifest?.abVersions ?? [], navigations: mine.filter(pinned), asked: mine, said: r.lines.filter((l) => /A\/B/.test(l)).map((l) => l.trim()).join(' | ') };
@@ -468,6 +476,26 @@ async function main(): Promise<void> {
       note(name, ok, `${row?.verdict ?? 'no pictures row'} · ${row?.details.join(' | ') ?? ''} · ${left} picture(s) left`);
     }
     {
+      // Alyahealth, 21 Dec 2026: a badge another company serves in a frame, which one version hides with a style of
+      // its own. No text, picture or colour of the page differs. The reading sees the frame shown in one version and
+      // not the other, and the test's own style says which block: chosen by the reading, not by the pictures.
+      const name = 'a frame one version hides is read as a change, in the block the test\'s own style names';
+      const badge = "var s = document.querySelector('.section-testimonials section'); var f = document.createElement('iframe'); f.id = 'endorsed-badge'; f.setAttribute('srcdoc', '<p>Clinicians choice</p>'); f.style.cssText = 'display:block;width:240px;height:60px;border:0'; s.insertBefore(f, s.firstChild);";
+      const frame: Exp = {
+        id: 'exp-frame',
+        versions: [
+          { id: 'exp-frame-a', name: 'With the badge', js: badge },
+          { id: 'exp-frame-b', name: 'Without', js: badge, css: '/* holdout */ #endorsed-badge, #not-on-this-page { display: none !important; }' },
+        ],
+        dealt: { ordinary: 0 },
+      };
+      const c = await capture(browser, name, { url: `${ORIGIN}/pages/third`, exps: [frame], variant: { widget: 'none' }, pin: ['exp-frame'] });
+      const [a, b] = c.versions;
+      const ok = c.versions.length === 2 && c.versions.every((v) => v.file && !v.error && v.ref === a.ref) && a.captured && !b.captured
+        && !/chosen by their pictures/.test(c.said) && c.navigations.length === 2 && !c.run.stopped;
+      note(name, ok, `${c.versions.map((v) => `${v.variationId} ${v.file ?? v.error}`).join(', ')} · ${c.said}`);
+    }
+    {
       // The same border in a pinned run: chosen by the pictures, each version's picture its own visit's, the border
       // only in version 2's (Alya's badge and Aurabora's banner, 9 Dec 2026).
       const name = 'a change the reading misses is pictured, chosen by the pictures';
@@ -548,6 +576,24 @@ async function main(): Promise<void> {
         && files.every((n) => n > 1000) && a.width === 1440 && a.kind === 'redirect' && tool === 1 && c.r.pinnedVisits === 2 && /2 page\(s\) of 2 versions \(redirect\)/.test(c.said)
         && t.manifest?.abPages?.filter((p) => p.file).length === 2 && views === 1 && !c.run.stopped;
       note(name, ok, `${(c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`).join(', ')} · the tool's script asked for ${tool} time(s) · ${c.said} · template: ${t.said}`);
+    }
+    {
+      // Cocofloss, 16 Dec 2026: the store moved, and every page of the address Blimp knows opens on the new one.
+      const name = 'a store that moved to another address: each version page pictured there';
+      const base = { name: 'Test', toolType: 'theme', preview: false, audience: { countries: [], excludedCountries: [], devices: [], rules: [] } };
+      const floss: AbExperiment = {
+        ...base, id: 'exp-floss', type: 'theme', pages: [{ on: 'path', match: 'equals', value: '/products/floss' }],
+        variations: [
+          { id: 'exp-floss-a', name: 'Control', control: true, share: 50, changes: [{ kind: 'template', template: 'product', view: null }] },
+          { id: 'exp-floss-b', name: 'Refresh', control: false, share: 50, changes: [{ kind: 'template', template: 'product', view: 'refresh' }] },
+        ],
+      };
+      const c = await capture(browser, name, { url: 'http://old.test/products/floss', host: 'old.test', exps: [TEXT_TEST()], variant: { widget: 'none' }, pin: [], pages: [floss] });
+      const shown = (c.manifest?.abPages ?? []).map((p) => `${p.url} ${p.file ?? p.error}`);
+      const ok = c.manifest?.abPages?.length === 2 && c.manifest.abPages.every((p) => p.file && !p.error)
+        && c.manifest.abPages[0].url === `${ORIGIN}/products/floss` && c.manifest.abPages[1].url === `${ORIGIN}/products/floss?view=refresh`
+        && c.asked.filter((x) => x.page && x.url.startsWith('http://old.test/')).length === 1 && !c.run.stopped;
+      note(name, ok, `${shown.join(', ')} · ${c.said}`);
     }
     {
       // The first real run (9 Dec 2026): no preview bar on the page at all, only the store's own things, one of them

@@ -38,6 +38,12 @@
 //                         clicked, and checks Blimp's pictures against them before anything is kept (src/ab-claude.ts).
 //                         Each ledger line names the answer (`answer`) and Claude's check (`check`), and platform's
 //                         `npm run ab-outcomes` keeps them for the card.
+//   --report <file>       with --asked: what came of each answer in the plan (asked for, or why not) is written there,
+//                         for platform's ab-run (src/ab-capture-plan.ts AskedState).
+//   --beside <folder>     the captures folder this run works beside (data), when its own captures go to another (--out):
+//                         the ledger there is read and written, and its captures count as known, so a store's limits a
+//                         day hold whichever run visits it. ab-run pictures beside a long crawl this way. Two runs on one
+//                         ledger never go at the same time (<folder>/ab-captures.lock).
 //   --no-claude           with --asked: Claude never looks, even with a key.
 //                         With --pin, a test whose every change aims at a part of the page that is not on it (src/ab-targets.ts:
 //                         the store changed the page after the test was made) gets no pinned visit; its ledger line says so
@@ -63,7 +69,7 @@
 // above press, and no visit for a test once its versions are pictured.
 import { chromium, type Browser } from 'playwright';
 import { captureBrowser } from './capture-browser.js';
-import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { claudeLooks, type ClaudeLooks } from './ab-claude.js';
 import { existsSync } from 'node:fs';
@@ -100,13 +106,17 @@ type Options = {
   survey: boolean;
   /** ab-capture --asked: the file of "Can picture" answers (platform/src/ab-asked.ts). */
   asked: string | null;
+  /** ab-capture --report: where what came of each answer goes. */
+  report: string | null;
+  /** ab-capture --beside: the captures folder whose ledger this run shares. */
+  beside: string | null;
   bar: string[];
   /** --no-claude: Claude never looks at the reviewers' pictures. */
   noClaude: boolean;
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false, survey: false, asked: null, bar: [], noClaude: false };
+  const o: Options = { pass: null, hosts: [], limit: AB_CAPTURE_LIMITS.pages, parallel: 2, out: 'data', dryRun: false, force: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, pin: false, survey: false, asked: null, report: null, beside: null, bar: [], noClaude: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--pass') o.pass = argv[++i];
@@ -125,6 +135,14 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--pin') o.pin = true;
     else if (a === '--survey') o.survey = o.pin = true;
     else if (a === '--no-claude') o.noClaude = true;
+    else if (a === '--report' || a === '--beside') {
+      const value = argv[++i];
+      if (!value) {
+        console.error(a === '--report' ? '--report needs the file to write, such as --report data/asked-plan.json.' : '--beside needs the captures folder to work beside, such as --beside data.');
+        process.exit(1);
+      }
+      o[a === '--report' ? 'report' : 'beside'] = value;
+    }
     else if (a === '--asked') {
       o.asked = argv[++i] ?? '';
       o.pin = true;
@@ -330,7 +348,8 @@ async function main(): Promise<void> {
   let observations = await readLines<AbObservation>(passFile);
   if (o.hosts.length) observations = observations.filter((x) => o.hosts.includes(plainHost(x.host)));
   const polite = await Politeness.fromConfig();
-  const ledger = path.join(o.out, 'ab-captures.jsonl');
+  const beside = o.beside ?? o.out;
+  const ledger = path.join(beside, 'ab-captures.jsonl');
   const tries = await readLines<CaptureTry>(ledger);
   // ab-capture --asked: the answers, and only the stores they are about.
   const askedFile = o.asked ? JSON.parse(await readFile(o.asked, 'utf8')) : null;
@@ -338,6 +357,7 @@ async function main(): Promise<void> {
   if (asked) observations = observations.filter((x) => asked.some((a) => a.host === plainHost(x.host)));
   const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && (pinnableTests(x).length || pageTests(x).length))).map((x) => plainHost(x.host)))];
   const known = await knownPages(o.out, hosts);
+  if (path.resolve(beside) !== path.resolve(o.out)) known.push(...await knownPages(beside, hosts));
   // Each store's tests as the pass read them, for the pages of a test whose versions are other pages.
   const testsOf = new Map(observations.flatMap((x) => (x.reading?.experiments ?? []).map((e) => [`${plainHost(x.host)} ${e.id}`, e] as const)));
   // Product and collection pages for stores Blimp has none of (catalogPages); a dry run visits nothing, so it has none.
@@ -351,6 +371,10 @@ async function main(): Promise<void> {
     ? planAsked({ observations, known, tries, asked, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, at: new Date().toISOString() })
     : planCaptures({ observations, known, tries, day, blocked: (h) => polite.isBlocked(h), limits: { ...AB_CAPTURE_LIMITS, pages: o.limit }, pin: o.pin, survey: o.survey, at: new Date().toISOString() });
   if (asked) console.log(`Answered "Can picture": ${asked.length} test(s), from ${o.asked}.`);
+  if (asked && o.report) {
+    await mkdir(path.dirname(path.resolve(o.report)), { recursive: true });
+    await writeFile(o.report, `${JSON.stringify({ version: 1, answers: plan.answers ?? [] }, null, 2)}\n`);
+  }
 
   const c = plan.counts;
   console.log(`A/B captures ${day}, from ${passFile}: ${plan.asks.length} page(s) to capture, for ${plan.asks.reduce((n, a) => n + a.tests.length, 0)} test(s).`);
@@ -375,12 +399,20 @@ async function main(): Promise<void> {
   if (!plan.asks.length && !plan.skips.length) return;
 
   await mkdir(o.out, { recursive: true });
+  await mkdir(beside, { recursive: true });
   const lock = path.join(o.out, 'crawl.lock');
+  const ledgerLock = path.join(beside, 'ab-captures.lock');
   const stopFile = path.join(o.out, 'crawl.stop');
   // The crawl's own lock (src/crawl-lock.ts): one crawler at a time, whichever it is, on this machine or on machines
   // that share this folder, which see by its touches that this one runs.
   takeLock(lock, o.force);
-  const touching = setInterval(() => touchLock(lock), LOCK_TOUCH_MS);
+  // And one run at a time on a ledger, wherever each keeps its captures: both count the store's visits from it.
+  // takeLock ends the process when the ledger is taken: the crawl's lock, just taken, goes with it.
+  const letGo = () => dropLock(lock);
+  process.once('exit', letGo);
+  takeLock(ledgerLock, o.force);
+  process.off('exit', letGo);
+  const touching = setInterval(() => { touchLock(lock); touchLock(ledgerLock); }, LOCK_TOUCH_MS);
   touching.unref();
   // A skipped test is a try like any other, so the ledger says why it was never asked for.
   if (plan.skips.length && !o.survey) await appendFile(ledger, plan.skips.map((l) => `${JSON.stringify(l)}\n`).join(''));
@@ -428,6 +460,7 @@ async function main(): Promise<void> {
   const stop = () => {
     if (stopping) {
       dropLock(lock);
+      dropLock(ledgerLock);
       process.exit(130);
     }
     stopping = true;
@@ -461,7 +494,7 @@ async function main(): Promise<void> {
     // Pinning stopped earlier in the run, and the page was asked for nothing else: not visited at all.
     if (pin && pinRun.stopped && pinned.length + paged.length === ask.tests.length) {
       const when = new Date();
-      const lines = ask.tests.map((t): CaptureTry => ({ day: when.toISOString().slice(0, 10), at: when.toISOString(), host: ask.host, experimentId: t.experimentId, url: ask.url, outcome: 'skipped', pictures: 0, reason: `${PIN_STOPPED}: ${pinRun.stopped}` }));
+      const lines = ask.tests.map((t): CaptureTry => ({ day: when.toISOString().slice(0, 10), at: when.toISOString(), host: ask.host, experimentId: t.experimentId, url: ask.url, outcome: 'skipped', pictures: 0, reason: `${PIN_STOPPED}: ${pinRun.stopped}`, ...(t.answer ? { answer: t.answer } : {}) }));
       await write(lines);
       return { r: null, lines, kept: false, dir: null };
     }
@@ -505,7 +538,10 @@ async function main(): Promise<void> {
   } finally {
     await (browser as Browser | null)?.close().catch(() => {});
     await rm(staging, { recursive: true, force: true }).catch(() => {});
+    // A folder of its own had no captures to set aside: the empty folder beside it goes too.
+    if (o.beside) await rmdir(archiveRoot(o.out)).catch(() => {});
     clearInterval(touching);
+    dropLock(ledgerLock);
     dropLock(lock);
     dropLock(stopFile);
   }

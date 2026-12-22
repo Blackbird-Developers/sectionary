@@ -156,15 +156,16 @@ seed list ──▶ crawler ──▶ block cutter ──▶ storage ──▶ A
 
 ## 8. Block taxonomy v1
 
-Global: announcement bar, header/navigation, hero, USP bar, logo/press bar,
-image with text, video, features grid, testimonials, UGC gallery, FAQ,
+Global: announcement bar, header/navigation, hero, promo banner, USP bar,
+logo/press bar, image with text, text section, video, features grid,
+testimonials, UGC gallery, image gallery, FAQ,
 newsletter, CTA band, footer, comparison table, pricing, team, blog teasers,
 contact, stats, how-it-works/timeline, app download, trust badges.
 
-E-commerce: featured collection, collection grid, product card, filter/sort
+E-commerce: featured collection, collection grid, category tiles, product card, filter/sort
 bar, product gallery, buy box (price, variants, add to cart), subscription
 picker, bundle builder, size guide, shipping and returns, product tabs,
-product reviews, cross-sell/upsell, recently viewed, sticky add to cart,
+ingredients and nutrition, product reviews, cross-sell/upsell, recently viewed, sticky add to cart,
 cart drawer, cart page, checkout step, order confirmation, account, search
 results, quiz/finder, store locator, gift card.
 

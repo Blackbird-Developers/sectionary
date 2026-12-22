@@ -265,6 +265,8 @@ test("ab-outcomes keeps each run of an answer once, and the card shows the newes
     return [t.answer?.run?.outcome ?? null, (await import("../../web/src/lib/ab-review.ts")).statusOf(t)];
   };
   assert.deepEqual(await status(), [null, "waiting"]);
+  // Left for later, and tried since by the command run by hand: it waits no more.
+  await sql`UPDATE ab_test_reviews SET later_at = '2026-12-13T20:00:00Z' WHERE id = ${answerId}`;
   const line = (at: string, outcome: string, more: Record<string, unknown> = {}) =>
     JSON.stringify({ day: at.slice(0, 10), at, host: "dogs.test", experimentId: "ig-test-1", url: "https://dogs.test/pages/beef", outcome, pictures: 0, answer: answerId, ...more });
   const ledger = [

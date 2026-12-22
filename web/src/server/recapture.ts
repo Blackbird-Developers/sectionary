@@ -37,6 +37,8 @@
 // so no "@/..." imports here: both hand in their own postgres.js transaction.
 
 import type postgres from "postgres";
+import { layoutOn } from "./layout.ts";
+import { copyAlso } from "./also-types.ts";
 import { cleanRecipe, learned, mergeRecipes, recipeLine } from "../lib/recipes.ts";
 import { issueLabel, MODEL_REVIEWER_PATTERN, placeAfterRecapture, RULES_REVIEWER, type Placed } from "../lib/review-rules.ts";
 
@@ -132,6 +134,7 @@ export async function carryReviews(tx: Tx, o: { from: string; to: string; captur
         await tx`UPDATE blocks n SET
             wall_hidden = o.wall_hidden, wall_hidden_reason = o.wall_hidden_reason, wall_hidden_at = CASE WHEN o.wall_hidden THEN now() END,
             ${old.manual ? tx`block_type = o.block_type, tags = o.tags, tag_source = 'manual', tag_locked_at = coalesce(o.tag_locked_at, now()),` : tx``}
+            ${old.manual && layoutOn() ? tx`layout = o.layout,` : tx``}
             updated_at = now()
           FROM blocks o WHERE n.id = ${same.id} AND o.id = ${old.id}`;
         // The reviews in force cover the new block in place of the old one: bringing it back or undoing reaches the block on the wall.
@@ -145,6 +148,8 @@ export async function carryReviews(tx: Tx, o: { from: string; to: string; captur
             'agent', 'import', 'hide', substring(n.wall_hidden_reason FROM '^review: ([a-z-]+)'), n.wall_hidden_reason, 'applied', 'import', now(),
             ${`Hidden before ${again}, and still hidden.`}::text, ARRAY[n.id]
           FROM blocks n JOIN captures c ON c.id = n.capture_id JOIN pages p ON p.id = c.page_id JOIN sites s ON s.id = p.site_id WHERE n.id = ${same.id}`;
+        // Its also types (migration 0058) go with a hand-set type.
+        if (old.manual) await copyAlso(tx, old.id, same.id);
         if (old.hidden) done.hides++;
         if (old.manual) done.types++;
       }

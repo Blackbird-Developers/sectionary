@@ -2,7 +2,7 @@
 // like the live ones of 10 Dec 2026 (a redirect, a theme, a text the store fills in, a test with no changes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AbReviewError, audienceOf, cleanAnswer, cleanPart, countsOf, pictureType, runWords, statusOf, deviceNote, ideaOf, inPile, linksOf, lookOf, namesPage, pageChoices, pageOf, pointsAtProducts, reviewList, reviewTest, whereOf } from "../lib/ab-review.ts";
+import { AbReviewError, audienceOf, cleanAnswer, cleanPart, countsOf, isLater, isOnItsWay, jobOf, missedWords, pictureType, runWords, statusOf, deviceNote, ideaOf, inPile, linksOf, lookOf, namesPage, pageChoices, pageOf, pointsAtProducts, reviewList, reviewTest, waitWords, whereOf, type AbJob, type AbRun } from "../lib/ab-review.ts";
 import { abTile, AREA_ORDER, AREAS } from "../lib/review-steps.ts";
 import type { AbChange } from "../contracts/ab-tests.ts";
 
@@ -83,9 +83,9 @@ test("who sees a test, in words", () => {
 
 test("an answer: can needs a web page, cannot needs a reason, the note is trimmed and capped", () => {
   const id = "6b7c6fb9-0000-4000-8000-000000000001";
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "can", pageUrl: " https://shop.test/pages/beef ", note: " buy box " }), { testId: id, verdict: "can", reason: null, pageUrl: "https://shop.test/pages/beef", note: "buy box", partId: null, pictures: [] });
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "cannot", reason: "no-change", pageUrl: "https://x.test/" }), { testId: id, verdict: "cannot", reason: "no-change", pageUrl: null, note: null, partId: null, pictures: [] });
-  assert.deepEqual(cleanAnswer({ testId: id, verdict: "later", reason: "login" }), { testId: id, verdict: "later", reason: null, pageUrl: null, note: null, partId: null, pictures: [] });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "can", pageUrl: " https://shop.test/pages/beef ", note: " buy box " }), { testId: id, verdict: "can", reason: null, pageUrl: "https://shop.test/pages/beef", note: "buy box", partId: null, pictures: [], when: "later" });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "cannot", reason: "no-change", pageUrl: "https://x.test/" }), { testId: id, verdict: "cannot", reason: "no-change", pageUrl: null, note: null, partId: null, pictures: [], when: "later" });
+  assert.deepEqual(cleanAnswer({ testId: id, verdict: "later", reason: "login" }), { testId: id, verdict: "later", reason: null, pageUrl: null, note: null, partId: null, pictures: [], when: "later" });
   const bad = (input: Record<string, unknown>, why: RegExp) => assert.throws(() => cleanAnswer(input), (e: unknown) => e instanceof AbReviewError && why.test(e.message));
   bad({ testId: "nope", verdict: "can" }, /testId/);
   bad({ testId: id, verdict: "maybe" }, /verdict/);
@@ -95,9 +95,9 @@ test("an answer: can needs a web page, cannot needs a reason, the note is trimme
   bad({ testId: id, verdict: "later", note: "x".repeat(1001) }, /longer than 1000/);
 });
 
-test("the piles: to answer, waiting for a run, missed, pictured, can't picture; a price test in All live only; a finished test in Finished only", () => {
+test("the piles: to answer, waiting, missed, pictured, can't picture; a price test in All live only; a finished test in Finished only", () => {
   const run = (outcome: "pictured" | "not-pictured") => ({ at: "2026-12-14T09:00:00.000Z", outcome, pictures: 0, reason: null, checked: null });
-  const answer = (verdict: "can" | "cannot" | "later", r: ReturnType<typeof run> | null = null) => ({ id: "a", verdict, reason: null, pageUrl: null, note: null, part: null, pictures: [], run: r, by: "ben", at: "" });
+  const answer = (verdict: "can" | "cannot" | "later", r: ReturnType<typeof run> | null = null) => ({ id: "a", verdict, reason: null, pageUrl: null, note: null, part: null, pictures: [], run: r, laterAt: null, job: null, by: "ben", at: "" });
   const tests = [
     { never: null, answer: null, live: true },
     { never: null, answer: answer("later"), live: true },
@@ -116,6 +116,50 @@ test("the piles: to answer, waiting for a run, missed, pictured, can't picture; 
   assert.equal(inPile(tests[7], "all"), true);
   assert.deepEqual(["open", "waiting", "cannot", "all"].map((pile) => inPile(tests[8], pile as "open")), [false, false, false, false], "a finished test is in no live pile");
   assert.equal(inPile(tests[9], "archive"), true);
+});
+
+const ID = "6b7c6fb9-0000-4000-8000-000000000001";
+const job = (state: AbJob["state"], more: Partial<AbJob> = {}): AbJob => ({ id: ID, state, note: null, requestedAt: "2026-12-15T10:00:00.000Z", etaAt: null, finishedAt: null, ...more });
+
+test("Can picture, now or later: waiting while it is left for later or on its way; missed when its run broke", () => {
+  const run = { at: "2026-12-14T09:00:00.000Z", outcome: "not-pictured" as const, pictures: 0, reason: null, checked: null };
+  const t = (a: { laterAt?: string; job?: AbJob; run?: AbRun }) => ({ never: null, live: true, answer: { id: "a", verdict: "can" as const, reason: null, pageUrl: null, note: null, part: null, pictures: [], run: null, laterAt: null, job: null, by: "ben", at: "", ...a } });
+  const ended = { finishedAt: "2026-12-15T10:09:00.000Z" };
+  const cases: [string, ReturnType<typeof t>, string, boolean, boolean][] = [
+    ["left for later", t({ laterAt: "2026-12-15T09:00:00.000Z" }), "waiting", true, false],
+    ["missed once, and left for later again", t({ laterAt: "2026-12-15T09:00:00.000Z", run }), "waiting", true, false],
+    ["tried by hand since it was left for later", t({ laterAt: "2026-12-13T09:00:00.000Z", run }), "missed", false, false],
+    ["on its way", t({ job: job("capturing"), run }), "waiting", false, true],
+    ["its run broke", t({ job: job("failed", ended) }), "missed", false, false],
+    ["pictured, but the pictures never reached Blimp", t({ job: job("failed", ended), run: { ...run, at: "2026-12-15T10:05:00.000Z", outcome: "pictured" } }), "missed", false, false],
+    ["its run broke, and a later one pictured it", t({ job: job("failed", ended), run: { ...run, at: "2026-12-15T11:00:00.000Z", outcome: "pictured" } }), "pictured", false, false],
+  ];
+  for (const [what, test, status, later, going] of cases) assert.deepEqual([statusOf(test), isLater(test), isOnItsWay(test)], [status, later, going], what);
+  assert.equal(isLater({ ...cases[0][1], live: false }), false, "a finished test is not started");
+});
+
+test("a waiting card says its step and the time left, or when it starts by itself; a missed one why", () => {
+  const now = Date.parse("2026-12-15T10:00:00.000Z");
+  const words = (a: { laterAt?: string | null; job?: AbJob | null }) => waitWords({ laterAt: null, job: null, ...a }, now);
+  assert.match(words({ job: job("capturing", { etaAt: "2026-12-15T10:05:00.000Z" }) })!.title, /^Picturing it now/);
+  assert.match(words({ job: job("capturing", { etaAt: "2026-12-15T10:05:00.000Z" }) })!.line, /5 min/);
+  assert.match(words({ job: job("queued", { note: "Could not start the crawler: AccessDenied. Trying again." }) })!.line, /AccessDenied/);
+  assert.match(words({ laterAt: "2026-12-15T09:00:00.000Z" })!.line, /^Starts by itself at 02:00 UTC \(\d\d:\d\d your time\), or with Start all/);
+  assert.match(words({ laterAt: "2026-12-15T09:00:00.000Z", job: job("done", { note: "Blimp has used its visits to this store for the day.", finishedAt: "2026-12-15T09:00:00.000Z" }) })!.line, /^Blimp has used its visits/);
+  assert.equal(words({}), null);
+  const run = { at: "2026-12-14T09:00:00.000Z", outcome: "not-pictured" as const, pictures: 0, reason: "desktop A/B pinned versions: no block that changes holds what the test changes", checked: null };
+  assert.match(missedWords({ run, job: null, part: null })!.fix ?? "", /Click the part/);
+  assert.deepEqual(missedWords({ run, job: job("failed", { note: "The capture ended with exit code 1.", finishedAt: "2026-12-15T10:09:00.000Z" }), part: null }), { at: "2026-12-15T10:09:00.000Z", line: "The capture ended with exit code 1.", fix: null });
+});
+
+test("Can picture says when: later unless it says now; a job is read leniently", () => {
+  const can = { testId: ID, verdict: "can", pageUrl: "https://shop.test/" };
+  assert.equal(cleanAnswer(can).when, "later", "a page open since before the choice starts nothing in AWS");
+  assert.equal(cleanAnswer({ ...can, when: "now" }).when, "now");
+  assert.throws(() => cleanAnswer({ ...can, when: "soon" }), /now or later/);
+  assert.equal(jobOf({ id: ID, state: "sleeping" }), null);
+  assert.equal(jobOf(null), null);
+  assert.deepEqual(jobOf({ id: ID, state: "queued", note: null, requested_at: "2026-12-15T10:00:00.000Z", eta_at: null, finished_at: null }), job("queued"));
 });
 
 test("a part is kept by its place, and a picture is what its bytes say", () => {
@@ -139,10 +183,21 @@ test("a run's outcome in plain words, with what to do next", () => {
   const run = (outcome: "pictured" | "not-pictured" | "skipped", reason: string | null, checked: "match" | "no-match" | null = null) => ({ at: "2026-12-14T09:00:00.000Z", outcome, pictures: 4, reason, checked });
   assert.equal(runWords(run("pictured", null)).fix, null);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes")).fix ?? "", /Click the part/);
+  // Alyahealth, 14 Dec 2026: both versions read alike, so the card says so and asks for the part, not just "could not picture it".
+  const alike = runWords(run("not-pictured", "desktop A/B versions: a test that needs the tool to show its versions left alone; desktop A/B pinned versions: a test that changes no block of this page; on screen no block looks different"));
+  assert.match(alike.line, /looked the same/);
+  assert.match(alike.fix ?? "", /Click the part/);
+  assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: a test that changes no block of this page"), true).fix ?? "", /click the part/i);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: the part of the page the test changes is not on it: not visited")).fix ?? "", /another page/);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes"), true).line, /the part you clicked/);
   assert.match(runWords(run("skipped", "audience: visitors from IE only")).line, /only for some shoppers/);
   assert.match(runWords(run("not-pictured", "anything", "no-match")).line, /did not match yours/);
+  // The first run on real stores, 16 Dec 2026, as its reasons were written down: these three fell to "could not picture it".
+  const gruns = "desktop A/B versions: a test that needs the tool to show its versions left alone; desktop A/B pinned versions: a test that does not run on this page";
+  assert.deepEqual(runWords(run("not-pictured", gruns)), { line: "The test does not run on that page.", fix: "Pick a page it runs on." });
+  const sentOn = (n: number) => `desktop A/B page versions: ${n} page(s) of 2 versions (redirect), 2 visits; version 1: the page opened another address (/products/variety-pack)`;
+  assert.match(runWords(run("not-pictured", sentOn(0))).line, /sent Blimp to another page each time/);
+  assert.match(runWords({ ...run("not-pictured", sentOn(1)), outcome: "partly" }).line, /^Only some versions were pictured: .* another page\.$/);
 });
 
 test("a finished test keeps its answer and pictures, and has no links", () => {
@@ -168,7 +223,7 @@ test("the view's rows, store by store, each store's tests in the order they went
   ]);
   assert.deepEqual(list.stores.map((s) => [s.host, s.tests.map((t) => t.id)]), [["a.test", ["3"]], ["b.test", ["1", "2"]]]);
   const t = list.stores[1].tests[0];
-  assert.deepEqual(t.answer, { id: "x", verdict: "can", reason: null, pageUrl: "https://www.b.test/", note: "hero", part: null, pictures: [], run: null, by: "ben", at: "2026-12-10T09:00:00.000Z" });
+  assert.deepEqual(t.answer, { id: "x", verdict: "can", reason: null, pageUrl: "https://www.b.test/", note: "hero", part: null, pictures: [], run: null, laterAt: null, job: null, by: "ben", at: "2026-12-10T09:00:00.000Z" });
   assert.deepEqual(t.versions.map((x) => x.pictured), [false, true]);
   assert.equal(t.where, "Every page");
   assert.equal(list.stores[1].home, "https://www.b.test/");

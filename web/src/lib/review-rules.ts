@@ -416,16 +416,23 @@ export function differingShare(pixels: Uint8Array | Uint8ClampedArray, channels:
   return differing / count;
 }
 
-export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown; type?: unknown; tags?: unknown; apply?: unknown; regions?: unknown };
+/** How many more types a block may have next to its main one (migration 0058). */
+export const MAX_ALSO_TYPES = 2;
+
+export type ReviewInput = { action?: unknown; issue?: unknown; comment?: unknown; scope?: unknown; type?: unknown; tags?: unknown; layout?: unknown; also?: unknown; apply?: unknown; regions?: unknown };
 export type CleanReview = {
   action: ReviewAction; issue: Issue | null; comment: string | null; scope: "block" | "section";
   /** For a retag: the type to set, and the style tags to set with it (null leaves the block's tags as they are). */
   type: string | null; tags: string[] | null;
+  /** For a retag: the block's also types, the other kinds of section it is, in order (null leaves them as they are). Never the main type. */
+  also: string[] | null;
   /** The parts of the block the review is about; empty for the whole block. */
   regions: ReviewRegion[];
+  /** For a retag: the layout to set (migration 0059), or null to clear it. Left out: the block keeps the layout it has. */
+  layout?: string | null;
 };
 /** The closed lists a retag picks from: the tagger's own (platform/src/taxonomy.ts). Passed in, so this file stays without imports. */
-export type TagLists = { types: readonly string[]; tags: readonly string[] };
+export type TagLists = { types: readonly string[]; tags: readonly string[]; layouts?: readonly string[] };
 
 /** A person's review, checked: the cleaned values, or what is wrong with it. A retag needs the lists to check against. */
 export function cleanReview(input: ReviewInput, lists?: TagLists): CleanReview | { error: string } {
@@ -434,7 +441,8 @@ export function cleanReview(input: ReviewInput, lists?: TagLists): CleanReview |
   const comment = typeof input.comment === "string" ? input.comment.replace(/\s+/g, " ").trim().slice(0, 2000) || null : null;
   if (input.issue != null && input.issue !== "" && !isIssue(input.issue)) return { error: `issue must be one of: ${ISSUES.map((i) => i.key).join(", ")}` };
   let issue = isIssue(input.issue) ? input.issue : null;
-  let type: string | null = null, tags: string[] | null = null;
+  let type: string | null = null, tags: string[] | null = null, also: string[] | null = null;
+  let layout: string | null | undefined;
   if (action === "retag") {
     if (!lists) return { error: "A retag needs the list of block types to check against." };
     if (typeof input.type !== "string" || !lists.types.includes(input.type)) return { error: "Pick the block type from the list." };
@@ -442,6 +450,17 @@ export function cleanReview(input: ReviewInput, lists?: TagLists): CleanReview |
     if (input.tags != null) {
       if (!Array.isArray(input.tags) || input.tags.some((t) => typeof t !== "string" || !lists.tags.includes(t))) return { error: "Style tags must come from the list." };
       tags = [...new Set(input.tags as string[])];
+    }
+    // "" and null both clear the layout; undefined leaves it alone.
+    if (input.layout !== undefined) {
+      if (input.layout === null || input.layout === "") layout = null;
+      else if (typeof input.layout === "string" && lists.layouts?.includes(input.layout)) layout = input.layout;
+      else return { error: "Pick the layout from the list." };
+    }
+    if (input.also != null) {
+      if (!Array.isArray(input.also) || input.also.some((t) => typeof t !== "string" || !lists.types.includes(t))) return { error: "The other types must come from the list of block types." };
+      also = [...new Set(input.also as string[])].filter((t) => t !== type);
+      if (also.length > MAX_ALSO_TYPES) return { error: `A block can have ${MAX_ALSO_TYPES} more types at most, next to its main one.` };
     }
     // Correcting a type is saying the type was wrong: no need to make the reviewer say so twice.
     issue ??= "wrong-type";
@@ -455,7 +474,7 @@ export function cleanReview(input: ReviewInput, lists?: TagLists): CleanReview |
   if (scope === "section" && action !== "hide") return { error: "Only a hide can cover a whole section." };
   const regions = cleanRegions(input.regions);
   if ("error" in regions) return regions;
-  return { action, issue, comment, scope, type, tags, regions };
+  return { action, issue, comment, scope, type, tags, also, regions, ...(layout !== undefined && { layout }) };
 }
 
 /** A review as the app shows it. */
@@ -475,6 +494,10 @@ export type ReviewRecord = {
   /** For a retag: the type (and style tags, when given) the reviewer set or proposes. */
   proposedType: string | null;
   proposedTags: string[] | null;
+  /** For a retag that set the block's layout (migration 0059): the layout, or "none" when it cleared it; null when it left it alone. */
+  proposedLayout?: string | null;
+  /** For a retag that set or proposes the block's also types (migration 0058); null when it left them alone. */
+  proposedAlso?: string[] | null;
   status: ReviewStatus;
   resolvedBy: string | null;
   resolvedAt: string | null;

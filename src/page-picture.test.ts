@@ -111,6 +111,27 @@ test('a page too heavy for one shot has no unpainted part', async (t) => {
   await page.close();
 });
 
+test('parts taken one after another are painted, with three pages at once as in AWS', async (t) => {
+  if (!browser) return t.skip(`no browser could start: ${why}`);
+  const body = Array.from({ length: 22 }, (_, i) => `<div class="s" data-secref="b${i}"></div>`).join('') + LAYERS;
+  for (let round = 0; round < 2; round++) {
+    const pages = await Promise.all([0, 1, 2].map(() => open(body)));
+    await Promise.all(pages.map((page, i) => takePagePicture(page, ask(`side-${i}.jpg`, []))));
+    for (const i of [0, 1, 2]) assert.equal(await flat(path.join(dir, `side-${i}.jpg`)), 0, `page ${i} of round ${round} shows the stripes everywhere`);
+    await Promise.all(pages.map((page) => page.close()));
+  }
+});
+
+test('a page that stopped its own frames is still taken', async (t) => {
+  if (!browser) return t.skip(`no browser could start: ${why}`);
+  const page = await open(Array.from({ length: 3 }, (_, i) => `<div class="s" data-secref="b${i}"></div>`).join(''));
+  await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+  const got = await takePagePicture(page, ask('still.jpg', ['b2']));
+  assert.deepEqual(got, { height: 1500, places: { b2: { top: 1000, height: 500 } } });
+  assert.equal(await flat(path.join(dir, 'still.jpg')), 0);
+  await page.close();
+});
+
 test('a page that grows while it is taken is taken again', async (t) => {
   if (!browser) return t.skip(`no browser could start: ${why}`);
   const page = await open(Array.from({ length: 8 }, (_, i) => `<div class="s" data-secref="b${i}"></div>`).join(''));

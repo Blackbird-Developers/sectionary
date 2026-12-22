@@ -16,6 +16,11 @@
       "meaning": "the large opening banner of a page: headline, image or video, primary call to action"
     },
     {
+      "value": "promo-banner",
+      "group": "global",
+      "meaning": "a banner below the hero selling one offer, sale or launch: a discount, a code, a countdown"
+    },
+    {
       "value": "usp-bar",
       "group": "global",
       "meaning": "row of short selling points with icons (free shipping, returns, guarantees)"
@@ -31,6 +36,11 @@
       "meaning": "one image beside or behind a block of copy, a single story or feature"
     },
     {
+      "value": "text-section",
+      "group": "global",
+      "meaning": "a heading and copy with no image: brand story, mission, an introduction"
+    },
+    {
       "value": "video",
       "group": "global",
       "meaning": "a section whose main content is a video player or video embed"
@@ -38,7 +48,7 @@
     {
       "value": "features-grid",
       "group": "global",
-      "meaning": "grid or list of product or brand features, benefits or ingredients"
+      "meaning": "grid or list of product or brand features or benefits"
     },
     {
       "value": "testimonials",
@@ -49,6 +59,11 @@
       "value": "ugc-gallery",
       "group": "global",
       "meaning": "grid or carousel of customer photos or social posts (Instagram, TikTok)"
+    },
+    {
+      "value": "image-gallery",
+      "group": "global",
+      "meaning": "the brand's own images for their own sake: lookbook, collage, campaign gallery"
     },
     {
       "value": "faq",
@@ -123,7 +138,12 @@
     {
       "value": "collection-grid",
       "group": "ecommerce",
-      "meaning": "the main product grid of a collection or category page, or a grid of collection tiles"
+      "meaning": "the main product grid of a collection or category page"
+    },
+    {
+      "value": "category-tiles",
+      "group": "ecommerce",
+      "meaning": "tiles that link to collections or categories (\"shop by category\")"
     },
     {
       "value": "product-card",
@@ -169,6 +189,11 @@
       "value": "product-tabs",
       "group": "ecommerce",
       "meaning": "product details in tabs or accordions (description, ingredients, how to use)"
+    },
+    {
+      "value": "ingredients-nutrition",
+      "group": "ecommerce",
+      "meaning": "a section for what is in the product: ingredients, nutrition facts, materials or specs"
     },
     {
       "value": "product-reviews",
@@ -358,6 +383,6 @@
   "tagging": {
     "blocks": 433,
     "tagged": 0,
-    "taggerVersion": "tagger-v1.0"
+    "taggerVersion": "tagger-v1.1"
   }
 }

@@ -2,7 +2,9 @@ import type { StoreDesignProfile } from "@/contracts/design";
 import { database, pgArray } from "@/server/db";
 import { latestPages, shotOf, toStore } from "@/server/sites";
 import { refreshWallSoon } from "@/server/wall";
-import { anchorIn, dismissIn, hostOf, pickIn, RATEABLE, rateIn, suggestIn, toDesignRating, toDesignState, undoIn, VERDICT } from "@/server/design-store";
+import { anchorIn, DesignError, DISAGREES, dismissIn, hostOf, pickIn, RATEABLE, rateIn, suggestIn, toDesignRating, toDesignState, undoIn, VERDICT } from "@/server/design-store";
+import { tellSettlers } from "@/server/review-day-notice";
+import { afterRating, afterUndo, dayOn, MAY_SETTLE } from "@/server/review-day-store";
 import { agreement, ANCHORS_PER_TIER, CALIBRATION_STORES, DESIGN_TIERS, reviewerAgreement, type DesignTier } from "@/lib/design-rating";
 import { isSiteVerdict } from "@/lib/review-rules";
 import type {
@@ -18,22 +20,56 @@ type Sql = ReturnType<typeof database>;
 type Person = { kind: "person"; id: string; label: string };
 
 /** The stores of the calibration: the first CALIBRATION_STORES ever rated, which two people rate apart. */
-const CALIBRATION = (sql: Sql) => sql`(SELECT site_id FROM (SELECT site_id, min(created_at) AS first FROM design_ratings
+const CALIBRATION = (sql: Parameters<typeof MAY_SETTLE>[0]) => sql`(SELECT site_id FROM (SELECT site_id, min(created_at) AS first FROM design_ratings
   WHERE kind='rating' AND status='active' AND site_id IS NOT NULL GROUP BY site_id ORDER BY first, site_id LIMIT ${CALIBRATION_STORES}) c)`;
-const RATED_BY = (sql: Sql, reviewerId: string) => sql`EXISTS (SELECT 1 FROM design_ratings mr WHERE mr.site_id=s.id AND mr.kind='rating' AND mr.status='active' AND mr.reviewer_id=${reviewerId})`;
+const RATED_BY = (sql: Parameters<typeof MAY_SETTLE>[0], reviewerId: string) => sql`EXISTS (SELECT 1 FROM design_ratings mr WHERE mr.site_id=s.id AND mr.kind='rating' AND mr.status='active' AND mr.reviewer_id=${reviewerId})`;
+/**
+ * A store with one rating so far, which this person is to rate without knowing it: a store of the calibration, or a 4
+ * (every 4 gets a second opinion). Whatever pile or address it is asked for by, its tier is kept from them until they have.
+ */
+const KEPT_APART = (sql: Parameters<typeof MAY_SETTLE>[0], me: string) => sql`(s.design_raters=1 AND NOT s.design_settle AND NOT ${RATED_BY(sql, me)} AND (s.design_tier=4 OR s.id IN ${CALIBRATION(sql)}))`;
+
+/** Whether this person may settle store `s`, if it needs settling: with My day on whoever was chosen for it, otherwise anyone but the people who disagree. */
+const CAN_SETTLE = (sql: Sql, me: string) => (dayOn() ? MAY_SETTLE(sql, me) : sql`NOT ${DISAGREES(sql, me)}`);
+
+/** How a store stands with everything that says what it was rated left out. */
+const withoutTier = (state: DesignState): DesignState => ({ ...state, tier: null, strengths: [], settle: false, ratedAt: null, anchor: false });
 
 /** A person rates a store (server/design-store.ts rateIn), and the wall is asked to pick up the new order. */
 export async function rateSite(by: Person, input: Record<string, unknown>): Promise<RateOutcome> {
   const sql = database();
-  const out = await sql.begin((tx) => rateIn(tx, by, input));
+  let gave: string | null = null;
+  const out = await sql.begin(async (tx) => {
+    let settler = false;
+    // With My day on, a disagreement is settled only by someone chosen for it, from whichever pile they come.
+    // They rate like everyone else, and settle a disagreement they are part of too: nobody else may.
+    if (dayOn()) {
+      settler = (await tx`SELECT ${MAY_SETTLE(tx, by.id)} AS settler`)[0].settler as boolean;
+      const [store] = await tx`SELECT s.design_settle FROM sites s WHERE s.host=${hostOf(String(input.host ?? ""))} FOR UPDATE`;
+      if (!settler && (input.settle === true || store?.design_settle)) throw new DesignError("Only the person chosen to settle disagreements can settle this store.", 403, "NOT_SETTLER");
+    }
+    const rated = await rateIn(tx, by, input, settler);
+    if (dayOn()) {
+      const [row] = await tx`SELECT site_id FROM design_ratings WHERE id=${rated.rating.id}`;
+      gave = await afterRating(tx, by.id, row.site_id as string, rated.rating);
+    }
+    return { ...rated, canSettle: settler && rated.state.settle };
+  });
   refreshWallSoon(sql);
+  // Two people now disagree: whoever settles it is told, without keeping this reviewer waiting.
+  if (gave) void tellSettlers([gave], by.id);
   return out;
 }
 
 /** Take back one of your own ratings or picks. */
 export async function undoDesign(by: Person, id: string): Promise<{ state: DesignState | null; pick?: PickOutcome }> {
   const sql = database();
-  const out = await sql.begin((tx) => undoIn(tx, by, id));
+  const out = await sql.begin(async (tx) => {
+    const undone = await undoIn(tx, by, id);
+    const [row] = dayOn() && !undone.pick ? await tx`SELECT site_id FROM design_ratings WHERE id=${id} AND kind='rating'` : [];
+    if (row?.site_id) await afterUndo(tx, by.id, row.site_id as string, id);
+    return undone;
+  });
   refreshWallSoon(sql);
   return out;
 }
@@ -46,17 +82,22 @@ export async function pickBlock(by: Person, blockId: unknown, pick: unknown): Pr
   return out;
 }
 
-export const setAnchor = (host: unknown, anchor: unknown) => database().begin((tx) => anchorIn(tx, host, anchor));
+/** An anchor says its tier, so a store this person is still to rate apart answers as one nobody has rated. */
+export const setAnchor = (me: string, host: unknown, anchor: unknown) => database().begin(async (tx) => {
+  const [apart] = await tx`SELECT 1 FROM sites s WHERE s.host=${hostOf(String(host ?? ""))} AND ${KEPT_APART(tx, me)}`;
+  if (apart) throw new DesignError("Rate the store first: an anchor shows what its tier looks like.", 409, "NOT_RATED");
+  return anchorIn(tx, host, anchor);
+});
 export const suggestDesignTier = (by: { kind: "agent"; label: string }, input: Record<string, unknown>) => suggestIn(database(), by, input);
 export const dismissSuggestion = (id: string) => dismissIn(database(), id);
 
-/** The anchors of every tier, with the top of each one's home page. */
-export async function designAnchors(): Promise<AnchorStore[]> {
+/** The anchors of every tier, with the top of each one's home page: without a store this person is still to rate apart. */
+export async function designAnchors(me: string): Promise<AnchorStore[]> {
   const sql = database();
   const rows = await sql`SELECT s.host, s.brand, s.design_tier, c.desktop, c.mobile FROM sites s
     LEFT JOIN LATERAL (SELECT c.desktop, c.mobile FROM pages p JOIN captures c ON c.id=p.live_capture_id WHERE p.site_id=s.id
       ORDER BY array_position(ARRAY['home','collection','product','cart']::text[], p.type) NULLS LAST, p.url LIMIT 1) c ON true
-    WHERE s.design_anchor AND s.design_tier IS NOT NULL ORDER BY s.design_tier DESC, s.host LIMIT ${ANCHORS_PER_TIER * 4 * 2}`;
+    WHERE s.design_anchor AND s.design_tier IS NOT NULL AND NOT ${KEPT_APART(sql, me)} ORDER BY s.design_tier DESC, s.host LIMIT ${ANCHORS_PER_TIER * 4 * 2}`;
   return rows.map((r) => {
     const desktop = shotOf(r.desktop), mobile = shotOf(r.mobile);
     return { host: r.host as string, brand: (r.brand as string | null) ?? (r.host as string), tier: r.design_tier as DesignTier, cover: desktop ?? mobile, mobile: !desktop && Boolean(mobile) };
@@ -72,10 +113,11 @@ function pileOf(sql: Sql, source: DesignQueueSource, me: string) {
     case "rate": return { where: sql`s.design_tier IS NULL AND ${RATEABLE(sql)} AND NOT ${RATED_BY(sql, me)}`, order: sql`s.rank ASC NULLS LAST, s.host` };
     // One rating so far, not yours: a store of the calibration, or a 4 (every 4 gets a second opinion).
     case "second": return {
-      where: sql`s.design_raters=1 AND NOT s.design_settle AND ${RATEABLE(sql)} AND NOT ${RATED_BY(sql, me)} AND (s.design_tier=4 OR s.id IN ${CALIBRATION(sql)})`,
+      where: sql`${KEPT_APART(sql, me)} AND ${RATEABLE(sql)}`,
       order: sql`s.design_rated_at ASC, s.host`,
     };
-    case "settle": return { where: sql`s.design_settle`, order: sql`s.design_rated_at ASC, s.host` };
+    // Two people disagreed: someone else settles it (rateSite and rateIn refuse the rest).
+    case "settle": return { where: sql`s.design_settle AND ${CAN_SETTLE(sql, me)}`, order: sql`s.design_rated_at ASC, s.host` };
     case "check": return { where: sql`s.design_check_again_at IS NOT NULL AND ${RATEABLE(sql)}`, order: sql`s.design_check_again_at ASC, s.host` };
     case "suggested": return {
       where: sql`EXISTS (SELECT 1 FROM design_ratings g WHERE g.site_id=s.id AND g.kind='suggestion' AND g.status='active') AND ${RATEABLE(sql)}`,
@@ -108,8 +150,8 @@ function profileBrief(value: unknown): DesignProfileBrief | null {
 
 /**
  * A pile of stores to rate, one at a time, each with its pages, its design profile, how it stands and
- * its ratings. In the piles where two people rate apart (to rate, second opinion), another person's
- * tier is kept from the reviewer until they have rated the store themselves.
+ * its ratings. Where two people rate apart (to rate, second opinion, and a store of those found in any
+ * other pile), nothing sent says another person's tier until the reviewer has rated the store themselves.
  */
 export async function designQueue(q: { source: DesignQueueSource; me: string; host?: string; limit?: number; offset?: number }): Promise<{ items: DesignQueueItem[]; total: number }> {
   const sql = database();
@@ -118,7 +160,7 @@ export async function designQueue(q: { source: DesignQueueSource; me: string; ho
   const pile = pileOf(sql, q.source, q.me);
   const where = sql`${pile.where} AND ${host ? sql`s.host=${host}` : sql`true`}`;
   const [sites, [{ total }]] = await Promise.all([
-    sql`SELECT s.*, ${VERDICT(sql)} AS verdict FROM sites s WHERE ${where} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
+    sql`SELECT s.*, ${VERDICT(sql)} AS verdict, ${KEPT_APART(sql, q.me)} AS kept_apart, (s.design_settle AND ${CAN_SETTLE(sql, q.me)}) AS can_settle FROM sites s WHERE ${where} ORDER BY ${pile.order} LIMIT ${limit} OFFSET ${offset}`,
     sql`SELECT count(*)::int AS total FROM sites s WHERE ${where}`,
   ]);
   if (!sites.length) return { items: [], total: total as number };
@@ -142,9 +184,11 @@ export async function designQueue(q: { source: DesignQueueSource; me: string; ho
         seen.add(who);
         return true;
       });
-      const hide = apart && !mine;
+      const hide = (apart || Boolean(s.kept_apart)) && !mine;
+      const store = toStore(s), state = toDesignState(s);
+      if (hide) delete store.designTier;
       return {
-        store: toStore(s), pages: pages.get(s.id as string) ?? [], profile: profileBrief(s.design_profile), state: toDesignState(s),
+        store, pages: pages.get(s.id as string) ?? [], profile: profileBrief(s.design_profile), state: hide ? withoutTier(state) : state, canSettle: !hide && Boolean(s.can_settle),
         verdict: isSiteVerdict(s.verdict) ? s.verdict : null, mine,
         others: hide ? [] : otherRows.map((r) => toDesignRating(r)).reverse(), othersHidden: hide ? otherRows.length : 0,
         suggestions: ratings.filter((r) => r.site_id === s.id && r.kind === "suggestion").map((r) => toDesignRating(r, hide)),
@@ -154,12 +198,13 @@ export async function designQueue(q: { source: DesignQueueSource; me: string; ho
   };
 }
 
-/** The tier a store stands at, with its other ratings, for one host (null when there is no such store). */
-export async function designStateOf(value: string): Promise<DesignState | null> {
+/** The tier a store stands at, for one host (null when there is no such store), left out while this person is to rate it apart. */
+export async function designStateOf(value: string, me: string): Promise<DesignState | null> {
   const host = hostOf(value);
   if (!host) return null;
-  const [site] = await database()`SELECT * FROM sites WHERE host=${host} LIMIT 1`;
-  return site ? toDesignState(site) : null;
+  const sql = database();
+  const [site] = await sql`SELECT s.*, ${KEPT_APART(sql, me)} AS kept_apart FROM sites s WHERE s.host=${host} LIMIT 1`;
+  return site ? (site.kept_apart ? withoutTier(toDesignState(site)) : toDesignState(site)) : null;
 }
 
 const USAGE_DAYS = 30;

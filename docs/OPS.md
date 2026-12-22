@@ -127,3 +127,68 @@ What sending needs, in order:
 5. **The privacy page.** It still describes the waitlist ("we email you once,
    when your invite is ready"). Before the first email goes out, it says what
    following stores keeps and sends, and how to stop it.
+
+## Also types
+
+A block that is two kinds of section at once (migration 0058), off unless
+`ALSO_TYPES` is `on`.
+
+- **What it is.** A block keeps its one main type. A reviewer correcting the
+  type can add up to two more, its "also" types (`block_also_types`). The
+  wall's type filter then finds the block under each of them too. Only people
+  set them; neither tagger writes them.
+- **Turning it on.** Apply migration 0058 before setting `ALSO_TYPES=on` on
+  the web task. The code is safe to deploy before the migration: while the
+  switch is off nothing reads or writes the new table or columns.
+- **Turning it off.** Unset the switch. The rows stay, and nothing reads them.
+- **Not yet.** The public API and the MCP tools still send one type a block,
+  and the review learner does not yet learn from an added type.
+
+## My day
+
+The review team's daily list (`/review/day`, migration 0056), off unless
+`REVIEW_DAY` is `on`.
+
+- **Turning it on.** Apply migration 0056 before the deploy, add the people to
+  `review_people`, then set `REVIEW_DAY=on` on the web task. There is no
+  schedule to set up: the web servers make the list themselves
+  (`web/src/server/review-day-daily.ts`).
+- **Who settles disagreements.** One person with `can_settle` in
+  `review_people`. They may have every other permission too (migration 0057),
+  and settle a disagreement they are part of, since nobody else can. When two
+  ratings are two tiers or more apart, the store goes on their My day and they
+  get an email (`web/src/server/review-day-notice.ts`), sent as the app's other
+  emails are, so it needs `EMAIL_SENDING=ses`. Their score decides. With nobody
+  chosen, a disagreement waits and the team's view says so.
+- **When it runs.** Every half hour on weekdays from 06:00 to 20:00, Belgrade
+  time. The first run makes the day's list, the others only fill gaps. The log
+  says `[review day]` with how many tasks were given out.
+- **How many.** Each person gets `stores_a_day` new stores (2 unless set in
+  `review_people`) every working day, on top of whatever they left unfinished,
+  which carries over. Ratings and settlements come on top of that.
+- **Between lists.** At a weekend, on a day off or before 06:00 no list is made,
+  and My day shows what is still unfinished from the last one. A review finished
+  then counts for the day it was finished.
+- **Earlier days.** My day lists the last 14 days: what each person finished,
+  what they left unfinished and the time they spent. People see their own;
+  those with `sees_team` see everyone's.
+- **Days off.** Weekends, 25 to 28 December 2026 and 1 to 4 January 2027, written
+  in `DAYS_OFF` (`web/src/server/review-day-store.ts`). Any other day off is
+  added there. My day does not know about one person's leave: set `active` to
+  false in `review_people` and what they had goes to others.
+- **Times.** Review times are deleted after 12 months, the decisions stay. This
+  runs only while `REVIEW_DAY` is `on`: after turning it off for good, delete
+  what is left in `review_time` by hand.
+
+## Block layout
+
+A block's layout is how it is arranged (image beside text, grid, steps), kept apart from its type, which says what it is for. The list is in `web/src/lib/layouts.ts`. A reviewer picks it right after the type when correcting a block.
+
+Off until both of these are done, in this order:
+
+1. Apply `platform/drizzle/0059_block_layout.sql` (one nullable column on `blocks`, two on `block_reviews`, a partial index and a column grant).
+2. Set `BLOCK_LAYOUT=on` for the web app.
+
+While the switch is off nothing reads or writes the new columns, so the code can be deployed first. Turning it off again hides the layout step and leaves what was saved in place.
+
+Not done yet: neither tagger suggests a layout, the wall cannot be filtered by one, and the public API and MCP do not send it. The two types that are really layouts ("image with text" and "video") are still in the type list; the picker puts them last and marks them.

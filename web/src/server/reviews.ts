@@ -2,14 +2,18 @@ import type postgres from "postgres";
 import { anyBlockJoins, blockColumns, LIVE, toBlock, UUID } from "@/server/blocks";
 import { database, limited, pgArray } from "@/server/db";
 import { contentChanged } from "@/server/content-version";
+import { LAYOUT, layoutColumns, layoutOn, proposed, recorded } from "@/server/layout";
+import { LAYOUT_KEYS, layoutLabel } from "@/lib/layouts";
+import { ALSO, alsoOn, asList, setAlso } from "@/server/also-types";
 import { BLOCK_TYPES, STYLE_TAGS } from "@/server/mcp/taxonomy";
 import {
   AGENT_MAY_HIDE, cleanRegions, cleanReview, hiddenReason, hideChecks, isIssue, isMachineReviewer, issueLabel, RULES_REVIEWER,
   markedLines, type CaptureKey, type ReviewAbout, type ReviewCheck, type ReviewRecord, type ReviewRegion, type ReviewStatus,
 } from "@/lib/review-rules";
-import type { QueueAges, QueueItem, QueueSource, RetakeWhen, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
+import type { AlikeGroup, AlikeTile, QueueAges, QueueItem, QueueSource, RetakeWhen, ReviewListItem, ReviewOutcome } from "@/lib/reviews";
 import { cleanRecipe, escalationNote, MAX_ATTEMPTS, recipeLine, RETAKE_RULES } from "@/lib/recipes";
 import { pageTries } from "@/server/retake-plan";
+import { alikeRun } from "@/lib/review-alike";
 import { retryFailed } from "@/server/retake-jobs";
 
 // Block reviews (migration 22): the one place a block is hidden from the wall or brought back by
@@ -43,7 +47,7 @@ export function reviewErrorResponse(error: unknown) {
 }
 
 /** What a retag may set: the tagger's own closed lists. */
-const TAG_LISTS = { types: BLOCK_TYPES as readonly string[], tags: STYLE_TAGS as readonly string[] };
+const TAG_LISTS = { types: BLOCK_TYPES as readonly string[], tags: STYLE_TAGS as readonly string[], layouts: LAYOUT_KEYS as readonly string[] };
 
 const iso = (d: unknown) => (d instanceof Date ? d.toISOString() : d == null ? null : String(d));
 const idOf = (by: Reviewer) => (by.kind === "person" ? by.id : null);
@@ -57,7 +61,7 @@ export function toReview(r: Record<string, unknown>): ReviewRecord {
     reviewer: { kind: r.reviewer_kind as "person" | "agent", label: r.reviewer_label as string },
     action: r.action as ReviewRecord["action"], issue: (r.issue as string | null) ?? null, score: (r.score as number | null) ?? null,
     comment: (r.comment as string | null) ?? null, proposedType: (r.proposed_type as string | null) ?? null,
-    proposedTags: Array.isArray(r.proposed_tags) ? (r.proposed_tags as string[]) : null, status: r.status as ReviewStatus,
+    proposedTags: Array.isArray(r.proposed_tags) ? (r.proposed_tags as string[]) : null, proposedLayout: (r.proposed_layout as string | null | undefined) ?? null, proposedAlso: asList(r.proposed_also), status: r.status as ReviewStatus,
     resolvedBy: (r.resolved_by as string | null) ?? null, resolvedAt: iso(r.resolved_at), // Stored as "Sent for a page retake instead." (feedback_log and the learner match on it); said of the block it was about.
     resolutionNote: (r.resolution_note as string | null)?.replace(/^Sent for a page retake instead\./, "Sent for a retake of this block instead.") ?? null,
     checks: Array.isArray(r.checks) ? (r.checks as ReviewCheck[]) : [], hid: Array.isArray(r.applied_blocks) ? r.applied_blocks.length : 0,
@@ -78,6 +82,10 @@ type Facts = {
   pageType: string;
   /** The tagger's or a reviewer's type (null when untagged), its style tags, and whose they are. */
   blockType: string | null; tags: string[]; tagSource: string;
+  /** How it is arranged (migration 0059); null when nobody has said, and while BLOCK_LAYOUT is off. */
+  layout: string | null;
+  /** Its also types (migration 0058); null while ALSO_TYPES is off. */
+  also: string[] | null;
 };
 
 /**
@@ -94,7 +102,7 @@ function pageHeightOf(full: unknown, cut: unknown): number | null {
 /** What the rules need to know about a block, read inside the transaction that will change it. Any capture's block: staff also review the ones still waiting in Incoming. */
 async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null> {
   const [r] = await tx`SELECT b.id, b.viewport, b.block_index, b.top, b.height, b.wall_hidden, coalesce(b.block_type, b.type_hint) AS type, ${SECTION(sql)} AS section,
-      p.url, p.type AS page_type, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source,
+      p.url, p.type AS page_type, s.id AS site_id, s.host, b.block_type, b.tags, b.tag_source, ${LAYOUT(tx)} AS layout, ${ALSO(tx, tx`b.id`)} AS also,
       (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS cut_height,
       (CASE WHEN b.viewport='mobile' THEN c.mobile ELSE c.desktop END)->>'fullHeight' AS full_height
     FROM ${anyBlockJoins(sql)} WHERE b.id=${blockId}`;
@@ -102,7 +110,7 @@ async function factsOf(sql: Sql, tx: Tx, blockId: string): Promise<Facts | null>
   const pageHeight = pageHeightOf(r.full_height, r.cut_height);
   return { id: r.id, viewport: r.viewport, index: r.block_index, top: r.top, height: r.height, hidden: r.wall_hidden, type: r.type, section: r.section,
     url: r.url, siteId: r.site_id, host: r.host, pageHeight, pageType: r.page_type as string,
-    blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source as string };
+    blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source as string, layout: (r.layout as string | null) ?? null, also: asList(r.also) };
 }
 
 const keyOf = (f: Facts): CaptureKey => ({ host: f.host, url: f.url, viewport: f.viewport, index: f.index, top: f.top, height: f.height, type: f.type });
@@ -136,15 +144,34 @@ async function applyHide(sql: Sql, tx: Tx, f: Facts, issue: string | null, comme
  * Set a block's type (and style tags, when given) by hand, and lock them: tag_source 'manual' keeps
  * both taggers off it from here on (migration 0023). Returns what it had before, for undo.
  */
-async function applyRetag(tx: Tx, f: Facts, type: string, tags: string[] | null) {
-  await tx`UPDATE blocks SET block_type=${type}, tags=${pgArray(tags ?? f.tags)}::text[], tag_source='manual', tag_locked_at=now(), updated_at=now() WHERE id=${f.id}`;
+async function applyRetag(tx: Tx, f: Facts, type: string, tags: string[] | null, layout?: string | null, also: string[] | null = null) {
+  // The layout too (migration 0059), when one was given and it is not the one the block has.
+  const layoutChanged = layoutOn() && layout !== undefined && layout !== f.layout;
+  await tx`UPDATE blocks SET block_type=${type}, tags=${pgArray(tags ?? f.tags)}::text[], tag_source='manual', tag_locked_at=now(), updated_at=now()${layoutChanged ? tx`, layout=${layout ?? null}` : tx``} WHERE id=${f.id}`;
+  // Its also types (migration 0058): the ones given, or the ones it had. Never the main type, which may have just become one of them.
+  const had = f.also ?? [];
+  const now = f.also ? (also ?? had).filter((t) => t !== type) : [];
+  const alsoChanged = f.also !== null && (now.length !== had.length || now.some((t, i) => t !== had[i]));
+  if (alsoChanged) await setAlso(tx, f.id, now);
   return {
-    note: f.type === type ? `Type confirmed as ${type}, and kept from the tagger.` : `Type set to ${type} (was ${f.type}).`,
-    previous: { type: f.blockType, tags: f.tags, source: f.tagSource },
+    note: (f.type === type ? `Type confirmed as ${type}, and kept from the tagger.` : `Type set to ${type} (was ${f.type}).`)
+      + (layoutChanged ? (layout ? ` Layout set to ${layoutLabel(layout).toLowerCase()}.` : " Layout cleared.") : "")
+      + (alsoChanged ? (now.length ? ` Also: ${now.join(", ")}.` : " No other type any more.") : ""),
+    previous: { type: f.blockType, tags: f.tags, source: f.tagSource, layout: f.layout, also: f.also },
+    // What the review record keeps: null when the layout was not touched.
+    layout: recorded(layoutChanged, layout ?? null),
+    // What the review record keeps: null when the also types were not touched.
+    also: alsoChanged ? now : null,
     // The wall groups and filters by type: only a changed one needs its set rebuilt.
-    changed: f.blockType !== type,
+    changed: f.blockType !== type || alsoChanged,
   };
 }
+
+/** The also-type columns of a review (migration 0058), or nothing while the switch is off: the columns may not exist yet. */
+const alsoColumns = (sql: Sql, proposed: string[] | null, previous: string[] | null | undefined) => {
+  const list = (v: string[] | null | undefined) => (v ? sql`${pgArray(v)}::text[]` : sql`NULL::text[]`);
+  return alsoOn() ? { names: sql`, proposed_also, previous_also`, values: sql`, ${list(proposed)}, ${list(previous)}`, set: sql`, proposed_also=${list(proposed)}, previous_also=${list(previous)}` } : { names: sql``, values: sql``, set: sql`` };
+};
 
 /** Bring blocks back to the wall, and close the hide reviews that have nothing left hidden. */
 async function bringBack(tx: Tx, ids: string[], by: Reviewer): Promise<string[]> {
@@ -219,6 +246,30 @@ export function retakeWhenOf(input: Record<string, unknown>): RetakeWhen {
 const wallChanged = contentChanged;
 
 /**
+ * The blocks of a block's page that may be kept with it in one go (lib/review-alike.ts): the same section type in an
+ * unbroken run around it, about its height, on the wall, with nothing waiting on them and no standing review by this
+ * person. Empty when the block itself is hidden or has a flag waiting: that one is decided on its own.
+ */
+export async function alikeOf(db: Sql | Tx, me: string, blockId: string): Promise<AlikeGroup> {
+  if (!UUID.test(blockId)) return { type: "", blocks: [] };
+  const rows = await db`SELECT x.id, x.thumbnail_key, x.image_key, x.width, x.height, x.background, x.wall_hidden, coalesce(x.block_type, x.type_hint) AS type,
+      regexp_replace(coalesce(x.block_type, x.type_hint), '-part$', '') AS section,
+      EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id AND r.status IN ('open', 'needs_person')) AS waiting,
+      EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id AND r.reviewer_kind='agent' AND r.score=3 AND r.status<>'rejected'
+        AND NOT EXISTS (SELECT 1 FROM block_reviews h WHERE h.block_id=r.block_id AND h.reviewer_kind='person' AND h.created_at>r.created_at)) AS unsure,
+      EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=x.id AND r.reviewer_id=${me} AND r.status='applied') AS mine
+    FROM blocks b JOIN blocks x ON x.capture_id=b.capture_id AND x.viewport=b.viewport WHERE b.id=${blockId} ORDER BY x.block_index`;
+  const source = rows.find((r) => r.id === blockId);
+  // A block the crawler gave no name ("unknown") has no type to share: two of them next to each other need not be the same thing.
+  if (!source || source.wall_hidden || source.waiting || source.section === "unknown") return { type: (source?.type as string | undefined) ?? "", blocks: [] };
+  const ids = new Set(alikeRun(rows.map((r) => ({ id: r.id as string, section: r.section as string, height: r.height as number, free: !r.wall_hidden && !r.waiting && !r.unsure && !r.mine })), blockId));
+  const blocks = rows.flatMap((r, i): AlikeTile[] => (ids.has(r.id as string)
+    ? [{ id: r.id as string, thumb: (r.thumbnail_key as string | null) ?? null, src: (r.image_key as string | null) ?? "", w: r.width as number, h: r.height as number, bg: r.background as string, type: r.type as string, at: i + 1 }]
+    : []));
+  return { type: source.section as string, blocks };
+}
+
+/**
  * A new review of a block. `apply: false` only records a hide as a flag for someone to decide;
  * otherwise a hide is done at once (it is reversible), a keep brings a hidden block back, and a
  * retake waits for the crawler.
@@ -246,22 +297,26 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       if (waiting) return { review: toReview(waiting), retake: null, hidden: f.hidden, changed: false };
     }
     // `rules`: the status is the retake rules' doing, not the reviewer's (a page whose tries ran out).
-    const insert = async (v: { scope: string; status: ReviewStatus; note: string | null; checks: ReviewCheck[]; ids: string[]; previous?: { type: string | null; tags: string[]; source: string }; rules?: boolean }) => {
+    const insert = async (v: { scope: string; status: ReviewStatus; note: string | null; checks: ReviewCheck[]; ids: string[]; previous?: { type: string | null; tags: string[]; source: string; layout?: string | null; also?: string[] | null }; layout?: string | null; also?: string[] | null; rules?: boolean }) => {
       const done = v.status !== "open";
+      // Applied: what it set. Waiting: what it proposes.
+      const lay = layoutColumns(sql, v.layout !== undefined ? v.layout : recorded(clean.layout !== undefined, clean.layout ?? null), v.previous?.layout);
+      const als = alsoColumns(sql, v.also !== undefined ? v.also : clean.also, v.previous?.also);
+      const more = { names: sql`${lay.names}${als.names}`, values: sql`${lay.values}${als.values}` };
       const [row] = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, reviewer_kind, reviewer_id, reviewer_label, action, issue, comment,
-          status, resolved_by, resolved_by_id, resolved_at, resolution_note, checks, applied_blocks, regions, proposed_type, proposed_tags, previous_type, previous_tags, previous_source, retake_later)
+          status, resolved_by, resolved_by_id, resolved_at, resolution_note, checks, applied_blocks, regions, proposed_type, proposed_tags, previous_type, previous_tags, previous_source, retake_later${more.names})
         VALUES (${f.id}, ${json(key)}, ${v.scope}, 'block', ${by.kind}, ${idOf(by)}, ${by.label}, ${clean.action}, ${clean.issue}, ${clean.comment},
           ${v.status}, ${done ? (v.rules ? RETAKE_RULES : by.label) : null}, ${done && !v.rules ? idOf(by) : null}, ${done ? sql`now()` : null}, ${v.note}, ${json(v.checks)}, ${pgArray(v.ids)}::uuid[], ${json(clean.regions)},
           ${clean.type}, ${clean.tags ? sql`${pgArray(clean.tags)}::text[]` : null},
           ${v.previous?.type ?? null}, ${v.previous ? sql`${pgArray(v.previous.tags)}::text[]` : null}, ${v.previous?.source ?? null},
-          ${clean.action === "retake" && v.status === "open" && when === "later"})
+          ${clean.action === "retake" && v.status === "open" && when === "later"}${more.values})
         RETURNING *`;
       return toReview(row);
     };
 
     if (clean.action === "retag" && apply) {
-      const done = await applyRetag(tx, f, clean.type!, clean.tags);
-      const review = await insert({ scope: "block", status: "applied", note: done.note, checks: [], ids: [f.id], previous: done.previous });
+      const done = await applyRetag(tx, f, clean.type!, clean.tags, clean.layout, clean.also);
+      const review = await insert({ scope: "block", status: "applied", note: done.note, checks: [], ids: [f.id], previous: done.previous, layout: done.layout, also: done.also });
       return { review, retake: null, hidden: f.hidden, changed: done.changed };
     }
 
@@ -276,9 +331,24 @@ export async function createReview(by: Reviewer, input: Record<string, unknown>)
       return { review, retake, hidden: true, changed: done.ids.length > 0 };
     }
     if (clean.action === "keep") {
+      // Kept with the blocks like it on its page (alikeOf): a person's only, and only the ones the rule allows right now.
+      const me = idOf(by);
+      const also = me && Array.isArray(input.alike) ? [...new Set(input.alike.filter((id): id is string => typeof id === "string" && UUID.test(id) && id !== f.id))] : [];
+      if (also.length) {
+        const allowed = new Set((await alikeOf(tx, me!, f.id)).blocks.map((b) => b.id));
+        if (!also.every((id) => allowed.has(id))) throw new ReviewError("Some of these blocks were reviewed or changed in the meantime. Look at the list again.", 409, "ALIKE_CHANGED");
+      }
       const back = f.hidden ? await bringBack(tx, [f.id], by) : [];
-      const review = await insert({ scope: "block", status: "applied", note: back.length ? "Brought back to the wall." : "Kept on the wall.", checks: [], ids: back });
-      return { review, retake: null, hidden: false, changed: back.length > 0 };
+      const review = await insert({ scope: "block", status: "applied", checks: [], ids: back,
+        note: back.length ? "Brought back to the wall." : also.length ? `Kept on the wall, with ${also.length} more ${f.section} block${also.length === 1 ? "" : "s"} like it on its page.` : "Kept on the wall." });
+      if (!also.length) return { review, retake: null, hidden: false, changed: back.length > 0 };
+      // Each is a review of its own block, marked as a copy by its parent: one judgment, not one per block (the learner skips them).
+      const copies = await tx`INSERT INTO block_reviews (block_id, capture_key, scope, about, parent_id, reviewer_kind, reviewer_id, reviewer_label, action, status, resolved_by, resolved_by_id, resolved_at, resolution_note)
+        SELECT b.id, jsonb_build_object('host', s.host, 'url', p.url, 'viewport', b.viewport, 'index', b.block_index, 'top', b.top, 'height', b.height, 'type', coalesce(b.block_type, b.type_hint)),
+          'block', 'block', ${review.id}::uuid, 'person', ${me}::uuid, ${by.label}::text, 'keep', 'applied', ${by.label}::text, ${me}::uuid, now(),
+          ${`Kept on the wall: the same decision as the ${f.section} block ${f.top}px down its page, which ${by.label} reviewed.`}::text
+        FROM ${anyBlockJoins(sql)} WHERE b.id=ANY(${pgArray(also)}::uuid[]) RETURNING block_id`;
+      return { review, retake: null, hidden: false, changed: back.length > 0, copies: copies.map((r) => r.block_id as string) };
     }
     // A hide or a retag recorded as a flag, or a page retake: all wait. A retake of a page its retakes did not fix
     // MAX_ATTEMPTS times waits for a person instead of the crawler (migration 0030, lib/recipes.ts).
@@ -316,6 +386,7 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
   const withRegions = marked.length ? sql`, regions=${json(marked)}` : sql``;
   const when = retakeWhenOf(input);
   if (decision === "retake" && when === "none") throw new ReviewError('A retake cannot be "none": say now or later.', 400, "BAD_REQUEST");
+  let undoneCopies: string[] = [];
   const outcome = await sql.begin(async (tx): Promise<ReviewOutcome> => {
     const [row] = await tx`SELECT * FROM block_reviews WHERE id=${id} FOR UPDATE`;
     if (!row) throw new ReviewError("Review not found", 404, "NOT_FOUND");
@@ -335,6 +406,10 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       // A retake this review opened goes with it.
       await tx`UPDATE block_reviews SET status='rejected', resolution_note='Undone with the review that opened it.', updated_at=now()
         WHERE parent_id=${id} AND action='retake' AND status IN ('open', 'needs_person')`;
+      // So do the copies of a Keep made for the blocks like it.
+      const copies = await tx`UPDATE block_reviews SET status='rejected', resolution_note=${`Undone by ${by.label}, with the review it was copied from.`}, updated_at=now()
+        WHERE parent_id=${id} AND action='keep' AND status='applied' RETURNING block_id`;
+      undoneCopies = copies.map((r) => r.block_id as string);
       // "One more try" taken back. Sending it back is the one decision that leaves a retake open, so a retake undone to
       // waiting from open waits for a person again, as before (with the retake rules' note when its page's tries ran out).
       if (row.action === "retake" && row.status === "open" && to === "open") {
@@ -356,8 +431,10 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
         // Back to the type, the tags and the owner (the tagger, or an earlier correction) it had before.
         const source = (row.previous_source as string | null) ?? "ai";
         await tx`UPDATE blocks SET block_type=${(row.previous_type as string | null) ?? null}, tags=${pgArray((row.previous_tags as string[] | null) ?? [])}::text[],
-            tag_source=${source}, tag_locked_at=${source === "manual" ? sql`tag_locked_at` : null}, updated_at=now()
+            tag_source=${source}, tag_locked_at=${source === "manual" ? sql`tag_locked_at` : null}, updated_at=now()${layoutOn() && row.proposed_layout != null ? sql`, layout=${(row.previous_layout as string | null) ?? null}` : sql``}
           WHERE id=ANY(${pgArray(applied)}::uuid[])`;
+        // And to the also types it had, when this retag changed them.
+        if (alsoOn() && asList(row.proposed_also)) for (const id of applied) await setAlso(tx, id, asList(row.previous_also) ?? []);
         const review = await close(to, undone, sql`, applied_blocks='{}'`);
         return { review, retake: null, hidden: await hiddenNow(), changed: true };
       }
@@ -423,12 +500,12 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
       const f = blockId ? await factsOf(sql, tx, blockId) : null;
       if (!f) throw new ReviewError("The block was replaced by a newer capture.", 409, "BLOCK_GONE");
       // The decider's own pick, or what the flag proposed.
-      const clean = cleanReview({ action: "retag", type: input.type ?? row.proposed_type, tags: input.tags ?? row.proposed_tags ?? undefined, issue: row.issue }, TAG_LISTS);
+      const clean = cleanReview({ action: "retag", type: input.type ?? row.proposed_type, tags: input.tags ?? row.proposed_tags ?? undefined, layout: input.layout !== undefined ? input.layout : proposed(row.proposed_layout), also: input.also ?? row.proposed_also ?? undefined, issue: row.issue }, TAG_LISTS);
       if ("error" in clean) throw new ReviewError(clean.error, 400, "BAD_REQUEST");
-      const done = await applyRetag(tx, f, clean.type!, clean.tags);
+      const done = await applyRetag(tx, f, clean.type!, clean.tags, clean.layout, clean.also);
       const review = await close("applied", note ? `${done.note} ${note}` : done.note,
         sql`, action='retag', issue=${clean.issue}, scope='block', proposed_type=${clean.type}, proposed_tags=${clean.tags ? sql`${pgArray(clean.tags)}::text[]` : null},
-          previous_type=${done.previous.type}, previous_tags=${pgArray(done.previous.tags)}::text[], previous_source=${done.previous.source}, applied_blocks=${pgArray([f.id])}::uuid[] ${withRegions}`);
+          previous_type=${done.previous.type}, previous_tags=${pgArray(done.previous.tags)}::text[], previous_source=${done.previous.source}, applied_blocks=${pgArray([f.id])}::uuid[] ${layoutColumns(sql, done.layout, done.previous.layout).set} ${alsoColumns(sql, done.also, done.previous.also).set} ${withRegions}`);
       return { review, retake: null, hidden: f.hidden, changed: done.changed };
     }
     if (decision === "keep") {
@@ -462,7 +539,7 @@ export async function decideReview(by: Reviewer, id: string, input: Record<strin
     throw new ReviewError("decision must be hide, keep, retake, retag, needs_person, detail or undo", 400, "BAD_REQUEST");
   });
   if (outcome.changed) wallChanged(sql);
-  return outcome;
+  return undoneCopies.length ? { ...outcome, copies: undoneCopies } : outcome;
 }
 
 const STATUSES: readonly string[] = ["open", "applied", "rejected", "needs_person"];
@@ -490,12 +567,16 @@ export async function listReviews(q: { reviewerId?: string; blockId?: string; st
 }
 
 /** A block as the flag panel needs it: hidden from the wall or not, its type and style tags, and whose those are. Null when there is no such block. */
-export async function blockState(blockId: string): Promise<{ hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual" } | null> {
+export async function blockState(blockId: string): Promise<{ hidden: boolean; reason: string | null; type: string; blockType: string | null; tags: string[]; tagSource: "ai" | "manual"; layout?: string | null; alsoTypes?: string[] } | null> {
   if (!UUID.test(blockId)) return null;
-  const [r] = await database()`SELECT wall_hidden, wall_hidden_reason, block_type, type_hint, tags, tag_source FROM blocks WHERE id=${blockId}`;
+  const sql = database();
+  const [r] = await sql`SELECT wall_hidden, wall_hidden_reason, block_type, type_hint, tags, tag_source, ${LAYOUT(sql, "blocks")} AS layout, ${ALSO(sql, sql`blocks.id`)} AS also FROM blocks WHERE id=${blockId}`;
   return r ? {
     hidden: r.wall_hidden === true, reason: (r.wall_hidden_reason as string | null) ?? null, type: (r.block_type as string | null) ?? (r.type_hint as string),
     blockType: (r.block_type as string | null) ?? null, tags: (r.tags as string[] | null) ?? [], tagSource: r.tag_source === "manual" ? "manual" : "ai",
+    // Sent only while BLOCK_LAYOUT is on: its absence tells the screen not to offer the layout step.
+    ...(layoutOn() && { layout: (r.layout as string | null) ?? null }),
+    ...(asList(r.also) && { alsoTypes: asList(r.also)! }),
   } : null;
 }
 
@@ -641,7 +722,7 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
       WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND ${side === "above" ? sql`x.block_index < b.block_index ORDER BY x.block_index DESC` : sql`x.block_index > b.block_index ORDER BY x.block_index`}
       LIMIT 1) ${sql(side)} ON true`;
   const [rows, history] = await Promise.all([
-    sql`SELECT ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, b.tags, b.tag_source, c.captured_at,
+    sql`SELECT ${blockColumns(sql)}, b.top, b.wall_hidden, b.wall_hidden_reason, coalesce(b.block_type, b.type_hint) AS type, b.tags, b.tag_source, ${LAYOUT(sql)} AS layout, ${ALSO(sql, sql`b.id`)} AS also, c.captured_at,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS page_blocks,
         (SELECT count(*)::int FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport AND x.block_index<=b.block_index) AS page_at,
         (SELECT max(x.top + x.height) FROM blocks x WHERE x.capture_id=b.capture_id AND x.viewport=b.viewport) AS page_cut,
@@ -670,6 +751,8 @@ export async function reviewQueue(q: QueueQuery): Promise<{ items: QueueItem[]; 
       blockType: (r.block_type as string | null) ?? null,
       tags: (r.tags as string[] | null) ?? [],
       tagSource: r.tag_source === "manual" ? "manual" : "ai",
+      ...(layoutOn() && { layout: (r.layout as string | null) ?? null }),
+      ...(asList(r.also) && { alsoTypes: asList(r.also)! }),
       hidden: r.wall_hidden === true,
       hiddenReason: (r.wall_hidden_reason as string | null) ?? null,
       capturedAt: iso(r.captured_at),

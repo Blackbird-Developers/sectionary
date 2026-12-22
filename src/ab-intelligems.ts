@@ -129,6 +129,9 @@ const MATCH: Record<string, string> = {
   contains: 'contains', startswith: 'starts-with', endswith: 'ends-with',
   matchesregex: 'matches', regex: 'matches', notequals: 'not-equals', doesnotequal: 'not-equals',
   notcontains: 'not-contains', doesnotcontain: 'not-contains',
+  // Gruns' menu test, 16 Dec 2026: every page but those under /a/.
+  notstartswith: 'not-starts-with', doesnotstartwith: 'not-starts-with',
+  notendswith: 'not-ends-with', doesnotendwith: 'not-ends-with',
 };
 const matchWord = (filter: unknown) => MATCH[(str(filter) ?? 'equals').toLowerCase().replace(/[^a-z]/g, '')] ?? (str(filter) ?? 'equals');
 

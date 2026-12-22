@@ -55,5 +55,10 @@
     "@types/node": "^24.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
+  },
+  "overrides": {
+    "cheerio": {
+      "parse5": "^8.1.1"
+    }
   }
 }

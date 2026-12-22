@@ -4,12 +4,16 @@
 library of real website and online-store designs, built by Blackbird.
 
 **What it does.** It visits public pages of online stores the way a browser
-does, once, and takes screenshots of those pages, plus short silent screen
+does and takes screenshots of those pages, plus short silent screen
 recordings of the sections that move (slideshows, videos, scrolling text), so
 designers can study how stores are built. It captures a few pages per store (home,
 one or two collections, one or two products, and a page where a new A/B test
 runs) at desktop and phone width, no
-more than one page per second, and identifies itself in every request as
+more than one page per second. A capture loads each page once at each
+width, apart from the A/B test visits below. We may capture a store again
+later, to keep the library current. We may also check a store's public home page
+weekly to track changes in its content and design. If a check fails, we may
+retry it. It identifies itself in every request as
 `SectionaryBot/<version>` with a link to this page.
 
 When our staff find a store's pages too few, it may take up to ten more in one
@@ -51,14 +55,21 @@ tool turned off, within the same eight visits. On every page it opens, it
 blocks that tool's tracking, so it is not counted as a visitor.
 
 **What it does not do.** It never signs in, never goes to checkout or places an
-order, never enters any details, never captures account, checkout or search pages, never
-collects personal data, and never copies your code, images or files. Recordings
+order, never enters any details, never captures account, checkout or search pages, and never copies your code, images or files. Recordings
 are made by our own browser as it shows the page; your video files are never
-downloaded. The only things stored are our own screenshots and short screen
-recordings, plus public facts about the page (its address, the platform it runs
+downloaded. What we store is our own screenshots and short screen
+recordings, the text the page shows (so a section can be found by its words),
+and public facts about the page (its address, title and description, the platform it runs
 on, the apps it loads, the A/B tests it runs) and, for our staff only, the
 testing tool's configuration those tests are read from, with any keys or tokens
 removed.
+
+It is not looking for people, but a public page can show some, such as
+reviewers. In the review, testimonial and customer gallery sections it
+recognises, it blurs names, faces and social handles before it takes a picture,
+and we keep a short note on the layout instead of the section's text. The blur
+can miss some, and a review's words can still be read in the picture. More in
+our privacy policy (/privacy).
 
 **It respects robots.txt.** Add this to yours and it will stop:
 
@@ -68,9 +79,9 @@ Disallow: /
 ```
 
 **Opt out or ask for removal.** Send the store address to [contact address,
-set when the domain is bought] or use the form on this page. We add the store
+set in NEXT_PUBLIC_CONTACT_EMAIL]. We add the store
 to a block list our crawler checks before every run and remove its screenshots,
-recordings and A/B test records within 48 hours.
+recordings, stored text and A/B test records within 48 hours.
 
 **Attribution.** Every screenshot and recording in Blimp names the store and
 links to the page it came from.

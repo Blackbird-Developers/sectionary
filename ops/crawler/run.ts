@@ -1,7 +1,7 @@
 // The crawler's commands in AWS (docs/CRAWLER-AWS.md): what the sectionary-crawler image (ops/crawler/Dockerfile)
 // runs. It takes a command as it goes after `npm run` on a computer, such as `crawl --report` or `import ../data`, and
 // runs it as npm would, in the folder npm would: the repository, or platform/ for the platform commands the capture
-// lane uses (import, retakes, recipes, the instant retakes' retake-run and retake-dispatch, and the A/B tests pass's ab-library, ab-import, ab-report and ab-describe, ab-asked for the answers ab-capture --asked reads, ab-broken for Blimp's answers from what ab-capture found, ab-outcomes for how each run went for an answer, and name-pages for what a new page is called). Commands joined
+// lane uses (import, retakes, recipes, the instant retakes' retake-run and retake-dispatch, and the A/B tests pass's ab-library, ab-import, ab-report and ab-describe, ab-asked for the answers ab-capture --asked reads, ab-broken for Blimp's answers from what ab-capture found, ab-outcomes for how each run went for an answer, ab-run, which does all of that for the answers queued, and name-pages for what a new page is called). Commands joined
 // by && run one after another, as in a shell, and the first that fails ends the run with its exit code.
 //
 //   node --import tsx ops/crawler/run.ts crawl --report
@@ -32,12 +32,14 @@ export const REPO = path.resolve(import.meta.dirname, "../..");
  * the A/B tests pass's (README, "The A/B tests pass"): the stores it visits, the import and report of what it saw, and
  * what each version does in plain words (ab-describe, docs/CONTRACTS.md); the "Can picture" answers that ab-capture
  * --asked pictures (ab-asked, docs/AB-PINNING.md); Blimp's own answer for the tests ab-capture found cannot show
- * (ab-broken, docs/AB-PINNING.md); how each run went for an answer (ab-outcomes, docs/AB-PINNING.md); what a page is called, when its address and title
- * do not say (name-pages, web/src/lib/page-names.ts); and the instant
- * retakes' run and dispatcher
- * (docs/CRAWLER-AWS.md, "Instant retakes").
+ * (ab-broken, docs/AB-PINNING.md); how each run went for an answer (ab-outcomes, docs/AB-PINNING.md); the run that
+ * does all of that for the answers the review queues (ab-run, docs/CRAWLER-AWS.md, "A/B pictures"); what a page is
+ * called, when its address and title do not say (name-pages, web/src/lib/page-names.ts); the instant retakes' run
+ * and dispatcher (docs/CRAWLER-AWS.md, "Instant retakes"); and the two taggers, which need the database and, for
+ * tag-blocks, Claude's key, and so run here where both are (rule-tag is free; tag-blocks costs money and stops at its
+ * own cap, platform/src/tagger.ts: `tag-blocks submit --dry-run` prints the price and sends nothing).
  */
-export const PLATFORM_COMMANDS: readonly string[] = ["import", "retakes", "recipes", "ab-library", "ab-import", "ab-report", "ab-describe", "ab-asked", "ab-broken", "ab-outcomes", "name-pages", "retake-run", "retake-dispatch"];
+export const PLATFORM_COMMANDS: readonly string[] = ["import", "retakes", "recipes", "ab-library", "ab-import", "ab-report", "ab-describe", "ab-asked", "ab-broken", "ab-outcomes", "ab-run", "name-pages", "retake-run", "retake-dispatch", "tag-blocks", "rule-tag"];
 
 /** The repository's scripts that have no place in a task, and why. */
 export const NOT_IN_AWS: Readonly<Record<string, string>> = {

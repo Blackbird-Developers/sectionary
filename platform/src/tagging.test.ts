@@ -31,7 +31,7 @@ test("the taxonomy is PLAN.md section 8, all of it", () => {
   const items = (label: string) => section.split(`${label}:`)[1].split(/\n\n/)[0].replace(/\([^)]*\)/g, "").replace(/\.\s*$/, "").split(",").map((s) => s.trim()).filter(Boolean);
   assert.equal(Object.keys(GLOBAL_BLOCK_TYPES).length, items("Global").length);
   assert.equal(Object.keys(ECOMMERCE_BLOCK_TYPES).length, items("E-commerce").length);
-  assert.equal(BLOCK_TYPES.length, 47);
+  assert.equal(BLOCK_TYPES.length, 52);
   assert.deepEqual([...STYLE_TAGS], items("Style"));
 });
 
@@ -107,7 +107,7 @@ test("a request carries the screenshot, the cached system prompt and the taxonom
   assert.deepEqual((content[0] as Anthropic.Messages.ImageBlockParam).source, { type: "base64", media_type: "image/webp", data: "UklGRg==" });
   assert.match((content[1] as Anthropic.Messages.TextBlockParam).text, /Theme section hint: main-product/);
   const schema = sonnet.params.output_config?.format?.schema as { properties: { block_type: { enum: string[] } } };
-  assert.equal(schema.properties.block_type.enum.length, 47);
+  assert.equal(schema.properties.block_type.enum.length, 52);
   assert.equal("thinking" in buildRequest(block, image, "claude-haiku-4-5", {}).params, false);
   assert.deepEqual(buildRequest(block, image, "claude-haiku-5-5", {}).params.thinking, { type: "disabled" });
 });

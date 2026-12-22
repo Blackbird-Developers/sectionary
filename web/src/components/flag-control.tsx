@@ -9,12 +9,16 @@ import { Dialog } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useIsStaff } from "@/lib/account";
 import { labelFor, typeOf, type Block } from "@/lib/blocks";
+import LayoutChoice from "@/components/layout-choice";
+import { layoutToStartFrom } from "@/lib/layouts";
+
 import { actionLabel, elementIssueLabel, elementLabel, ISSUES, issueLabel, PAGE_ISSUES, retakeOpened, saidIssue, STATUS_LABEL, type Issue, type ReviewCheck, type ReviewRecord } from "@/lib/review-rules";
 import { flaggedSnapshot, loadFlagged, reviewApi, ReviewApiError, setFlagged, setKnownType, subscribeFlagged, type BlockState, type RetakeWhen, type ReviewOutcome } from "@/lib/reviews";
 import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
 import { autoRetakeReason, retakeWhenStep } from "@/components/retake-when";
 import { pokeLaterRetakes, waitingPageHref } from "@/components/later-retakes";
 import { AboutBadge, ReviewingAbout } from "@/components/review-about";
+import { CurrentType, typeSetBy, type TypeNow } from "@/components/current-type";
 
 /** The type picker, with the tagger's whole list of block types: fetched only when a reviewer corrects a type. */
 export const RetagPicker = lazy(() => import("@/components/retag-picker"));
@@ -236,7 +240,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
   // The page's height, for the rule that a block over half its page retakes the page (null until known).
   const [pageHeight, setPageHeight] = useState<number | null>(null);
   const [kind, setKind] = useState<FlagKind | null>(null);
-  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; apply: boolean } | null>(null);
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null; also: string[] | undefined; apply: boolean } | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [comment, setComment] = useState("");
   const [section, setSection] = useState(false);
@@ -338,6 +342,8 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
   const askWhen = (kind === "hide" && autoRetake !== null) || kind === "retake";
   // The section a whole-store hide covers is the block's type as the server has it now.
   const typeLabel = labelFor(state?.type ?? typeOf(block));
+  // What the type is now, said in the panel and again in the picker: the crawler's name for the block is a hint, not a type.
+  const typeNow: TypeNow | null = state && { blockType: state.blockType, typeHint: block.typeHint, tagSource: state.tagSource, setBy: typeSetBy(state.items.map((i) => i.review), state.blockType) };
 
   const missing: string | null =
     !kind ? "choose what to do with the block (step 1)."
@@ -363,12 +369,12 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
     if (kind === "retake")
       return run(() => (waiting ? reviewApi.decide(waiting.id, { decision: "retake", issue: issue ?? undefined, note, retake }) : reviewApi.create({ blockId: block.id, action: "retake", issue, comment: note, retake })), to);
     if (kind === "retag" && newType) {
-      const { type, tags, apply } = newType;
+      const { type, tags, layout, also, apply } = newType;
       return run(
         () =>
           waiting && apply
-            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, note })
-            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, apply }),
+            ? reviewApi.decide(waiting.id, { decision: "retag", type, tags, layout, also, note })
+            : reviewApi.create({ blockId: block.id, action: "retag", type, tags, layout, also, issue: issue ?? undefined, comment: note, apply }),
         waiting && apply ? "open" : "rejected",
       );
     }
@@ -382,7 +388,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
     kind === "hide" ? (confirm ? "Hide it anyway" : section ? `Hide every ${typeLabel.toLowerCase()} block`
       : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
     : kind === "retake" ? (when === "later" ? "Retake this block later" : "Retake this block now")
-    : kind === "retag" ? (newType ? (newType.apply ? `Set the type to ${labelFor(newType.type)}` : `Suggest ${labelFor(newType.type)}`) : "Correct the type")
+    : kind === "retag" ? (newType ? (newType.apply ? `${newType.type === state?.blockType ? "Keep the type as" : "Set the type to"} ${labelFor(newType.type)}` : `Suggest ${labelFor(newType.type)}`) : "Correct the type")
     : kind === "flag" ? (waiting ? "Save to the flag" : "Flag it for the queue")
     : "Submit";
 
@@ -414,22 +420,37 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
               state: newType ? "done" : "needed",
               hint: newType ? null : "Type to search, then press the type (or Enter).",
               body: newType ? (
+                <div className="flex flex-col gap-3">
                 <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
                   <span>
-                    {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>
+                    {newType.apply ? "New type" : "Suggested type"}: <span className="font-semibold">{labelFor(newType.type)}</span>{" "}
+                    <span className="text-muted-foreground">{state.blockType === newType.type ? "(the same as now)" : state.blockType ? `(was ${labelFor(state.blockType)})` : "(no type before)"}</span>
+                    {(newType.also ?? (state.alsoTypes ?? []).filter((t) => t !== newType.type)).length > 0 && <span className="text-muted-foreground"> · also {(newType.also ?? (state.alsoTypes ?? []).filter((t) => t !== newType.type)).map(labelFor).join(", ")}</span>}
                   </span>
                   <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                     Change
                   </button>
                 </p>
+                {state.layout !== undefined && (
+                  <LayoutChoice
+                    value={newType.layout !== undefined ? newType.layout : layoutToStartFrom(waiting?.proposedLayout, state.layout) ?? null}
+                    onChange={(layout) => setNewType({ ...newType, layout })}
+                    disabled={busy}
+                  />
+                )}
+                </div>
               ) : (
                 <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
                   <RetagPicker
-                    current={waiting?.proposedType ?? state.blockType}
+                    now={typeNow!}
+                    suggested={waiting?.proposedType ?? null}
+                    pageType={block.pageType}
                     tags={waiting?.proposedTags ?? state.tags}
+                    layout={layoutToStartFrom(waiting?.proposedLayout, state.layout)}
+                    also={state.alsoTypes && (waiting?.proposedAlso ?? state.alsoTypes)}
                     busy={busy}
-                    onPick={(type, tags) => setNewType({ type, tags, apply: true })}
-                    onSuggest={waiting ? undefined : (type, tags) => setNewType({ type, tags, apply: false })}
+                    onPick={(type, tags, layout, also) => setNewType({ type, tags, layout, also, apply: true })}
+                    onSuggest={waiting ? undefined : (type, tags, layout, also) => setNewType({ type, tags, layout, also, apply: false })}
                     onCancel={() => setKind(null)}
                   />
                 </Suspense>
@@ -508,7 +529,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
           <p className={cn("font-heading font-semibold", popup ? "text-[17px] tracking-[-0.01em]" : "text-[14px]")}>Review this block</p>
           {popup && (
             <p className="mt-0.5 truncate text-[12px] text-muted-foreground">
-              {typeLabel} · {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
+              {block.host} · {block.viewport === "mobile" ? "Mobile" : "Web"}
             </p>
           )}
         </div>
@@ -549,12 +570,7 @@ function FlagPanel({ block, press, popup, inPageReview }: { block: Block; press:
         </div>
       )}
 
-      {state && (
-        <p className="mt-2 text-[12px] text-muted-foreground">
-          Type: <span className="font-medium text-foreground">{labelFor(state.type)}</span>
-          {state.tagSource === "manual" ? " · set by hand, kept from the tagger" : state.blockType ? " · from the tagger" : " · not tagged yet, named at capture"}
-        </p>
-      )}
+      {typeNow && <CurrentType now={typeNow} className="mt-2 text-[12px]" />}
 
       {done && (
         <div className="mt-3 flex items-start gap-2">

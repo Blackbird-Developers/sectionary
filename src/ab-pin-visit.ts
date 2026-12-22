@@ -50,14 +50,14 @@ import type { ReportSeen, TestReports } from './ab-guard.js';
 import { PIN_PREVIEW_PARAM, PIN_VERSION_PARAM, PREVIEW_WIDGET_SELECTORS } from './ab-tools.js';
 import {
   AB_PIN_LIMITS, BAR_CANDIDATES, BAR_SCAN, PIN_STOPPED, barCandidates, barLine, reportsLine, chooseChanged, holdsHint, lookKey, matchBlocks, otherHints, pinnableHere, pinSupport, pinUrl, previewWidget, readLooks, samePage, testHints, unknownBar, widgetCss,
-  reportsCheck, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
+  reportsCheck, hasHints, readAimed, usedHints, type BarCandidate, type BlockLook, type BlockPlace, type Hints, type PinRun,
 } from './ab-pin.js';
 import { PIXEL_LIMITS, choosePictured, pictureDiff, pixelRow, type PictureBlock, type PixelShot } from './ab-pixels.js';
 import { readTests, shoot, testKey, type CrawlerAbVersion, type TestScript } from './ab-versions.js';
 import type { CollectResult } from './page-script.js';
 import { blurLine, type BlurCount } from './people-blur.js';
 import type { Lane, Politeness } from './polite.js';
-import { TARGET_GONE, type TargetCheck } from './ab-targets.js';
+import { TARGET_GONE, aimSelectors, type TargetCheck } from './ab-targets.js';
 import type { AskedPart } from './ab-capture-plan.js';
 import { FIND_CANDIDATES, type ClaudeLooks, type PictureFile } from './ab-claude.js';
 
@@ -177,7 +177,7 @@ const surveyFileOf = (vp: ViewportName, index: number, key: string, k: number, p
 
 /** One version's visit (see the top of this file). Never throws; the browser is always closed. */
 /** The test's own hints and a person's words, together. */
-const withHints = (h: Hints, words: readonly string[] | undefined): Hints => (words?.length ? { texts: [...new Set([...h.texts, ...words])], pictures: h.pictures } : h);
+const withHints = (h: Hints, words: readonly string[] | undefined): Hints => (words?.length ? { ...h, texts: [...new Set([...h.texts, ...words])] } : h);
 
 async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: CapturedPlace[], hints: Hints, others: Hints, written: Set<string>, part: CapturedPlace | null): Promise<Visit> {
   const url = pinUrl(input.pageUrl, test, test.variations[k].id);
@@ -263,7 +263,9 @@ async function pinVisit(input: PinInput, test: AbExperiment, k: number, places: 
     const read = await page.evaluate(readLooks, collected.blocks.map((b) => b.ref));
     const match = matchBlocks(places, collected.blocks);
     const looks: Record<string, BlockLook | undefined> = {};
-    for (const [mine, theirs] of match) looks[mine] = read[theirs];
+    // The blocks that hold what the test's own styles and edits name: its hint where it changes no text or picture.
+    const aimed = new Set(hints.selectors?.length ? await page.evaluate(readAimed, { refs: collected.blocks.map((b) => b.ref), selectors: hints.selectors }).catch((): string[] => []) : []);
+    for (const [mine, theirs] of match) looks[mine] = read[theirs] && aimed.has(theirs) ? { ...read[theirs], aimed: true } : read[theirs];
     // Pictures of the blocks that look different from the capture, before the blocks are chosen (which needs every
     // version): what the test says it changes first, then what no other test says it changes, in page order.
     const ordinary = input.looks!;
@@ -388,7 +390,8 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
 
   const ordinary = input.looks;
   const places = input.blocks.filter((b) => ordinary[b.ref]);
-  const hints = withHints(testHints(test), ask.hints?.[test.id]);
+  const aims = aimSelectors(reading, test.id);
+  const hints: Hints = { ...withHints(testHints(test), ask.hints?.[test.id]), ...(aims.length ? { selectors: aims } : {}) };
   const others = otherHints(reading, test, input.pageUrl);
   const asked = ask.parts?.[test.id];
   const part = asked ? placeOfPart(places, asked, vp) : null;
@@ -428,12 +431,16 @@ export async function pinViewport(input: PinInput): Promise<PinResult> {
     const every = visits.length === test.variations.length && visits.every((v) => v.ok);
     const pictures = visits.length > 1 && visits[0].ok ? await comparePictures(input, places, visits, hints, others) : [];
     // The blocks the test changes, by the reading; when it sees none, by the pictures (see the top of this file).
+    // The test's own styles are a hint only where a rendering found one of their parts in a block (Ben, 21 Dec 2026):
+    // styles that land in no block (a cart drawer, a pop-up, a part shown at another width, a ::after) say nothing
+    // about which block, and the test is chosen as one that says nothing, pictures included.
+    const landed = usedHints(hints, visits.flatMap((v) => (v.ok ? Object.values(v.looks) : [])));
     const choose = () => {
-      const reading = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: (visits as Extract<Visit, { ok: true }>[]).map((v) => v.looks), hints, others });
+      const reading = chooseChanged({ refs: places.map((p) => p.ref), ordinary, pinned: (visits as Extract<Visit, { ok: true }>[]).map((v) => v.looks), hints: landed, others });
       // The part a person clicked, whatever the reading says: they saw it change.
       if (part) return { ...reading, refs: [part.ref], note: null, by: 'part' as const };
       if (reading.refs.length) return { ...reading, by: 'reading' as const };
-      const pixels = choosePictured(pictures, { hints: hints.texts.length + hints.pictures.length > 0, blocks: AB_PIN_LIMITS.blocks, unhinted: AB_PIN_LIMITS.unhinted });
+      const pixels = choosePictured(pictures, { hints: hasHints(landed), blocks: AB_PIN_LIMITS.blocks, unhinted: AB_PIN_LIMITS.unhinted });
       if (pixels.refs.length) return { ...pixels, by: 'pictures' as const };
       return { ...reading, note: [reading.note ?? 'nothing to picture', pixels.note].filter(Boolean).join('; '), by: 'reading' as const };
     };

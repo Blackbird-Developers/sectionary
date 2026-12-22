@@ -20,7 +20,12 @@ import { markedLines, type CaptureKey } from "../lib/review-rules.ts";
 
 /** Decisions per request. */
 export const GROUP = 40;
-const MAX_TOKENS = 16_000;
+/**
+ * Room for one answer, thinking included. An answer holds only what a group adds or changes
+ * (lib/learner.ts), so it does not grow with the lessons; a group whose answer still does not fit
+ * is read again in two halves instead of failing the run.
+ */
+const MAX_TOKENS = 64_000;
 /** How old a decision must be before a run reads it. */
 const SETTLE_MS = 60_000;
 /** Thumbnails larger than this are not sent (the API takes up to 5 MB an image; ours are about 50 KB). */
@@ -75,7 +80,9 @@ export async function loadDecisions(sql: Sql): Promise<Decision[]> {
     LEFT JOIN captures c ON c.id = b.capture_id
     LEFT JOIN pages p ON p.id = c.page_id
     LEFT JOIN captures an ON an.id = r.answer_capture_id
-    WHERE r.reviewer_kind = 'person' OR r.resolved_by_id IS NOT NULL
+    WHERE (r.reviewer_kind = 'person' OR r.resolved_by_id IS NOT NULL)
+      -- A Keep copied to the blocks like it is one judgment: the review it was copied from is read, its copies are not.
+      AND NOT (r.action = 'keep' AND r.parent_id IS NOT NULL)
     ORDER BY r.updated_at, r.id`;
   const rejected = await sql`
     SELECT c.id, c.reviewed_at, c.reviewed_by, c.review_note, c.captured_at, c.settings, coalesce(c.incoming->'page'->>'type', p.type) AS page_type,
@@ -290,11 +297,13 @@ export async function runLearner(sql: Sql, o: LearnOptions): Promise<LearnResult
   let usd = 0, read = 0;
   const summaries: string[] = [];
   try {
-    for (const [i, group] of groups.entries()) {
+    const queue = [...groups];
+    for (let asked = 1; queue.length; asked++) {
+      const group = queue.shift()!;
       const shots = await shotsOf(group, get);
       const text = LEARN_SYSTEM.length + lessonsForPrompt(lessons).length + group.reduce((n, d) => n + describe(d).length + 2, 200);
       const estimate = estimateUsd(text, [...shots.values()], price);
-      log(`Group ${i + 1}/${groups.length}: ${group.length} decisions, ${shots.size} screenshots, about $${estimate.toFixed(2)}.`);
+      log(`Group ${asked}, ${queue.length} more waiting: ${group.length} decisions, ${shots.size} screenshots, about $${estimate.toFixed(2)}.`);
       if (usd + estimate > cap) { summaries.push(`Stopped at the $${cap.toFixed(2)} cap; ${todo.length - read} decisions wait for the next run.`); break; }
       const message = await client.messages.stream({
         model, max_tokens: MAX_TOKENS, thinking: { type: "adaptive" }, system: LEARN_SYSTEM,
@@ -302,6 +311,14 @@ export async function runLearner(sql: Sql, o: LearnOptions): Promise<LearnResult
         output_config: { format: { type: "json_schema", schema: LEARN_SCHEMA as unknown as Record<string, unknown> } },
       }).finalMessage();
       usd += costOf(message.usage, price);
+      // An answer cut off at the limit is not read: the same decisions are asked about again in two
+      // halves, oldest first, so one crowded group cannot stop this run and every run after it.
+      if (message.stop_reason === "max_tokens" && group.length > 1) {
+        const half = Math.ceil(group.length / 2);
+        queue.unshift(group.slice(0, half), group.slice(half));
+        log(`  the answer did not fit; reading these ${group.length} decisions again in two halves.`);
+        continue;
+      }
       if (message.stop_reason !== "end_turn") throw new Error(`the model stopped with ${message.stop_reason}`);
       const answer: unknown = JSON.parse(message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""));
       if (!isAnswer(answer)) throw new Error("the model's answer did not have the expected shape");

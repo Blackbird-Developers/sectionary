@@ -7,6 +7,117 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-21 · Ben (with Claude): a page that reloads itself is opened once more
+
+Branch `fix/self-reload-retry`. Lane A (`src/capture-page.ts`), lane B (`platform/src/retake-run.ts`), lane C (the
+Incoming panel), and the words they share in `web/src/lib/capture-failure.ts`.
+
+- **What happened**: Nike's store finder (www.nike.com/ie/retail) reloaded itself while the crawler read its web
+  version. The width was dropped ("Execution context was destroyed"), the retake still counted as done, and
+  Incoming said only "Nothing was captured at this width." The first try that day failed outright ("no block could
+  be captured"): a page that loads again after it is cut into blocks loses the marks they were found by, so every
+  block picture fails, with no error for the page.
+- **Now**: a page that moves while it is read, or loads again after it is cut into blocks, is opened once more in
+  the same browser (what the store set on the first visit is kept; the usual pace). Once only, never with a cart.
+  If it does it again the width fails as `page-left: reloaded itself, on both tries` (or `went to <address>`,
+  without the query).
+- **Retake note**: a page captured at one width keeps "Captured in part: the web version did not capture (…)",
+  shown after "Retake done". It used to be wiped when the job finished.
+- **Panel**: an empty width says why, also for captures made before this change.
+- Tests: `src/page-left.test.ts` (made-up pages that reload once, every time, or go elsewhere),
+  `web/src/server/capture-failure.test.ts`, `platform/src/retake-jobs.test.ts`.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Not looked into yet: Nike's block pictures come out white while its full-page picture is right (12 Dec capture:
+  the web header and footer, three phone store-list blocks). Finding out needs a test crawl in AWS.
+
+## 2026-12-16 (evening) · Ben (with Claude): small customer photos are blurred too
+
+Branch `fix/people-blur-small`. Lane A only (`src/people-blur.ts`).
+
+- **PR 190 checked on the store it was made for** (Hydrant, both pages taken
+  again): the customers' videos, the names and the headings come out right, on
+  desktop and phone.
+- **Left over: small photos.** Pictures under 40px were kept as icons, and the
+  strip of customers' photos above the reviews is 31px high on a phone. From 20px
+  on, a picture in a section about people is now blurred unless it is an icon:
+  drawn (svg), named as one, or the same picture side by side, as stars are.
+- **Labels of figures stay readable**: "Sticks Sold" under "17M+", "Average
+  Rating" under "4.8" were taken for names.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Seen, not looked into: the phone clip of Hydrant's moving reviews is cut too
+  low and shows part of the next section (the picture of the block is right).
+
+## 2026-12-16 (afternoon) · Ben (with Claude): the blur goes inside widgets
+
+Branch `fix/people-blur-widgets`. Lane A only (`src/people-blur.ts`).
+
+- **Customers' videos had clear faces** (Hydrant, "Real Customers, Real
+  Results"). The widget keeps its videos in a part of the page of its own (a
+  shadow root), which the blur never entered. It now goes inside, at every depth,
+  and puts its style sheet there too. A widget that is locked (a closed root) is
+  blurred whole from outside, in a section about people only.
+- **Videos that come later**: every video in a section about people is blurred by
+  the style sheet, so one that a carousel puts in between two pictures, or while
+  a clip is recorded, is never clear. Sections found once are remembered.
+- **Names**: capitals ("JORDAN P."), a buyer's badge after the name, "Sam T., RD",
+  "Priya Patel, 34", and a name on a card that is a link. One review on its own
+  beside a product is found by its "Verified Buyer". Labels in capitals ("LOW
+  SUGAR") stay readable.
+- **Titles**: "Real Results" in a heading is no longer taken for a name.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Not done: pictures taken before this keep what they show. No approved page with
+  a customer gallery was captured after the blur went in (9 December), so those
+  all predate it. Retaking or hiding them is for Ben, Buna and Leke to decide.
+
+## 2026-12-16 (afternoon) · Ben (with Claude): what the first A/B run showed
+
+**The first run started from the site worked end to end** (9 tests, 20 minutes):
+1 pictured, 1 in part, 5 missed, 2 no longer live. Three faults were ours:
+
+- **A store that moved** (Lane A). cocofloss.com's pages now open on cocolab.com,
+  and a version's page was refused there as another address. Where the same path
+  opens on another site, the versions are now asked for on that site
+  (`movedTo`, `planAt` in `src/ab-page-versions.ts`). One page sent on to another
+  page is still refused.
+- **A page rule we could not read** (Lanes A and C). Gruns' "does not start with
+  /a/" made the test look absent everywhere. Now `not-starts-with` and
+  `not-ends-with` are read by the crawler and the site.
+- **The blur of people** (Lane A). A heading such as "Real Customers, Real
+  Results" over an empty section made the blur take the whole page around it, and
+  with it the product's photo and plan names (Hydrant). It now stays inside the
+  heading's own section, or the one right under it (`src/people-blur.ts`).
+- **The card's words** (Lane C). "The test does not run on that page" and "the
+  store sent Blimp to another page" replace "could not picture it".
+- To go live: the merge alone, which builds the crawler and the site. No
+  migration, nothing in CloudShell. Then Hydrant and Cocofloss want a new try.
+- Not done: Craft Mix's original page sent us to the new one, cause unknown.
+  Gruns' change is inside the menu, which the crawler does not open.
+
+## 2026-12-16 (morning) · Ben (with Claude): A/B pictures, now or later
+
+**"Can picture" starts the crawler by itself.** Until now an answer waited
+until someone typed the command in AWS: 9 tests were waiting since 13 December.
+Now the card asks when, as page retakes do: Now starts within seconds, Later
+waits for Start all or 02:00 UTC. A missed test has Try again, now or later. The
+card shows the step and the time left (docs/CRAWLER-AWS.md, "A/B pictures").
+
+- Database (Lane B): migration 0051 adds `ab_test_reviews.later_at`, the job and
+  run tables and their trigger. The 9 waiting answers become Later.
+- AWS (Lanes A and B): the retake dispatcher also starts A/B runs
+  (`platform/src/ab-run.ts`, command `ab-run`). `ab-capture` got `--beside` (one
+  ledger for every run) and `--report` (what came of each answer).
+- The page (Lane C): `web/src/components/ab-review-board.tsx`,
+  `web/src/lib/ab-review.ts`.
+- **To go live, in this order:** migration 0051 in production; the merge, which
+  builds the crawler and the site by itself; then `bash crawler-setup.sh` again in
+  CloudShell, with main's copy of the script: it moves the dispatcher to the new
+  image. Until then answers queue and nothing starts.
+- 0051 goes in after 0052 and 0053, which are in production already. It touches
+  nothing of theirs, and the order was tried on a database that had both.
+- Waiting on Buna for the migration, platform/ and web/src/server, and on Leke for
+  the board and web/src/lib. Not yet run in AWS.
+- Not done: the day's A/B tests pass still has no schedule.
+
 ## 2026-12-16 · Ben (with Claude)
 
 **The picture of a whole page comes out whole, and three small faults of the last
@@ -19,6 +130,11 @@ hero, while the hero's own picture was fine.
   ones each time. The page is now taken in parts of 2,000 CSS pixels at most, cut
   where a block begins when one does, and joined. On made-up heavy pages the one
   shot left 30 to 80% unpainted and the parts none, in Chromium and in Chrome.
+- **A pause between two parts:** a shot asked for right after another could come
+  back nearly blank, as the browser had not painted it yet: 37 of 108 parts in
+  Chromium with three pages at once, none after two frames' wait. Chrome, which
+  the crawler uses in AWS, gave none in 288 either way. Found by the new test
+  failing now and then, after the first merge (PR 185).
 - **Empty stretches:** the page was pictured before its blocks, so a section that
   loads once it is on screen was not there yet. It is now pictured after them,
   from the top, and the blocks' `top` and `height` are measured with it: the

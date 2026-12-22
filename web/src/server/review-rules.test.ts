@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  AGENT_MAY_HIDE, agentMayHide, cleanRegions, cleanReview, cleanSiteReview, differingShare, ELEMENT_ISSUES, ELEMENTS, FLOW_PAGES, hasWords, hiddenReason, hideChecks, isMachineReviewer,
+  AGENT_MAY_HIDE, agentMayHide, cleanRegions, cleanReview, MAX_ALSO_TYPES, cleanSiteReview, differingShare, ELEMENT_ISSUES, ELEMENTS, FLOW_PAGES, hasWords, hiddenReason, hideChecks, isMachineReviewer,
   isModelReviewer, ISSUES, MAX_REGIONS, modelReviewer, placeAfterRecapture, regionBox,
   regionLine, RULE_LIMITS, ruleFlag, RULES_MAY_HIDE, sameBlock, sameContent, SCREEN_HEIGHT, SITE_ISSUES, type HideFacts, type Placed, type RuleFacts,
 } from "../lib/review-rules.ts";
@@ -45,13 +45,13 @@ test("hiding a store's last block on the wall needs the reviewer's confirmation"
 });
 
 test("a review says what is wrong: an issue from the list, and a comment with Other", () => {
-  assert.deepEqual(cleanReview({ action: "hide", issue: "sliver", comment: "  a  strip\n " }), { action: "hide", issue: "sliver", comment: "a strip", scope: "block", type: null, tags: null, regions: [] });
+  assert.deepEqual(cleanReview({ action: "hide", issue: "sliver", comment: "  a  strip\n " }), { action: "hide", issue: "sliver", comment: "a strip", scope: "block", type: null, tags: null, also: null, regions: [] });
   assert.ok("error" in cleanReview({ action: "hide" }), "a hide with no issue");
   assert.ok("error" in cleanReview({ action: "retake" }), "a retake with no issue");
   assert.ok("error" in cleanReview({ action: "hide", issue: "ugly" }), "an issue not on the list");
   assert.ok("error" in cleanReview({ action: "hide", issue: "other" }), "Other with no comment");
   assert.ok(!("error" in cleanReview({ action: "hide", issue: "other", comment: "wrong brand" })));
-  assert.deepEqual(cleanReview({ action: "keep" }), { action: "keep", issue: null, comment: null, scope: "block", type: null, tags: null, regions: [] });
+  assert.deepEqual(cleanReview({ action: "keep" }), { action: "keep", issue: null, comment: null, scope: "block", type: null, tags: null, also: null, regions: [] });
 });
 
 test("there is no way to ask for a block to be removed from its page", () => {
@@ -71,10 +71,31 @@ test("a hidden block's reason reads back as hide-blocks --status expects", () =>
   assert.equal(hiddenReason("other", "x".repeat(500)).length, 300);
 });
 
+test("a type correction may add up to two also types, from the same list, never the main type", () => {
+  const also = (v: unknown) => cleanReview({ action: "retag", type: "hero", also: v }, LISTS);
+  assert.deepEqual((also(["footer", "hero", "footer"]) as { also: string[] }).also, ["footer"]);
+  assert.deepEqual((also([]) as { also: string[] }).also, []);
+  assert.equal((also(undefined) as { also: null }).also, null);
+  assert.ok("error" in also(["my-own-type"]));
+  assert.ok("error" in also("footer"));
+  assert.equal(MAX_ALSO_TYPES, 2);
+  const three = LISTS.types.filter((t) => t !== "hero").slice(0, 3);
+  assert.ok(three.length < 3 || "error" in also(three));
+});
+
 test("a type correction picks from the tagger's own lists, and nothing else", () => {
-  assert.deepEqual(cleanReview({ action: "retag", type: "hero" }, LISTS), { action: "retag", issue: "wrong-type", comment: null, scope: "block", type: "hero", tags: null, regions: [] });
+  assert.deepEqual(cleanReview({ action: "retag", type: "hero" }, LISTS), { action: "retag", issue: "wrong-type", comment: null, scope: "block", type: "hero", tags: null, also: null, regions: [] });
   assert.deepEqual((cleanReview({ action: "retag", type: "footer", tags: ["dark", "minimal", "dark"], issue: "other", comment: "was a banner" }, LISTS) as { tags: string[]; issue: string }),
-    { action: "retag", issue: "other", comment: "was a banner", scope: "block", type: "footer", tags: ["dark", "minimal"], regions: [] });
+    { action: "retag", issue: "other", comment: "was a banner", scope: "block", type: "footer", tags: ["dark", "minimal"], also: null, regions: [] });
+  // The layout (migration 0059): its own field, only in the answer when the reviewer said something about it.
+  const LAID = { ...LISTS, layouts: ["grid", "steps"] };
+  assert.equal("layout" in cleanReview({ action: "retag", type: "hero" }, LAID), false, "left out: the block keeps its layout");
+  assert.equal((cleanReview({ action: "retag", type: "hero", layout: "grid" }, LAID) as { layout?: string | null }).layout, "grid");
+  assert.equal((cleanReview({ action: "retag", type: "hero", layout: null }, LAID) as { layout?: string | null }).layout, null, "null clears it");
+  assert.equal((cleanReview({ action: "retag", type: "hero", layout: "" }, LAID) as { layout?: string | null }).layout, null, "so does an empty string");
+  assert.ok("error" in cleanReview({ action: "retag", type: "hero", layout: "zigzag" }, LAID), "a layout outside the list");
+  assert.ok("error" in cleanReview({ action: "retag", type: "hero", layout: "hero" }, LAID), "a type is not a layout");
+  assert.ok("error" in cleanReview({ action: "retag", type: "hero", layout: "grid" }, LISTS), "without the list of layouts none is accepted");
   assert.ok("error" in cleanReview({ action: "retag" }, LISTS), "no type");
   assert.ok("error" in cleanReview({ action: "retag", type: "my-own-type" }, LISTS), "a type outside the taxonomy");
   assert.ok("error" in cleanReview({ action: "retag", type: "hero", tags: ["shiny"] }, LISTS), "a style tag outside the taxonomy");
@@ -133,7 +154,7 @@ test("an agent may hide a failed capture or an empty strip by itself, and nothin
 test("a flag may come with nothing (one press on the wall); a hide that is applied still has to say what is wrong", () => {
   const flag = cleanReview({ action: "hide", apply: false });
   assert.ok(!("error" in flag), "a bare flag is taken");
-  assert.deepEqual(flag, { action: "hide", issue: null, comment: null, scope: "block", type: null, tags: null, regions: [] });
+  assert.deepEqual(flag, { action: "hide", issue: null, comment: null, scope: "block", type: null, tags: null, also: null, regions: [] });
   assert.ok("error" in cleanReview({ action: "hide" }), "a hide done at once needs an issue");
   assert.ok("error" in cleanReview({ action: "hide", apply: true }));
   assert.ok("error" in cleanReview({ action: "retake", apply: false }), "a retake always says why");

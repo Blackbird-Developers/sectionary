@@ -78,20 +78,24 @@ export function StepGuide({ steps, label }: { steps: GuideStep[]; label: string 
  * The last step, pinned under the panel: grey until every needed step is done, and saying which one is
  * still missing. `missing` is null when it can go.
  */
-export function SubmitStep({ step, label, missing, busy, onSubmit, enter = true }: {
+export function SubmitStep({ step, label, missing, busy, onSubmit, enter = true, compact = false }: {
   step: number; label: string; missing: string | null; busy: boolean; onSubmit: () => void;
+  /** Leave out the numbered heading: for a narrow panel where the pinned part must stay short. */
+  compact?: boolean;
   /** Whether Enter submits where this is drawn (the review queues): the ready line says so. */
   enter?: boolean;
 }) {
   const ready = missing === null;
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="flex items-center gap-2 text-[12px] font-semibold">
-        <span className={cn("grid size-5 place-items-center rounded-full text-[10px] tabular-nums", ready ? "bg-primary text-primary-foreground" : "border text-muted-foreground")} aria-hidden>
-          {step}
+      {!compact && (
+        <span className="flex items-center gap-2 text-[12px] font-semibold">
+          <span className={cn("grid size-5 place-items-center rounded-full text-[10px] tabular-nums", ready ? "bg-primary text-primary-foreground" : "border text-muted-foreground")} aria-hidden>
+            {step}
+          </span>
+          Submit your review
         </span>
-        Submit your review
-      </span>
+      )}
       <Button size="lg" className="w-full" disabled={!ready || busy} onClick={onSubmit}>
         <Send /> {busy ? "Submitting…" : label}
       </Button>
@@ -103,7 +107,7 @@ export function SubmitStep({ step, label, missing, busy, onSubmit, enter = true 
 }
 
 /** A choice in a step: a card with a title and a line on what it does. */
-export function ChoiceCard({ on, onClick, icon, title, about, kbd, disabled }: { on: boolean; onClick: () => void; icon?: ReactNode; title: string; about: string; kbd?: string; disabled?: boolean }) {
+export function ChoiceCard({ on, onClick, icon, title, about, kbd, disabled, note }: { on: boolean; onClick: () => void; icon?: ReactNode; title: string; about: string; kbd?: string; disabled?: boolean; /** A fact the choice is judged by, shown on the card (the type a block has now). */ note?: ReactNode }) {
   return (
     <button
       type="button"
@@ -123,6 +127,7 @@ export function ChoiceCard({ on, onClick, icon, title, about, kbd, disabled }: {
           {kbd && <kbd className={cn("inline-grid h-4 min-w-4 place-items-center rounded px-1 font-mono text-[10px] leading-none font-normal", on ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground")}>{kbd}</kbd>}
         </span>
         <span className="text-[11px] leading-snug text-pretty text-muted-foreground">{about}</span>
+        {note && <span className="mt-1 inline-flex max-w-full items-center gap-1 self-start rounded-md border bg-muted/60 px-1.5 py-0.5 text-[11px] leading-snug">{note}</span>}
       </span>
     </button>
   );

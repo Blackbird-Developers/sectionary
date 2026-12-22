@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, ArrowRight, Check, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Copy, Crop, ExternalLink, EyeOff, FileText, Globe, RotateCcw, SlidersHorizontal, Tag, Undo2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { BlockCard } from "@/components/block-card";
@@ -19,13 +19,17 @@ import { autoRetakeReason, retakeWhenStep } from "@/components/retake-when";
 import { SiteReviewLine } from "@/components/site-flag";
 import { cn } from "@/lib/utils";
 import { assetUrl } from "@/lib/data-source";
-import { labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
+import { isUnnamed, labelFor, PAGE_TYPE_LABEL, shotsOf } from "@/lib/blocks";
+import { CurrentType, typeSetBy, type TypeNow } from "@/components/current-type";
+import LayoutChoice from "@/components/layout-choice";
+import { layoutLabel, layoutToStartFrom } from "@/lib/layouts";
+import { sameAsLast, type LastFix } from "@/lib/review-same";
 import { asPage } from "@/lib/page-names";
 import {
   ABOUT_LABEL, ABOUT_WORDS, actionLabel, ELEMENT_ISSUES, elementIssueLabel, elementLabel, ELEMENTS, isFlowPage, isIssue, ISSUES, issueLabel, MAX_REGIONS, PAGE_ISSUES, retakeOpened, RULE_LIMITS, saidIssue, SCREEN_HEIGHT, STATUS_LABEL,
   type Issue, type ReviewRecord, type ReviewRegion, type SiteReviewRecord,
 } from "@/lib/review-rules";
-import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type RetakeWhen, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
+import { reviewApi, ReviewApiError, setFlagged, setKnownType, siteReviewApi, type AlikeGroup, type AlikeTile, type Neighbour, type QueueAges, type QueueCounts, type QueueItem, type QueueSource, type RetakeWhen, type ReviewListItem, type ReviewOutcome } from "@/lib/reviews";
 
 /**
  * Fix blocks, a tab of Sites (/review/blocks), and the retakes waiting in Retakes (/review/retakes): the staff queue of blocks
@@ -86,12 +90,17 @@ const PILES: (Pile<QueueSource> & { about: string; empty: string })[] = [
 ];
 const PAGE_TYPES = ["home", "collection", "product", "cart"];
 const BATCH = 20;
+/**
+ * The type this person last set by hand in this tab, for "Same as previous" (lib/review-same.ts). Outside React on
+ * purpose: each block mounts its own panel, and the offer has to outlive it. Forgotten on reload and on Undo.
+ */
+let lastFix: LastFix | null = null;
 
 type Filters = { host: string; page: string; block: string; issue: string; vp: string; by: string };
 const NO_FILTERS: Filters = { host: "", page: "", block: "", issue: "", vp: "", by: "" };
 type Kind = "hide" | "keep" | "retake" | "retag";
 /** A block's type and style tags as the queue shows them: what a retag changes, and what its undo puts back. */
-type Tagging = Pick<QueueItem, "type" | "blockType" | "tags" | "tagSource">;
+type Tagging = Pick<QueueItem, "type" | "blockType" | "tags" | "tagSource" | "layout" | "alsoTypes">;
 /** What a decision did to a queue entry, kept so Z can take it back. */
 type Result = { text: string; reviewId: string; to: "open" | "rejected"; before?: Tagging };
 type Entry = QueueItem & { result?: Result };
@@ -222,7 +231,10 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
 
   const decided = (key: string, result: Result, out: ReviewOutcome, blockId: string, now?: Tagging) => {
     // The entry keeps what the server wrote: the review as decided (with its marked parts) and the retake it opened.
-    setEntries((all) => all.map((e) => (keyOfEntry(e) === key ? { ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now } : e)));
+    // The blocks kept with it have left the pile too: each says so, and the walk goes on past them.
+    const copies = new Set(out.copies ?? []);
+    setEntries((all) => all.map((e) => (keyOfEntry(e) === key ? { ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now }
+      : copies.has(e.block.id) && !e.result ? { ...e, result: { text: "Kept with the block like it.", reviewId: result.reviewId, to: "rejected" } } : e)));
     if (now) setKnownType(blockId, now.type);
     setFlagged(blockId, out.review.status === "open" || out.review.status === "needs_person" || Boolean(out.retake));
     setLast(key);
@@ -231,7 +243,11 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
     pokeReviewSteps();
     // A retake opened (Retake page, One more try, or a hide that needs one): its run starts in AWS within seconds.
     if (out.retake || out.review.action === "retake") pokeRetakes();
-    move(1);
+    setAt((i) => {
+      let to = i + 1;
+      while (to < entries.length - 1 && copies.has(entries[to].block.id)) to++;
+      return Math.min(to, Math.max(entries.length - 1, 0));
+    });
   };
 
   const undo = useCallback(async () => {
@@ -243,6 +259,9 @@ function Queue({ todo, browse }: { todo: readonly QueueSource[]; browse: readonl
       pokeLaterRetakes();
       // Its review is waiting again (or withdrawn), and the retake that went with it is closed: shown as it now stands.
       patch(keyOfEntry(target), { result: undefined, hidden: out.hidden, reviews: withReviews(target.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...target.result.before });
+      // The blocks kept with it are open again.
+      const copied = target.result.reviewId;
+      setEntries((all) => all.map((e) => (e.block.id !== target.block.id && e.result?.reviewId === copied ? { ...e, result: undefined } : e)));
       if (target.result.before) setKnownType(target.block.id, target.result.before.type);
       setFlagged(target.block.id, out.review.status === "open" || out.review.status === "needs_person");
       setAt(entries.indexOf(target));
@@ -436,6 +455,116 @@ export function SingleBlockReview({ blockId, onClose, onDecided }: { blockId: st
   );
 }
 
+/**
+ * A store's blocks reviewed one after another, in place: the guided review a store opens in from My day
+ * (components/review-wizard.tsx). The same view, steps and keys as a block opened from its pile; which block is shown,
+ * and where Next and Back lead, is the wizard's. `onDecided` runs after each decision, and `onUndone` with the block whose
+ * decision Z took back, which may be the one before the block on screen.
+ */
+export function BlockWalk({ blockId, position, ends, onMove, onDecided, onUndone }: {
+  blockId: string; position: string; ends: { first: boolean; last: boolean }; onMove: (by: number) => void;
+  /** `copies`: the blocks kept with it in the same go, or opened again with its undo. */
+  onDecided: (blockId: string, copies: string[]) => void; onUndone: (blockId: string, copies: string[]) => void;
+}) {
+  const [loaded, setLoaded] = useState<Record<string, { entry: Entry | null; error: string | null }>>({});
+  const asked = useRef(new Set<string>());
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ id: string; text: string } | null>(null);
+  const [last, setLast] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (asked.current.has(blockId)) return;
+    asked.current.add(blockId);
+    reviewApi.queueItem(blockId).then(
+      (item) => setLoaded((all) => ({ ...all, [blockId]: { entry: item, error: item ? null : "This block is no longer captured." } })),
+      (e: Error) => setLoaded((all) => ({ ...all, [blockId]: { entry: null, error: e.message } })),
+    );
+  }, [blockId, attempt]);
+  const current = loaded[blockId];
+  const entry = current?.entry ?? null;
+  const entryKey = entry ? keyOfEntry(entry) : null;
+  const patch = (id: string, change: (e: Entry) => Entry) => setLoaded((all) => (all[id]?.entry ? { ...all, [id]: { entry: change(all[id].entry!), error: null } } : all));
+  /** Blocks whose reviews changed without being on screen (kept with another, or that undone): read again when next opened. */
+  const forget = (ids: string[]) => {
+    if (!ids.length) return;
+    for (const id of ids) asked.current.delete(id);
+    setLoaded((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
+  };
+
+  const decided = (_key: string, result: Result, out: ReviewOutcome, id: string, now?: Tagging) => {
+    patch(id, (e) => ({ ...e, result, hidden: out.hidden, reviews: withReviews(e.reviews, out.review, out.retake), ...now }));
+    if (now) setKnownType(id, now.type);
+    setFlagged(id, out.review.status === "open" || out.review.status === "needs_person" || Boolean(out.retake));
+    setLast(id);
+    setNotice(null);
+    if (out.retake || out.review.action === "retake") pokeRetakes();
+    forget(out.copies ?? []);
+    onDecided(id, out.copies ?? []);
+  };
+  const undo = async () => {
+    const target = last ? loaded[last]?.entry : null;
+    if (!last || !target?.result || busy) return;
+    const result = target.result;
+    setBusy(true);
+    try {
+      const out = await reviewApi.decide(result.reviewId, { decision: "undo", to: result.to });
+      pokeLaterRetakes();
+      patch(last, (e) => ({ ...e, result: undefined, hidden: out.hidden, reviews: withReviews(e.reviews, out.review).filter((r) => !(r.parentId === out.review.id && r.action === "retake")), ...result.before }));
+      if (result.before) setKnownType(last, result.before.type);
+      setFlagged(last, out.review.status === "open" || out.review.status === "needs_person");
+      setNotice({ id: last, text: "Undone." });
+      setLast(null);
+      forget(out.copies ?? []);
+      onUndone(last, out.copies ?? []);
+    } catch (e) {
+      setNotice({ id: blockId, text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (current?.error) {
+    return (
+      <div className="flex flex-col items-start gap-3 p-6 text-[13px]">
+        <p className="text-destructive">This block could not be opened: {current.error}</p>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => { asked.current.delete(blockId); setLoaded((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== blockId))); setAttempt((n) => n + 1); }}>
+            Try again
+          </Button>
+          <Button size="sm" variant="outline" disabled={ends.last} onClick={() => onMove(1)}>
+            Next <ArrowRight />
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (!entry || !entryKey) return <div className="shimmer h-full min-h-[60dvh] bg-muted" aria-busy />;
+  return (
+    <Bench
+      key={entryKey}
+      stage={(marks) => <Stage item={entry} marks={marks} />}
+      entry={entry}
+      decision={(marks) => (
+        <Decision
+          marks={marks}
+          entry={entry}
+          entryKey={entryKey}
+          position={position}
+          ends={ends}
+          arrows={false}
+          busy={busy}
+          setBusy={setBusy}
+          notice={notice?.id === entry.block.id ? notice.text : null}
+          canUndo={Boolean(last)}
+          onMove={onMove}
+          onDecided={decided}
+          onUndo={() => void undo()}
+        />
+      )}
+    />
+  );
+}
+
 /** How long ago, in whole days, the way a person says it. */
 const waitedFor = (iso: string) => {
   const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
@@ -562,7 +691,7 @@ function Bench({ entry, stage, decision }: { entry: Entry; stage: (marks: Marks)
   const locked = Boolean(entry.result);
   const marks: Marks = { regions, setRegions, marking: marking && !locked && regions.length < MAX_REGIONS, setMarking, locked };
   return (
-    <div className="grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_390px]">
+    <div className="grid lg:h-full lg:min-h-0 lg:grid-cols-[minmax(0,1fr)_390px] xl:grid-cols-[minmax(0,1fr)_440px] 2xl:grid-cols-[minmax(0,1fr)_480px]">
       {stage(marks)}
       {decision(marks)}
     </div>
@@ -571,7 +700,7 @@ function Bench({ entry, stage, decision }: { entry: Entry; stage: (marks: Marks)
 
 /** The side of the queue where one block is decided, and the keyboard for all of it. */
 function Decision({
-  entry, entryKey, marks, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo, onBack,
+  entry, entryKey, marks, position, ends, busy, setBusy, notice, canUndo, onMove, onDecided, onUndo, onBack, arrows = true,
 }: {
   entry: Entry;
   marks: Marks;
@@ -588,6 +717,8 @@ function Decision({
   onUndo: () => void;
   /** Opened on its own from a site's review: a way back to the site in place of the arrows through a pile. */
   onBack?: () => void;
+  /** False where the screen around it has its own Back and Next (the guided review): the arrow keys still move. */
+  arrows?: boolean;
 }) {
   /** The review this entry is in the queue for, while it still waits for a decision. */
   const waiting = useMemo(() => entry.reviews.find((r) => r.id === entry.reviewId && (r.status === "open" || r.status === "needs_person")) ?? null, [entry]);
@@ -603,7 +734,35 @@ function Decision({
   // When the page retake that comes with the decision starts (migration 0047): asked only when there is one.
   const [when, setWhen] = useState<RetakeWhen | null>(null);
   // With "Correct the type": the type picked in step 2, sent on Submit.
-  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined } | null>(null);
+  const [newType, setNewType] = useState<{ type: string; tags: string[] | undefined; layout?: string | null; also?: string[] } | null>(null);
+  // "Same as previous": the last correction made on this page, when it would change this block. Read once, as the block opens.
+  const [same] = useState(() => (entry.result || (waiting && waiting.action === "retake") ? null
+    : sameAsLast(lastFix, { pageUrl: entry.block.pageUrl, viewport: entry.block.viewport, blockType: entry.blockType, layout: entry.layout, alsoTypes: entry.alsoTypes })));
+  // The blocks like this one on its page, which a Keep can take with it (lib/review-alike.ts). Asked for as the block
+  // opens, so a quick K and Enter never goes before the list is here. Null while it loads.
+  const canShare = !waiting && !entry.hidden && !entry.result;
+  const [asked, setAsked] = useState<{ ask: number; group: AlikeGroup } | null>(null);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const [alikeAsk, setAlikeAsk] = useState(0);
+  const sourceId = entry.block.id;
+  const alike = asked?.ask === alikeAsk ? asked.group : null;
+  useEffect(() => {
+    if (!canShare) return;
+    let alive = true;
+    const have = (group: AlikeGroup) => {
+      if (!alive) return;
+      setAsked({ ask: alikeAsk, group });
+      setPicked(new Set(group.blocks.map((b) => b.id)));
+    };
+    reviewApi.alike(sourceId).then(have, () => have({ type: "", blocks: [] }));
+    return () => {
+      alive = false;
+    };
+  }, [sourceId, canShare, alikeAsk]);
+  /** The blocks that go with a Keep of this one: the ticked ones. */
+  const together = useMemo(() => (kind === "keep" && canShare && alike ? alike.blocks.filter((b) => picked.has(b.id)) : []), [kind, canShare, alike, picked]);
+  const alikeShown = kind === "keep" && canShare && (alike?.blocks.length ?? 0) > 0;
+  const tickAll = (on: boolean) => setPicked(new Set(on && alike ? alike.blocks.map((b) => b.id) : []));
   // The marked parts go with whatever is decided; none marked sends nothing.
   const { regions, setRegions, marking, setMarking } = marks;
   const marked = regions.length ? regions : undefined;
@@ -628,6 +787,16 @@ function Decision({
     setConfirm(null);
     setKind(next);
     setWhen(null);
+  };
+  /** Fill in "Correct the type" with the last correction. Nothing is sent: Submit still does that. */
+  const fillSame = () => {
+    if (!same || entry.result) return;
+    choose("retag");
+    setNewType({ type: same.type, tags: undefined, layout: same.layout, also: same.also });
+  };
+  const undoIt = () => {
+    lastFix = null;
+    onUndo();
   };
 
   // What the chosen action asks for (the same rules the server keeps).
@@ -660,28 +829,32 @@ function Decision({
     : kind === "retake" && retakeWaiting ? (retakeFailed ? "press Try again to send this page back to the crawler, or choose something else in step 1." : "this page is already waiting for a retake: choose something else in step 1.")
     : kind === "retag" && !newType ? "pick the right type (step 2)."
     : issueNeeded && !chosenIssue ? "say what is wrong (step 2)."
-    : unsaid ? `${unsaid} (step 3).`
+    : kind === "keep" && canShare && !alike ? "one moment: looking for blocks like this one on its page."
+    : unsaid ? `${unsaid} (step ${alikeShown ? 4 : 3}).`
     : commentNeeded ? "\"Other\" needs a comment saying what is wrong (step 4)."
     : askWhen && !when ? "choose when the retake starts (the last step)."
     : null;
 
   /** Set the block's type by hand: on its waiting review when there is one, as a review of its own otherwise. */
   const retag = useCallback(
-    async (type: string, tags: string[] | undefined) => {
+    async (type: string, tags: string[] | undefined, layout?: string | null, also?: string[]) => {
       if (busy || entry.result) return;
       if (unsaid) return setHint(`To submit: ${unsaid}.`);
       const note = comment.trim() || undefined;
-      const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource };
-      const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual" };
+      const before: Tagging = { type: entry.type, blockType: entry.blockType, tags: entry.tags, tagSource: entry.tagSource, layout: entry.layout, alsoTypes: entry.alsoTypes };
+      const now: Tagging = { type, blockType: type, tags: tags ?? entry.tags, tagSource: "manual", layout: layout !== undefined ? layout : entry.layout, alsoTypes: entry.alsoTypes && (also ?? entry.alsoTypes).filter((t) => t !== type) };
+      const fix: LastFix = { pageUrl: entry.block.pageUrl, viewport: entry.block.viewport, type, layout: now.layout, also: now.alsoTypes };
       setBusy(true);
       setHint(null);
       try {
         if (waiting && waiting.action !== "retake") {
-          const out = await reviewApi.decide(waiting.id, { decision: "retag", type, tags, note, regions: marked });
+          const out = await reviewApi.decide(waiting.id, { decision: "retag", type, tags, layout, also, note, regions: marked });
           onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open", before }, out, entry.block.id, now);
+          lastFix = fix;
         } else {
-          const out = await reviewApi.create({ blockId: entry.block.id, action: "retag", type, tags, issue: issue ?? undefined, comment: note, regions: marked });
+          const out = await reviewApi.create({ blockId: entry.block.id, action: "retag", type, tags, layout, also, issue: issue ?? undefined, comment: note, regions: marked });
           onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected", before }, out, entry.block.id, now);
+          lastFix = fix;
         }
       } catch (e) {
         setHint((e as Error).message);
@@ -706,7 +879,8 @@ function Decision({
           const out = await reviewApi.decide(waiting.id, { decision: kind, issue: issue ?? undefined, note, scope: section ? "section" : undefined, confirm: confirmed, regions: marked, retake });
           onDecided(entryKey, { text: textOf(out), reviewId: waiting.id, to: "open" }, out, entry.block.id);
         } else {
-          const out = await reviewApi.create({ blockId: entry.block.id, action: kind, issue: chosenIssue, comment: note, scope: kind === "hide" && section ? "section" : undefined, confirm: confirmed, regions: marked, retake });
+          const out = await reviewApi.create({ blockId: entry.block.id, action: kind, issue: chosenIssue, comment: note, scope: kind === "hide" && section ? "section" : undefined, confirm: confirmed, regions: marked, retake,
+            alike: kind === "keep" && together.length ? together.map((b) => b.id) : undefined });
           onDecided(entryKey, { text: textOf(out), reviewId: out.review.id, to: "rejected" }, out, entry.block.id);
         }
         if (retake === "later") pokeLaterRetakes();
@@ -714,19 +888,23 @@ function Decision({
         if (e instanceof ReviewApiError && e.code === "CONFIRM_REQUIRED") {
           const needed = e.checks.filter((c) => c.confirm);
           setConfirm({ codes: needed.map((c) => c.code), message: needed.map((c) => c.message).join(" ") });
-        } else setHint((e as Error).message);
+        } else {
+          // The list of blocks like it went stale (someone reviewed one meanwhile): it is read again, nothing was kept.
+          if (e instanceof ReviewApiError && e.code === "ALIKE_CHANGED") setAlikeAsk((n) => n + 1);
+          setHint((e as Error).message);
+        }
       } finally {
         setBusy(false);
       }
     },
-    [entry, entryKey, busy, setBusy, issue, chosenIssue, waiting, decideIt, comment, section, confirm, onDecided, marked, askWhen, when],
+    [entry, entryKey, busy, setBusy, issue, chosenIssue, waiting, decideIt, comment, section, confirm, onDecided, marked, askWhen, when, together],
   );
 
   /** The last step: only when every needed step is done. */
   const submit = useCallback(() => {
     if (busy || entry.result) return;
     if (missing) return setHint(`To submit: ${missing}`);
-    if (kind === "retag") return void (newType && retag(newType.type, newType.tags));
+    if (kind === "retag") return void (newType && retag(newType.type, newType.tags, newType.layout, newType.also));
     if (kind) void act(kind);
   }, [busy, entry.result, missing, kind, newType, retag, act]);
 
@@ -760,8 +938,10 @@ function Decision({
       else if (askWhen && key === "n") run(() => setWhen("now"));
       else if (askWhen && key === "l") run(() => setWhen("later"));
       else if (askWhen && kind === "hide" && key === "d") run(() => setWhen("none"));
-      else if (key === "z") run(onUndo);
+      else if (key === "z") run(undoIt);
+      else if (key === "p" && same) run(fillSame);
       else if (key === "s") run(() => setSection((on) => !on));
+      else if (key === "a" && alikeShown) run(() => tickAll(together.length === 0));
       else if (key === "c") run(() => commentRef.current?.focus());
       else if (key === "m") run(() => !entry.result && setMarking(!marking));
       else if (!onBack && (key === "arrowright" || key === "arrowdown")) run(() => onMove(1));
@@ -770,15 +950,17 @@ function Decision({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- tickAll only reads `alike`, which `together` follows
+  }, [submit, onUndo, onMove, onBack, entry.result, marking, setMarking, askWhen, kind, alikeShown, together, same]);
 
   const needsPerson = waiting?.action === "retake" && waiting.status === "needs_person";
   const submitLabel =
     kind === "hide" ? (confirm ? "Hide it anyway" : section ? `Hide every ${labelFor(entry.type).toLowerCase()} block`
       : !autoRetake || when === "none" ? "Hide this block" : when === "later" ? "Hide this block, retake it later" : "Hide and retake this block")
-    : kind === "keep" ? (entry.hidden && !onRetake ? "Bring it back to the wall" : onRetake ? `Close the retake of ${ABOUT_WORDS[about]}` : "Keep it on the wall")
+    : kind === "keep" ? (entry.hidden && !onRetake ? "Bring it back to the wall" : onRetake ? `Close the retake of ${ABOUT_WORDS[about]}`
+      : together.length ? `Keep all ${together.length + 1} ${labelFor(entry.type).toLowerCase()} blocks` : "Keep it on the wall")
     : kind === "retake" ? (needsPerson ? (when === "later" ? "Send for one more try, later" : "Send for one more try") : when === "later" ? "Retake this block later" : "Retake this block now")
-    : kind === "retag" ? (newType ? `Set the type to ${labelFor(newType.type)}` : "Correct the type")
+    : kind === "retag" ? (newType ? `${newType.type === entry.blockType ? "Keep the type as" : "Set the type to"} ${labelFor(newType.type)}` : "Correct the type")
     : "Submit";
 
   const steps: GuideStep[] = [
@@ -788,6 +970,23 @@ function Decision({
       state: kind ? "done" : "needed",
       hint: kind ? null : "Pick one. Nothing is saved until you press Submit at the bottom.",
       body: (
+        <div className="flex flex-col gap-1.5">
+        {same && !entry.result && (
+          <button
+            type="button" onClick={fillSame} disabled={busy}
+            className={cn("flex items-center gap-2 rounded-lg border border-dashed border-primary/50 bg-primary/5 px-2.5 py-2 text-left text-[12px] outline-none transition-colors hover:bg-primary/10 focus-visible:ring-2 focus-visible:ring-ring",
+              kind === "retag" && newType?.type === same.type && "border-solid border-primary")}
+          >
+            <Copy className="size-3.5 shrink-0 text-primary" aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span className="font-semibold">Same as previous:</span> {labelFor(same.type)}
+              {same.layout ? <span className="text-muted-foreground"> · {layoutLabel(same.layout)} layout</span> : null}
+              {same.also?.length ? <span className="text-muted-foreground"> · also {same.also.map(labelFor).join(", ")}</span> : null}
+              <span className="block text-[11px] text-muted-foreground">What you set on the last block of this page. It fills in the type; you still press Submit.</span>
+            </span>
+            <Kbd>P</Kbd>
+          </button>
+        )}
         <div role="radiogroup" aria-label="What to do" className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
           <ChoiceCard on={kind === "hide"} onClick={() => choose("hide")} icon={<EyeOff />} kbd="H" title="Hide this block" about={about === "block" ? "Something is wrong with it: take it off the wall. It stays on its page." : `Only the block shown, not ${ABOUT_WORDS[about]}. The retake still waits.`} />
           <ChoiceCard
@@ -801,32 +1000,71 @@ function Decision({
             about={needsPerson ? `Its retakes ran out: the crawler tries ${ABOUT_WORDS[about]} once more.` : retakeFailed ? "It failed. Press Try again at the bottom to send it back to the crawler." : onRetake ? "Already asked: it waits for the crawler." : "This block was captured wrongly. The crawler captures its page again to fix it."}
             disabled={retakeWaiting}
           />
-          <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."} />
+          <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."}
+            note={<><span className="text-muted-foreground">Now:</span> <span className="truncate font-semibold">{typeBadgeOf(entry)}</span></>}
+          />
+        </div>
         </div>
       ),
     },
+    ...(alikeShown && alike ? [{
+      key: "alike",
+      title: `${alike.blocks.length} more like it on this page`,
+      state: together.length ? "done" : "optional",
+      hint: together.length ? `The ${together.length} ticked ${together.length === 1 ? "is" : "are"} kept with this one. Untick any that look different: ${together.length === alike.blocks.length ? "those" : "the unticked ones"} stay to be reviewed.`
+        : "None ticked: only this block is kept.",
+      body: (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" variant="outline" disabled={together.length === alike.blocks.length} onClick={() => tickAll(true)}>Tick all</Button>
+            <Button size="sm" variant="outline" disabled={together.length === 0} onClick={() => tickAll(false)}>Just this one</Button>
+            <span className="text-[11px] text-muted-foreground"><Kbd>A</Kbd> all or none</span>
+          </div>
+          <AlikeTiles blocks={alike.blocks} picked={picked} onToggle={(id) => setPicked((now) => {
+            const next = new Set(now);
+            if (!next.delete(id)) next.add(id);
+            return next;
+          })} />
+        </div>
+      ),
+    } satisfies GuideStep] : []),
     kind === "retag"
       ? {
           key: "what",
           title: "Pick the right type",
           state: newType ? "done" : "needed",
-          hint: newType ? null : "Type to search, then press the type (or Enter).",
+          hint: newType ? null : entry.alsoTypes ? "Type to search, then press the main type (or Enter). Two things at once? Press “+ Also” first." : "Type to search, then press the type (or Enter).",
           body: newType ? (
+            <div className="flex flex-col gap-3">
             <p className="flex items-center justify-between gap-2 rounded-lg border bg-background px-2.5 py-1.5 text-[12px]">
               <span>
-                New type: <span className="font-semibold">{labelFor(newType.type)}</span>
+                New type: <span className="font-semibold">{labelFor(newType.type)}</span>{" "}
+                    <span className="text-muted-foreground">{entry.blockType === newType.type ? "(the same as now)" : entry.blockType ? `(was ${labelFor(entry.blockType)})` : "(no type before)"}</span>
+                {(newType.also ?? (entry.alsoTypes ?? []).filter((t) => t !== newType.type)).length > 0 && <span className="text-muted-foreground"> · also {(newType.also ?? (entry.alsoTypes ?? []).filter((t) => t !== newType.type)).map(labelFor).join(", ")}</span>}
               </span>
               <button type="button" onClick={() => setNewType(null)} className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
                 Change
               </button>
             </p>
+            {entry.layout !== undefined && (
+              <LayoutChoice
+                value={newType.layout !== undefined ? newType.layout : layoutToStartFrom(waiting?.proposedLayout, entry.layout) ?? null}
+                onChange={(layout) => setNewType({ ...newType, layout })}
+                disabled={busy}
+              />
+            )}
+            </div>
           ) : (
             <Suspense fallback={<p className="text-[12px] text-muted-foreground">Loading the block types…</p>}>
               <RetagPicker
-                current={waiting?.proposedType ?? entry.blockType}
+                now={typeNowOf(entry)}
+                suggested={waiting?.proposedType ?? null}
+                pageType={entry.block.pageType}
                 tags={waiting?.proposedTags ?? entry.tags}
+                layout={layoutToStartFrom(waiting?.proposedLayout, entry.layout)}
+                also={entry.alsoTypes && (waiting?.proposedAlso ?? entry.alsoTypes)}
                 busy={busy}
-                onPick={(type, tags) => setNewType({ type, tags })}
+                onPick={(type, tags, layout, also) => setNewType({ type, tags, layout, also })}
                 onCancel={() => setKind(null)}
               />
             </Suspense>
@@ -971,7 +1209,7 @@ function Decision({
           <Button size="sm" variant="outline" onClick={onBack}>
             <ArrowLeft /> Back to the site
           </Button>
-        ) : (
+        ) : arrows && (
           <>
             <Button size="icon-sm" variant="outline" aria-label="Previous block" disabled={ends.first} onClick={() => onMove(-1)}>
               <ArrowLeft />
@@ -981,7 +1219,11 @@ function Decision({
             </Button>
           </>
         )}
-        <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
+        <span className="min-w-0 truncate font-mono text-[12px] tabular-nums text-muted-foreground">{position}</span>
+        {/* Undo lives up here, not under Submit: the pinned part below stays short, so the steps get the room. */}
+        <Button size="sm" variant="ghost" className="ml-auto shrink-0" disabled={busy || !canUndo} onClick={undoIt}>
+          <Undo2 /> Undo <Kbd>Z</Kbd>
+        </Button>
       </div>
 
       <div className="flex flex-col gap-4 p-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
@@ -1052,12 +1294,41 @@ function Decision({
             {hint ?? notice}
           </p>
         )}
-        {!entry.result && <SubmitStep step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
-        <Button size="sm" variant="ghost" className="self-start" disabled={busy || !canUndo} onClick={onUndo}>
-          <Undo2 /> Undo last <Kbd>Z</Kbd>
-        </Button>
+        {!entry.result && <SubmitStep compact step={steps.length + 1} label={submitLabel} missing={missing} busy={busy} onSubmit={submit} />}
       </div>
     </aside>
+  );
+}
+
+/**
+ * The blocks that can be kept with the one being reviewed, small, each a tick box: ticked ones share its Keep. Wide
+ * blocks (a product card in a list) are shown whole; tall ones from their top.
+ */
+function AlikeTiles({ blocks, picked, onToggle }: { blocks: AlikeTile[]; picked: ReadonlySet<string>; onToggle: (id: string) => void }) {
+  return (
+    <ul aria-label="Blocks like this one" className="grid max-h-72 grid-cols-2 gap-1.5 overflow-y-auto p-0.5 [scrollbar-width:thin]">
+      {blocks.map((b) => {
+        const on = picked.has(b.id);
+        return (
+          <li key={b.id}>
+            <button
+              type="button" role="checkbox" aria-checked={on} aria-label={`Block ${b.at} on this page`} title={`Block ${b.at} on this page`} onClick={() => onToggle(b.id)}
+              className={cn(
+                "relative block w-full overflow-hidden rounded-md border outline-none transition-[opacity,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                on ? "border-primary ring-1 ring-primary" : "opacity-50 hover:opacity-80",
+              )}
+              style={{ aspectRatio: Math.min(Math.max(b.w / Math.max(b.h, 1), 1), 5), backgroundColor: b.bg }}
+            >
+              <BlockImage thumb={b.thumb} src={b.src} w={b.w} h={b.h} fromTop className="block h-full w-full object-cover object-top" />
+              <span className={cn("absolute top-1 left-1 grid size-4 place-items-center rounded-sm border", on ? "border-primary bg-primary text-primary-foreground" : "bg-background")} aria-hidden>
+                {on && <Check className="size-3" strokeWidth={3} />}
+              </span>
+              <span className="absolute right-1 bottom-1 rounded-sm bg-background/85 px-1 font-mono text-[10px] leading-4 tabular-nums text-muted-foreground" aria-hidden>{b.at}</span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -1151,6 +1422,11 @@ function FilterBar({ filters, onChange, noReview }: { filters: Filters; onChange
   );
 }
 
+/** What a block's type is now, for the line that says it and for the picker: the crawler's name for the block is a hint, not a type. */
+/** The type a block has now, in a few words for a badge: its Blimp type, or that it has none with the crawler's name as the hint. */
+const typeBadgeOf = (item: QueueItem): string => (item.blockType ? labelFor(item.blockType) : isUnnamed(item.block.typeHint) ? "No type yet" : `No type yet · crawler: ${labelFor(item.block.typeHint)}`);
+const typeNowOf = (item: QueueItem): TypeNow => ({ blockType: item.blockType, typeHint: item.block.typeHint, tagSource: item.tagSource, setBy: typeSetBy(item.reviews, item.blockType) });
+
 /** Which store and page, how big, and where it sits on the wall now. */
 function About({ item }: { item: Entry }) {
   const b = item.block;
@@ -1166,33 +1442,8 @@ function About({ item }: { item: Entry }) {
         <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", item.hidden ? "bg-amber-400/25 text-foreground" : "bg-muted text-muted-foreground")}>
           {item.hidden ? "Hidden from the wall" : "On its page"}
         </span>
+        {shape && <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">{shape}</span>}
       </div>
-      <p>
-        <span className="font-medium">{labelFor(item.type)}</span>
-        <span className="text-muted-foreground">
-          {item.tagSource === "manual" ? " · type set by hand" : item.blockType ? " · type from the tagger" : " · not tagged yet"}
-          {item.tags.length > 0 && ` · ${item.tags.join(", ")}`}
-        </span>
-      </p>
-      <p className="text-muted-foreground">
-        {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
-        <span className="font-mono text-[12px] tabular-nums">
-          {b.w}×{b.h}
-        </span>
-      </p>
-      <p className="text-muted-foreground">
-        Block {item.page.at} of {item.page.of} on the page{item.capturedAt ? ` · captured ${day(item.capturedAt)}` : ""}
-      </p>
-      {isFlowPage(b.pageType) && (
-        <p className="text-muted-foreground">
-          A step in{" "}
-          <a href={`/sites/${encodeURIComponent(b.host)}/flow`} target="_blank" rel="noopener noreferrer" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
-            the store’s flow
-          </a>
-          : a hide leaves it there.
-        </p>
-      )}
-      {shape && <p className="font-medium text-amber-700 dark:text-amber-400">{shape}</p>}
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-[12px]">
         <a href={b.pageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           Source page <ExternalLink className="size-3" aria-hidden />
@@ -1201,6 +1452,39 @@ function About({ item }: { item: Entry }) {
           Open the block <ExternalLink className="size-3" aria-hidden />
         </a>
       </div>
+      {/* The facts about the block are not what the reviewer decides by: one line, opened on demand. */}
+      <details className="group/about">
+        <summary className="flex cursor-pointer list-none items-center gap-1 rounded-sm text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="size-3.5 shrink-0 transition-transform duration-150 group-open/about:rotate-90" aria-hidden />
+          <span className="min-w-0 truncate">
+            Details: {item.blockType ? labelFor(item.blockType) : isUnnamed(b.typeHint) ? "no type yet" : `${labelFor(b.typeHint)} (crawler's name)`} · {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}
+          </span>
+        </summary>
+        <div className="mt-1.5 flex flex-col gap-1.5 pl-[18px]">
+          <CurrentType now={typeNowOf(item)} />
+          {(item.alsoTypes?.length ?? 0) > 0 && <p className="text-muted-foreground">Also: {item.alsoTypes!.map(labelFor).join(", ")}</p>}
+          {item.layout && <p className="text-muted-foreground">Layout: {layoutLabel(item.layout)}</p>}
+          {item.tags.length > 0 && <p className="text-muted-foreground">Style tags: {item.tags.join(", ")}</p>}
+          <p className="text-muted-foreground">
+            {asPage({ type: b.pageType, name: b.pageName })} · {b.viewport === "mobile" ? "Mobile" : "Web"}{" "}
+            <span className="font-mono text-[12px] tabular-nums">
+              {b.w}×{b.h}
+            </span>
+          </p>
+          <p className="text-muted-foreground">
+            Block {item.page.at} of {item.page.of} on the page{item.capturedAt ? ` · captured ${day(item.capturedAt)}` : ""}
+          </p>
+          {isFlowPage(b.pageType) && (
+            <p className="text-muted-foreground">
+              A step in{" "}
+              <a href={`/sites/${encodeURIComponent(b.host)}/flow`} target="_blank" rel="noopener noreferrer" className="rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+                the store’s flow
+              </a>
+              : a hide leaves it there.
+            </p>
+          )}
+        </div>
+      </details>
     </div>
   );
 }
@@ -1215,6 +1499,15 @@ function Stage({ item, marks }: { item: Entry; marks: Marks }) {
     <div className="max-h-[55dvh] overflow-auto bg-muted/40 p-4 [scrollbar-width:thin] lg:h-full lg:max-h-none lg:min-h-0">
       <div className="mx-auto flex flex-col gap-1.5" style={{ maxWidth: b.w }}>
         <Strip block={item.page.above} side="above" />
+        {/* The type the block has now, on the picture: the first thing to judge it by. Outside the picture's box so it never covers the block. */}
+        <p className="-mb-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold", item.blockType ? "bg-primary text-primary-foreground" : "border border-dashed bg-background text-muted-foreground")}>
+            <Tag className="size-3" aria-hidden />
+            <span className="sr-only">Current type: </span>{typeBadgeOf(item)}
+          </span>
+          {item.layout && <span className="rounded-md border bg-background px-1.5 py-0.5 text-muted-foreground">{layoutLabel(item.layout)} layout</span>}
+          {(item.alsoTypes?.length ?? 0) > 0 && <span className="rounded-md border bg-background px-1.5 py-0.5 text-muted-foreground">also {item.alsoTypes!.map(labelFor).join(", ")}</span>}
+        </p>
         <div className="relative overflow-hidden rounded-md ring-2 ring-primary" style={{ background: b.bg }}>
           {b.src && <MarkLayer marks={marks} earlier={earlier} />}
           {b.src ? (
