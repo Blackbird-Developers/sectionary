@@ -29,6 +29,7 @@ test("a title that never spells the name leaves the label, with a capital", () =
   assert.equal(brandName("onepeloton", "Peloton: Innovative exercise equipment and personalized workout plans"), "Onepeloton");
   assert.equal(brandName("veja-store", "VEJA – Site officiel | Sneakers Homme, Femme et Enfant | VEJA"), "Veja Store");
   // Not across a divider, and never from part of the label: "Yoga" is not the store.
+  assert.equal(brandName("patchplants", "Patch: Plants Made Easy | Delivered to Your Door"), "Patchplants");
   assert.equal(brandName("aloyoga", "ALO | Yoga leggings, clothes, and accessories for studio to street"), "Aloyoga");
 });
 

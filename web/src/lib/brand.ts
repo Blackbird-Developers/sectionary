@@ -65,7 +65,7 @@ const nameWord = (word: string) => word.replace(AFTER_NAME, "").replace(AS_ADDRE
  * "&": the home page's title still has them, so the name is the run of whole words in the title that spells the
  * label ("Charlotte Tilbury", "Barnes & Noble", "JB Hi-Fi", "reMarkable"). A title that never spells it (onepeloton:
  * "Peloton: Innovative exercise equipment") leaves the label, with a capital: "Onepeloton". Nothing is guessed from
- * part of a label, since "aloyoga" would become "Yoga".
+ * part of a label, since "aloyoga" would become "Yoga", nor across a colon: patchplants is "Patchplants", not "Patch: Plants".
  *
  * A name that is already written with a capital, or is a host ("nike.com"), is left as it is.
  */
@@ -86,6 +86,8 @@ export function brandName(brand: string, title?: string | null): string {
         run += spelt(words[to]);
         if (!needle.startsWith(run)) break;
         if (run === needle) return [...words.slice(from, to), nameWord(words[to])].join(" ").replace(/^[("'\u201c\u2018]+/, "");
+        // "Patch: Plants Made Easy": what follows a colon is what the store says of itself, not its name.
+        if (words[to].endsWith(":")) break;
       }
     }
   }

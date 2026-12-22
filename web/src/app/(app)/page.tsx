@@ -1,12 +1,14 @@
 import { redirect } from "next/navigation";
+import { WALL_KEYS } from "@/lib/wall-keys";
 
 /**
- * The home address (Art, 22 Dec 2026): Sites is where Blimp starts. The wall of blocks lived here before and is at
- * /blocks now, so an old link to it (/?open=<block>, /?host=<store>, a shared search, the links the MCP gives) is
- * sent on with everything it carried.
+ * The home address never renders: next.config.ts redirects it before any page runs (an old link to the wall of
+ * blocks to /blocks, everything else to Sites). This is the same rule for a server that somehow skipped it.
  */
 export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const given = await searchParams;
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(await searchParams)) for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, v);
-  redirect(query.size ? `/blocks?${query}` : "/sites");
+  for (const [key, value] of Object.entries(given)) for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, v);
+  const wall = WALL_KEYS.some((key) => key in given);
+  redirect(`${wall ? "/blocks" : "/sites"}${query.size ? `?${query}` : ""}`);
 }

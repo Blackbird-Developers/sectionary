@@ -42,6 +42,9 @@ const STEP = 48;
 /** The cover frame: a desktop screen and a bit, like a browser window. */
 const COVER_RATIO = 10 / 16;
 
+/** Labels the Platform filter used to put in the address: /sites?platform=Custom (Next.js) is a link people may have kept. */
+const PLATFORM_WAS: Record<string, string> = { "Custom (Next.js)": "Custom Built", "Custom (Nuxt)": "Custom Built" };
+
 /** The screen a phone's cover is shown in. */
 const PHONE_RATIO = 19 / 9;
 
@@ -60,7 +63,8 @@ export function SitesGrid() {
   const pathname = usePathname();
   const params = useSearchParams();
   const industry = params.get("industry") ?? "";
-  const platform = params.get("platform") ?? "";
+  // The platform is filtered by its label, so a link made before a label changed still has to find its stores.
+  const platform = PLATFORM_WAS[params.get("platform") ?? ""] ?? params.get("platform") ?? "";
   const country = params.get("country") ?? "";
   const q = params.get("q") ?? "";
   const sort = (SORTS.find((s) => s.key === params.get("sort"))?.key ?? "design") as Sort;
@@ -146,8 +150,11 @@ export function SitesGrid() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="sticky top-12 z-10 -mx-3 border-b bg-background/95 px-3 py-2.5 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:-mx-4 sm:px-4">
-          <div className="flex flex-wrap items-center gap-2">
+      <div className="sticky top-12 z-10 -mx-3 border-b bg-background/95 py-2.5 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:-mx-4 sm:px-4">
+          {/* Phones: one row that scrolls sideways, so the bar that stays on screen is one control tall (wrapped, it was
+              three rows and 179px of a 375px phone: Leke's review of PR 218). The lists are portalled (ui/select.tsx),
+              so the scrolling row does not clip them. From sm the row wraps as before. */}
+          <div className="flex items-center gap-2 overflow-x-auto px-3 [scrollbar-width:none] max-sm:[&>*]:shrink-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
             <ViewportSwitch value={viewport} onChange={(v) => set("vp", v === "desktop" ? "" : v)} size="sm" />
             <span aria-hidden className="mx-1 hidden h-5 w-px bg-border sm:block" />
             {industries.length > 1 && (
@@ -192,7 +199,7 @@ export function SitesGrid() {
                 Clear
               </Button>
             )}
-            <div className="ml-auto flex items-center gap-3">
+            <div className="flex items-center gap-3 sm:ml-auto">
               {(anyRated || rated) && (
                 <Link href="/design-ratings" className="hidden text-[12px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline lg:inline">
                   How we rate design
