@@ -4,7 +4,7 @@ import { BlimpLoader } from "@/components/blimp-loader";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Award, Search, X } from "lucide-react";
+import { Award, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { StoreIcon } from "@/components/store-icon";
@@ -14,7 +14,7 @@ import { ViewportSwitch } from "@/components/viewport-switch";
 import { cn } from "@/lib/utils";
 import { loadSitesDirectory } from "@/lib/load-blocks";
 import { type SiteCard } from "@/lib/site-profile";
-import { industryLabel, platformLabel } from "@/lib/stores";
+import { industryLabel, knownIndustry, knownPlatform, platformLabel } from "@/lib/stores";
 
 type Sort = "design" | "captured" | "traffic" | "az";
 
@@ -48,7 +48,8 @@ const PHONE_RATIO = 19 / 9;
 /**
  * The Sites directory (SEC-19): one bar of controls, then a grid of stores, each one its home page with its name
  * beneath. The bar is Blimp's own (Art, 22 Dec 2026: the big directory of links above the grid read as Mobbin's):
- * which screen to look at (web or mobile), what to narrow by, a search, and the order. Every control lives in the
+ * which screen to look at (web or mobile), what to narrow by, and the order. No search box of its own: the header's
+ * search is the one search (Art, 22 Dec 2026); a link with `?q=` still narrows the list. Every control lives in the
  * URL, so any view is a link.
  */
 export function SitesGrid() {
@@ -185,17 +186,6 @@ export function SitesGrid() {
                 options={[{ value: "", label: "Any design" }, ...RATED]}
               />
             )}
-            <label className="relative flex min-w-0 flex-1 basis-44 items-center sm:max-w-64">
-              <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" />
-              <input
-                type="search"
-                placeholder="Brand, domain, theme or app…"
-                aria-label="Search stores"
-                defaultValue={q}
-                onChange={(e) => set("q", e.target.value)}
-                className="h-8 w-full rounded-lg border bg-background pr-2.5 pl-8 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring dark:bg-input/30 touch:h-11"
-              />
-            </label>
             {active && (
               <Button variant="ghost" size="sm" onClick={() => router.replace(viewport === "mobile" ? `${pathname}?vp=mobile` : pathname, { scroll: false })}>
                 <X className="size-3" />
@@ -268,7 +258,10 @@ function SiteCardView({ card, viewport }: { card: SiteCard; viewport: "desktop" 
   const phone = viewport === "mobile";
   // A store captured on the web only has no phone cover: said, in the phone's frame, not shown as its web page.
   const has = cover && (phone ? cover.mobile.length > 0 || Boolean(cover.shots?.mobile) : true);
-  const facts = [platformLabel(store.platform), card.listed ? industryLabel(store.industry) : null].filter(Boolean).join(" · ");
+  // Platform, then industry, and only what is known: "Other" beside a platform said nothing (Art, 22 Dec 2026).
+  const facts = [knownPlatform(store.platform) ? platformLabel(store.platform) : null, card.listed && knownIndustry(store.industry) ? industryLabel(store.industry) : null]
+    .filter(Boolean)
+    .join(" · ");
   const status = !cover ? "Not captured yet" : has ? `${card.blockCount.toLocaleString("en-US")} blocks` : "No mobile capture yet";
   // Named by its own text, no aria-label, so what a screen reader says and what
   // a voice-control user reads off the card are the same words. The status is

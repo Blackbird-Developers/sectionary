@@ -25,7 +25,7 @@ import { labelFor } from "@/lib/blocks";
 import { API_MODE } from "@/lib/data-source";
 import { useUnreadAlerts } from "@/lib/follows-client";
 import { markReturn } from "@/lib/return-to";
-import { industryLabel, platformLabel } from "@/lib/stores";
+import { industryLabel, platformChoice, platformLabel } from "@/lib/stores";
 import { cn } from "@/lib/utils";
 
 const TYPE_LABEL: Record<AbTestShown["type"], string> = { content: "Content", redirect: "Redirect", theme: "Theme" };
@@ -202,7 +202,7 @@ export function LibraryTestsView() {
               onChange={(v) => set("platform", v)}
               active={Boolean(platform)}
               triggerClassName="h-8 text-[13px]"
-              options={[{ value: "", label: "All platforms" }, ...facets.platform.map((f) => ({ value: f.value, label: platformLabel(f.value), count: f.count }))]}
+              options={[{ value: "", label: "All platforms" }, ...facets.platform.map((f) => ({ value: f.value, label: platformChoice(f.value), count: f.count }))]}
             />
             <Select
               label="Page"
