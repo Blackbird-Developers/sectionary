@@ -12,7 +12,7 @@
 # them where it does on a computer. ops/crawler/Dockerfile.dockerignore lists what goes in, and
 # src/crawler-image.test.ts checks that it holds what the commands import.
 
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
 
 # ffmpeg encodes clips (src/clip-encode.ts).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
