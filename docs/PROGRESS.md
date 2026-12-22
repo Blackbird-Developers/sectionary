@@ -7,6 +7,29 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-21 · Ben (with Claude): a page that reloads itself is opened once more
+
+Branch `fix/self-reload-retry`. Lane A (`src/capture-page.ts`), lane B (`platform/src/retake-run.ts`), lane C (the
+Incoming panel), and the words they share in `web/src/lib/capture-failure.ts`.
+
+- **What happened**: Nike's store finder (www.nike.com/ie/retail) reloaded itself while the crawler read its web
+  version. The width was dropped ("Execution context was destroyed"), the retake still counted as done, and
+  Incoming said only "Nothing was captured at this width." The first try that day failed outright ("no block could
+  be captured"): a page that loads again after it is cut into blocks loses the marks they were found by, so every
+  block picture fails, with no error for the page.
+- **Now**: a page that moves while it is read, or loads again after it is cut into blocks, is opened once more in
+  the same browser (what the store set on the first visit is kept; the usual pace). Once only, never with a cart.
+  If it does it again the width fails as `page-left: reloaded itself, on both tries` (or `went to <address>`,
+  without the query).
+- **Retake note**: a page captured at one width keeps "Captured in part: the web version did not capture (…)",
+  shown after "Retake done". It used to be wiped when the job finished.
+- **Panel**: an empty width says why, also for captures made before this change.
+- Tests: `src/page-left.test.ts` (made-up pages that reload once, every time, or go elsewhere),
+  `web/src/server/capture-failure.test.ts`, `platform/src/retake-jobs.test.ts`.
+- To go live: the merge alone, which builds the crawler. No migration.
+- Not looked into yet: Nike's block pictures come out white while its full-page picture is right (12 Dec capture:
+  the web header and footer, three phone store-list blocks). Finding out needs a test crawl in AWS.
+
 ## 2026-12-16 (evening) · Ben (with Claude): small customer photos are blurred too
 
 Branch `fix/people-blur-small`. Lane A only (`src/people-blur.ts`).

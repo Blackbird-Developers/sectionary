@@ -59,7 +59,11 @@ export type IncomingCut = {
   /** The block as the app shows it (picture, thumbnail, clip), for comparing it with the live capture's block by block. */
   block?: Block & { thumb?: string; slices?: { src: string; w: number; h: number }[] };
 };
-export type IncomingView = { shots: { src: string; w: number; h: number }[] | null; fullHeight: number | null; cuts: IncomingCut[] };
+export type IncomingView = {
+  shots: { src: string; w: number; h: number }[] | null; fullHeight: number | null; cuts: IncomingCut[];
+  /** Why nothing was captured at this width, in words (lib/capture-failure.ts widthMissing): null when it was, or the crawler did not say. */
+  missing?: string | null;
+};
 export type IncomingDetail = {
   page: IncomingPage; brand: string; newStore: boolean;
   desktop: IncomingView; mobile: IncomingView;

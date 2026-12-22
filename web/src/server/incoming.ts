@@ -8,6 +8,7 @@ import { contentChanged } from "@/server/content-version";
 import { failedRetakes } from "@/server/retake-jobs";
 import { NAMED, rowName } from "@/server/page-named";
 import { isIssue, takedownChecks, type CaptureKey, type ReviewCheck } from "@/lib/review-rules";
+import { widthMissing } from "@/lib/capture-failure";
 import { BULK_PAGES } from "@/lib/incoming";
 import type {
   BulkOutcome, CaptureStatus, IncomingCut, IncomingDetail, IncomingFinding, IncomingOutcome, IncomingPage, IncomingPile, IncomingRun, IncomingStore, IncomingSummary, IncomingView,
@@ -199,14 +200,16 @@ export async function incomingDetail(id: string): Promise<IncomingDetail | null>
   ]);
   const view = (captureId: string, viewport: "desktop" | "mobile"): IncomingView => {
     const c = captures.find((x) => x.id === captureId);
-    const stored = (c?.[viewport] ?? null) as (StoredViewport & { fullHeight?: number }) | null;
+    const stored = (c?.[viewport] ?? null) as (StoredViewport & { fullHeight?: number; error?: string }) | null;
     const own: IncomingCut[] = cuts.filter((b) => b.capture_id === captureId && b.viewport === viewport).map((b) => ({
       id: b.id as string, index: b.block_index as number, top: b.top as number, height: b.cut_height as number, type: b.type as string,
       hidden: b.wall_hidden === true, issue: (b.issue as string | null) ?? null, flagged: b.flagged === true, block: toBlock(b),
     }));
     const cut = own.reduce((max, b) => Math.max(max, b.top + b.height), 0);
     const full = Number(stored?.fullHeight);
-    return { shots: shotsOf(stored, captureId), fullHeight: Math.max(Number.isFinite(full) ? full : 0, cut) || null, cuts: own };
+    const fullHeight = Math.max(Number.isFinite(full) ? full : 0, cut) || null;
+    // A width the crawler could not capture keeps its error (src/capture-page.ts): the panel says why it is empty.
+    return { shots: shotsOf(stored, captureId), fullHeight, cuts: own, missing: fullHeight ? null : widthMissing(viewport, typeof stored?.error === "string" ? stored.error : null) };
   };
   const mine = captures.find((x) => x.id === id)!;
   return {

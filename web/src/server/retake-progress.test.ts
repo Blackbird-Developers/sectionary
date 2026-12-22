@@ -60,10 +60,13 @@ test("a retake that found new pages says how many wait in Incoming, on its page 
   assert.equal(newPagesOf(found(seven)), 7);
   assert.equal(newPagesOf(found("Also captured 1 of 1 new page; it waits in Incoming.")), 1);
   assert.equal(newPagesOf(found("Also captured 3 of 10 new pages; they wait in Incoming.")), 3, "what was captured, not what was found");
-  for (const none of [null, "Also captured 0 of 4 new pages; they wait in Incoming.", "Captured in part."]) {
+  for (const none of [null, "Also captured 0 of 4 new pages; they wait in Incoming."]) {
     assert.equal(newPagesOf(found(none)), 0, String(none));
     assert.equal(progressLine(found(none), null, T0), "Retake done: the new capture waits in Incoming.", String(none));
   }
+  // A page captured at one width only says so after the line (lib/capture-failure.ts inPartNote), and adds no new page.
+  assert.equal(newPagesOf(found("Captured in part.")), 0);
+  assert.equal(progressLine(found("Captured in part."), null, T0), "Retake done: the new capture waits in Incoming. Captured in part.");
   // Few or none: the line says why (Ben, 15 Dec 2026: "I only see these two pages").
   const why = "Found no new page. Looked at 81 pages: 12 the site has already, 32 legal, help and other pages left out.";
   assert.equal(newPagesOf(found(why)), 0);
