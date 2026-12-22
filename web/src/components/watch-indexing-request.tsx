@@ -16,6 +16,16 @@ export const INDEXING_DECLINED = "Your request was declined";
 export const INDEXING_REASON_LABEL = "Reasoning:";
 
 /**
+ * Which request the form makes. `index` (the default): a store that is not in the library. `monitor`: a store that is
+ * in the library but not checked weekly yet.
+ */
+export type WatchRequestKind = "index" | "monitor";
+/** The one note on the form for a library store (`kind="monitor"`), word for word. */
+export const MONITORING_NOTE = "All of your requests are private.";
+/** All a customer is told once a request for a library store is saved, until staff decide. */
+export const MONITORING_REQUESTED = "Weekly Monitoring Requested";
+
+/**
  * What the server says about this account's request for this store, and nothing else: `none` before a request,
  * `requested` from the saved request until staff decide, `declined` when staff turned it down (the customer may
  * then ask again, which the server answers with `requested`), `published` once
@@ -44,6 +54,12 @@ export type WatchIndexingRequestProps = {
   /** Shown once `status` is `published`: the page's own way of choosing the store. This component adds nothing to it. */
   children?: ReactNode;
   className?: string;
+  /**
+   * "index" (the default, the form as drafted) for a store that is not in the library; "monitor" for a store
+   * in the library without weekly checks: no address field (the store's own address is sent), only "All of your
+   * requests are private." before it is sent, and "Weekly Monitoring Requested" after.
+   */
+  kind?: WatchRequestKind;
 };
 
 /**
@@ -84,9 +100,10 @@ const field =
  * saved request is decided on the server. A request belongs to one account and one store, so a change of either
  * starts a clean form and drops the answer to a save that was still on its way.
  */
-export function WatchIndexingRequest({ accountKey, address, status, declineReason, onSave, children, className }: WatchIndexingRequestProps) {
+export function WatchIndexingRequest({ accountKey, address, status, declineReason, onSave, children, className, kind = "index" }: WatchIndexingRequestProps) {
+  const library = kind === "monitor";
   const id = useId();
-  const scope = `${accountKey}\n${address}`;
+  const scope = `${accountKey}\n${kind}\n${address}`;
   const [seen, setSeen] = useState(scope);
   const [value, setValue] = useState(address);
   const [busy, setBusy] = useState(false);
@@ -130,7 +147,7 @@ export function WatchIndexingRequest({ accountKey, address, status, declineReaso
     event.preventDefault();
     const mark = live.current;
     if (!mark || taken.current === mark || (status !== "none" && status !== "declined")) return;
-    const text = value.trim();
+    const text = library ? address.trim() : value.trim();
     if (!storeHost(text)) {
       setError("address");
       input.current?.focus();
@@ -161,7 +178,7 @@ export function WatchIndexingRequest({ accountKey, address, status, declineReaso
           <Check className="size-5" />
         </span>
         <p ref={message} role="status" tabIndex={-1} className="font-heading text-[17px] font-bold tracking-[-0.01em] outline-none">
-          {INDEXING_REQUESTED}
+          {library ? MONITORING_REQUESTED : INDEXING_REQUESTED}
         </p>
       </div>
     );
@@ -170,11 +187,13 @@ export function WatchIndexingRequest({ accountKey, address, status, declineReaso
   const declined = status === "declined";
   const form = (
     <form noValidate onSubmit={submit} aria-busy={busy || undefined} className={cn("flex flex-col gap-2", !declined && className)}>
-      <label htmlFor={`${id}-address`} className="text-[13px] font-medium">
-        Store address
-      </label>
+      {!library && (
+        <label htmlFor={`${id}-address`} className="text-[13px] font-medium">
+          Store address
+        </label>
+      )}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <input
+        {!library && <input
           ref={input}
           id={`${id}-address`}
           type="text"
@@ -194,9 +213,9 @@ export function WatchIndexingRequest({ accountKey, address, status, declineReaso
           aria-invalid={error === "address" ? true : undefined}
           aria-describedby={`${id}-note${error ? ` ${id}-error` : ""}`}
           className={field}
-        />
+        />}
         {/* Never disabled: a disabled button drops the keyboard's place. While a save is out, a press does nothing. */}
-        <Button type="submit" size="lg" aria-disabled={busy || undefined} className={cn("h-11 px-4 text-[14px] font-semibold", busy && "cursor-default opacity-60 hover:bg-primary")}>
+        <Button type="submit" size="lg" aria-disabled={busy || undefined} aria-describedby={library ? `${id}-note${error ? ` ${id}-error` : ""}` : undefined} className={cn("h-11 px-4 text-[14px] font-semibold", busy && "cursor-default opacity-60 hover:bg-primary")}>
           {INDEXING_ACTION}
         </Button>
       </div>
@@ -205,7 +224,7 @@ export function WatchIndexingRequest({ accountKey, address, status, declineReaso
       </p>
       <p id={`${id}-note`} className="flex items-start gap-2 text-[13px] text-pretty text-muted-foreground">
         <Lock aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-        <span>{INDEXING_PRIVACY_NOTE}</span>
+        <span>{library ? MONITORING_NOTE : INDEXING_PRIVACY_NOTE}</span>
       </p>
     </form>
   );
