@@ -9,12 +9,14 @@
 //     importing with an estimate each time (setJobs), and ends each one done, with its new capture, or failed
 //     (finishJob). It writes a heartbeat every 20 seconds; a run that stops answering is closed by the
 //     dispatcher (closeStaleRuns), and its unfinished jobs fail with it.
+//   - A retake asked while its page's job runs queues nothing (the trigger finds the job unfinished): the job, once
+//     done, queues one more for it (finishJob), since its capture was taken before it was asked.
 //
 // Shared with the platform's scripts: relative imports with their extension only, no "@/".
 
 import type postgres from "postgres";
 import type { ReviewAbout } from "../lib/review-rules.ts";
-import type { RetakeJob, RetakeState, RetakeStatus } from "../lib/retake-progress.ts";
+import { askedAgainNote, type RetakeJob, type RetakeState, type RetakeStatus } from "../lib/retake-progress.ts";
 
 /** A connection or a transaction: either can read and write here. */
 type Q = postgres.ISql;
@@ -211,11 +213,40 @@ export async function setJobs(q: Q, ids: readonly string[], patch: JobPatch): Pr
     WHERE id = ANY(${textArray(ids)}::uuid[]) AND state NOT IN ('done', 'failed')`;
 }
 
-/** Ends a job: done with its new capture, or failed saying why. */
-export async function finishJob(q: Q, id: string, end: { state: "done"; captureId: string | null; note?: string | null } | { state: "failed"; note: string }): Promise<void> {
-  await q`UPDATE retake_jobs SET state = ${end.state}, capture_id = ${end.state === "done" ? end.captureId : null}::uuid,
+/**
+ * Ends a job: done with its new capture, or failed saying why. Returns the job a done one queued after it, or null.
+ *
+ * A retake asked while its page's job runs queues nothing (the trigger finds that job unfinished), and the import closes
+ * only the retakes asked before the capture was taken (platform/src/import.ts). Nothing else would ever take the ones
+ * asked in between (nike.com, 21 Dec 2026: seven blocks marked during a retake stayed open with no job). So a done job
+ * queues one more for those still open and not left for later, and its note says so (askedAgainNote). Only retakes
+ * asked since its capture count: the next capture is newer than them and closes them, so this ends once nobody asks
+ * again, and one the import did not close for another reason does not start a retake after every retake. A failed job
+ * queues nothing: its page shows under Failed, for Try again.
+ */
+export async function finishJob(q: Q, id: string, end: { state: "done"; captureId: string | null; note?: string | null } | { state: "failed"; note: string }): Promise<string | null> {
+  const ended = await q`UPDATE retake_jobs SET state = ${end.state}, capture_id = ${end.state === "done" ? end.captureId : null}::uuid,
       note = ${end.note ?? null}, eta_at = NULL, finished_at = now(), updated_at = now()
-    WHERE id = ${id} AND state NOT IN ('done', 'failed')`;
+    WHERE id = ${id} AND state NOT IN ('done', 'failed') RETURNING id`;
+  return ended.length && end.state === "done" ? queueAskedMeanwhile(q, id) : null;
+}
+
+/** One more job for the retakes of a done job's page asked since its capture was taken (finishJob). Its id, or null. */
+async function queueAskedMeanwhile(q: Q, id: string): Promise<string | null> {
+  const [next] = await q`WITH job AS (
+        SELECT j.host, j.url, coalesce(c.captured_at, j.started_at, j.requested_at) AS taken
+        FROM retake_jobs j LEFT JOIN captures c ON c.id = j.capture_id WHERE j.id = ${id} AND j.state = 'done'),
+      asked AS (
+        SELECT r.id, r.reviewer_id, r.created_at FROM job JOIN block_reviews r ON r.action = 'retake' AND r.status = 'open' AND NOT r.retake_later
+          AND r.capture_key->>'host' = job.host AND r.capture_key->>'url' = job.url AND r.created_at >= job.taken),
+      queued AS (
+        INSERT INTO retake_jobs (host, url, review_id, requested_by_id)
+        SELECT job.host, job.url, a.id, a.reviewer_id FROM job, (SELECT id, reviewer_id FROM asked ORDER BY created_at DESC LIMIT 1) a
+        ON CONFLICT (host, url) WHERE state NOT IN ('done', 'failed') DO NOTHING RETURNING id)
+    SELECT (SELECT id FROM queued) AS id, (SELECT count(*) FROM asked)::int AS asked`;
+  if (!next?.id) return null;
+  await q`UPDATE retake_jobs SET note = concat_ws(' ', note, ${askedAgainNote(next.asked as number)}::text), updated_at = now() WHERE id = ${id}`;
+  return next.id as string;
 }
 
 /** The capture of a page made at a time, as the importer wrote it: what a finished job points to. */
