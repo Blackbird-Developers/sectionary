@@ -396,7 +396,8 @@ The `npm run ai` commands run in AWS too, as the `blimp-ai` task in the `section
 3. runs the task once, prints its log as it comes (CloudWatch `/ecs/blimp-ai`), and fails when the
    command does. Cancelling the run stops the task.
 
-Only `main`'s code runs: the workflow signs in as the deploy role, which trusts `main` alone. The task
+Only `main`'s code runs: the workflow signs in as the deploy role, which trusts GitHub
+environments that `main` alone may use ([AWS.md](AWS.md#github-environments)). The task
 reads two addresses from Secrets Manager (`sectionary/ai`): `DATABASE_URL`, the app's database on
 Supabase, and `AI_DATABASE_URL`, the model's own. It reaches S3 and SageMaker through its own role, so
 no one needs AWS keys or SageMaker rights on their computer.
