@@ -3,7 +3,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { labelFor } from "@/lib/blocks";
+import { labelFor, TYPE_ALSO_CALLED } from "@/lib/blocks";
 import { CurrentType, type TypeNow } from "@/components/current-type";
 import { LAYOUT_LIKE_TYPES, layoutLabel } from "@/lib/layouts";
 import { MAX_ALSO_TYPES } from "@/lib/review-rules";
@@ -84,7 +84,7 @@ export default function RetagPicker({
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q ? TYPES.filter((t) => t.key.includes(q.replace(/\s+/g, "-")) || t.label.toLowerCase().includes(q) || t.meaning.toLowerCase().includes(q)) : TYPES;
+    return q ? TYPES.filter((t) => t.key.includes(q.replace(/\s+/g, "-")) || t.label.toLowerCase().includes(q) || t.meaning.toLowerCase().includes(q) || (TYPE_ALSO_CALLED[t.key]?.some((w) => w.includes(q)) ?? false)) : TYPES;
   }, [query, TYPES]);
   const index = Math.min(at, Math.max(shown.length - 1, 0));
   const chosen = shown[index] as TypeRow | undefined;

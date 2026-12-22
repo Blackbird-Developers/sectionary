@@ -1000,7 +1000,9 @@ function Decision({
             about={needsPerson ? `Its retakes ran out: the crawler tries ${ABOUT_WORDS[about]} once more.` : retakeFailed ? "It failed. Press Try again at the bottom to send it back to the crawler." : onRetake ? "Already asked: it waits for the crawler." : "This block was captured wrongly. The crawler captures its page again to fix it."}
             disabled={retakeWaiting}
           />
-          <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."} />
+          <ChoiceCard on={kind === "retag"} onClick={() => choose("retag")} icon={<Tag />} kbd="T" title="Correct the type" about={about === "block" ? "The block is fine, but it is called the wrong kind of section." : "Only the block shown: it is called the wrong kind of section."}
+            note={<><span className="text-muted-foreground">Now:</span> <span className="truncate font-semibold">{typeBadgeOf(entry)}</span></>}
+          />
         </div>
         </div>
       ),
@@ -1421,6 +1423,8 @@ function FilterBar({ filters, onChange, noReview }: { filters: Filters; onChange
 }
 
 /** What a block's type is now, for the line that says it and for the picker: the crawler's name for the block is a hint, not a type. */
+/** The type a block has now, in a few words for a badge: its Blimp type, or that it has none with the crawler's name as the hint. */
+const typeBadgeOf = (item: QueueItem): string => (item.blockType ? labelFor(item.blockType) : isUnnamed(item.block.typeHint) ? "No type yet" : `No type yet · crawler: ${labelFor(item.block.typeHint)}`);
 const typeNowOf = (item: QueueItem): TypeNow => ({ blockType: item.blockType, typeHint: item.block.typeHint, tagSource: item.tagSource, setBy: typeSetBy(item.reviews, item.blockType) });
 
 /** Which store and page, how big, and where it sits on the wall now. */
@@ -1495,6 +1499,15 @@ function Stage({ item, marks }: { item: Entry; marks: Marks }) {
     <div className="max-h-[55dvh] overflow-auto bg-muted/40 p-4 [scrollbar-width:thin] lg:h-full lg:max-h-none lg:min-h-0">
       <div className="mx-auto flex flex-col gap-1.5" style={{ maxWidth: b.w }}>
         <Strip block={item.page.above} side="above" />
+        {/* The type the block has now, on the picture: the first thing to judge it by. Outside the picture's box so it never covers the block. */}
+        <p className="-mb-0.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold", item.blockType ? "bg-primary text-primary-foreground" : "border border-dashed bg-background text-muted-foreground")}>
+            <Tag className="size-3" aria-hidden />
+            <span className="sr-only">Current type: </span>{typeBadgeOf(item)}
+          </span>
+          {item.layout && <span className="rounded-md border bg-background px-1.5 py-0.5 text-muted-foreground">{layoutLabel(item.layout)} layout</span>}
+          {(item.alsoTypes?.length ?? 0) > 0 && <span className="rounded-md border bg-background px-1.5 py-0.5 text-muted-foreground">also {item.alsoTypes!.map(labelFor).join(", ")}</span>}
+        </p>
         <div className="relative overflow-hidden rounded-md ring-2 ring-primary" style={{ background: b.bg }}>
           {b.src && <MarkLayer marks={marks} earlier={earlier} />}
           {b.src ? (

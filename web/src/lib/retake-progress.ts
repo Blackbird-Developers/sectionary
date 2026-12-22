@@ -4,6 +4,8 @@
 //
 // Shared with the platform's scripts: relative imports with their extension only, no "@/".
 
+import { IN_PART } from "./capture-failure.ts";
+
 export const RETAKE_STATES = ["queued", "starting", "capturing", "uploading", "importing", "done", "failed"] as const;
 export type RetakeState = (typeof RETAKE_STATES)[number];
 export const isActive = (state: RetakeState) => state !== "done" && state !== "failed";
@@ -112,6 +114,17 @@ export function aboutNewPages(job: Pick<RetakeJob, "state" | "note">): string | 
   return /^Found (no|\d+) new page/.test(job.note) ? job.note : null;
 }
 
+/**
+ * What a done retake's note adds after "Retake done: …": what the search for new pages found (aboutNewPages), or, for a
+ * page captured at one width only, which width and why ("Captured in part: the web version did not capture (…)",
+ * inPartNote in lib/capture-failure.ts). Null when there is nothing to add.
+ */
+export function doneNote(job: Pick<RetakeJob, "state" | "note">): string | null {
+  const found = aboutNewPages(job);
+  if (found) return found;
+  return job.state === "done" && job.note?.startsWith(IN_PART) ? job.note : null;
+}
+
 const newPagesWord = (n: number) => `${n} new ${n === 1 ? "page" : "pages"}`;
 
 /** What waits in Incoming after a retake of `captures` pages that found `newPages` more: "the new capture and 7 new pages wait in Incoming." */
@@ -122,7 +135,7 @@ export function waitingLine(captures: number, newPages: number): string {
 
 /** The line a page shows while its retake is on its way, or once it has ended. */
 export function progressLine(job: RetakeJob, typicalSeconds: number | null, now: number): string {
-  if (job.state === "done") return [`Retake done: ${waitingLine(1, newPagesOf(job))}`, aboutNewPages(job)].filter(Boolean).join(" ");
+  if (job.state === "done") return [`Retake done: ${waitingLine(1, newPagesOf(job))}`, doneNote(job)].filter(Boolean).join(" ");
   if (job.state === "failed") return `Retake failed${job.note ? `: ${job.note}` : "."}`;
   return `${stepOf(job.state)}… ${timeLeft(secondsLeft(job, typicalSeconds, now))}`;
 }
@@ -174,7 +187,7 @@ export function siteRetakes(jobs: Iterable<RetakeJob>, host: string, typicalSeco
     const ended = [done > 0 && `${done} done`, failed.length > 0 && `${failed.length} failed`].filter(Boolean);
     line = `Retaking ${pagesWord(mine.length)}… ${[...ended, timeLeft(left)].join(" · ")}`;
   } else if (!failed.length) {
-    line = [`Retake done: ${waitingLine(done, newPages)}`, ...mine.map(aboutNewPages)].filter(Boolean).join(" ");
+    line = [`Retake done: ${waitingLine(done, newPages)}`, ...mine.map(doneNote)].filter(Boolean).join(" ");
   } else if (!done) {
     line = `Retake failed for ${failed.length === 1 ? "the page" : `all ${failed.length} pages`}.`;
   } else {
