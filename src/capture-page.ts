@@ -33,6 +33,7 @@ import { movedTo, pagePlan, pageVersions, planAt, type CrawlerAbPage } from './a
 import { pinViewport, type Opened, type PinAsk } from './ab-pin-visit.js';
 import { guardContext, servedPrivately } from './private-address.js';
 import { blurLine, blurPeople, blurPeopleIn, type BlurCount } from './people-blur.js';
+import { BOTH_TRIES, isPageLeft, PAGE_LEFT, pageLeftError } from '../web/src/lib/capture-failure.js';
 
 export type ViewportName = 'desktop' | 'mobile';
 
@@ -238,7 +239,8 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 
 type ViewportResult =
   | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; placedLinks: PlacedLink[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
-  | { ok: false; status: number | null; error: string; ms: number };
+  // `detail`: the browser's own words, when `error` puts them in Blimp's (a page that moved by itself: page-left).
+  | { ok: false; status: number | null; error: string; detail?: string; ms: number };
 
 export type PageResult = {
   url: string;
@@ -541,6 +543,21 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
   if (opts.clips) await context.addInitScript(TIME_WARP_SCRIPT);
   const page = await context.newPage();
   page.setDefaultTimeout(45_000);
+  // Where the page was opened, as the browser first showed it (after any redirect), so a page that later moves by itself
+  // can say whether it reloaded or went elsewhere (web/src/lib/capture-failure.ts).
+  let openedAt: string | null = null;
+  page.on('framenavigated', (f) => {
+    if (openedAt === null && f === page.mainFrame() && /^https?:/.test(f.url())) openedAt = f.url();
+  });
+  const failed = (error: string) => (isPageLeft(error) && !error.startsWith(`${PAGE_LEFT}:`) ? { error: pageLeftError(openedAt ?? url, page.url()), detail: error } : { error });
+  // Each new document in the tab: the page as opened, and every time it loads again. A page that loads again after it was
+  // cut into blocks has lost the marks they were found by (data-secref), so what is taken after that is not of this cut,
+  // even when no step fails: its blocks come out empty one by one. It counts as a page that moved by itself.
+  let loads = 0;
+  page.on('domcontentloaded', () => void loads++);
+  let loadsAtCut = Number.POSITIVE_INFINITY;
+  const leftSinceCut = (): ViewportResult | null =>
+    loads > loadsAtCut ? { ok: false, status, error: pageLeftError(openedAt ?? url, page.url()), detail: 'the page loaded again after it was cut into blocks', ms: Date.now() - t0 } : null;
   // The testing tool's script, kept as the page loads it, for the A/B versions step and the pinned versions
   // below: never fetched again.
   const testScripts = opts.abVersions || opts.abPin ? watchTestScripts(page) : null;
@@ -559,7 +576,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       beforeDismiss: opts.moments.length ? async () => void (hookA.popup = await runPopupWatch(page, mctx)) : undefined,
     });
     status = opened.status;
-    if (!opened.ok) return { ok: false, status, error: opened.error, ms: Date.now() - t0 };
+    if (!opened.ok) return { ok: false, status, ...failed(opened.error), ms: Date.now() - t0 };
     const popup = hookA.popup;
     const recipe = opts.recipe;
 
@@ -571,6 +588,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     const capturedAt = page.url();
     const here = new URL(capturedAt).origin;
     const links = placedLinks.filter((l) => { try { return new URL(l.url).origin === here; } catch { return false; } }).map((l) => l.url).slice(0, 400);
+    // Counted before the cut, so a load that the cut itself sets off is seen.
+    loadsAtCut = loads;
     const collected = await page.evaluate(collectBlocks, { minHeight: recipe?.minHeight ?? opts.minHeight, maxBlocks: opts.maxBlocks, prefer: recipe?.cut ?? null });
     if (recipe?.cut) recipeNotes.push(collected.strategy.replace(/\+refine$/, '') === recipe.cut ? `cut by ${recipe.cut}` : `${recipe.cut} found too little, cut by ${collected.strategy}`);
     // "Your cart is empty" is a state, not a cart design (src/empty-cart.ts). Before the block files are named.
@@ -652,6 +671,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // A list that loads late is waiting on a request: the page's own requests are followed while the blocks are taken.
     const net = watchRequests(page, ANALYTICS_HOSTS());
     for (const b of collected.blocks) {
+      if (loads > loadsAtCut) break;
       const file = `blocks/${vp[0]}-${String(b.index).padStart(2, '0')}-${slugify(b.typeHint)}.jpg`;
       const loc = page.locator(`[data-secref="${b.ref}"]`).first();
       try {
@@ -679,6 +699,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       }
     }
     net.stop();
+    const leftWhileTaking = leftSinceCut();
+    if (leftWhileTaking) return leftWhileTaking;
 
     // The picture of the whole page, after the blocks' own: a section that only loads once it is on screen has loaded
     // by now (it used to be an empty stretch on this picture while its block was fine: onceuponafarm.com, skims.com).
@@ -707,6 +729,8 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
     }
     await page.evaluate(restorePinned).catch(() => {});
+    const leftWhilePictured = leftSinceCut();
+    if (leftWhilePictured) return leftWhilePictured;
     if (!(await written())) return { ok: false, status, error: 'screenshot-failed', ms: Date.now() - t0 };
 
     // A/B tests (src/ab-versions.ts): where the page holds every version of a live content test, a picture of each
@@ -813,7 +837,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     }
     return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl, emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
   } catch (e) {
-    return { ok: false, status, error: (e as Error).message.split('\n')[0], ms: Date.now() - t0 };
+    return { ok: false, status, ...failed((e as Error).message.split('\n')[0]), ms: Date.now() - t0 };
   }
 }
 
@@ -856,7 +880,7 @@ export async function captureContext(browser: Browser, vp: ViewportName, opts: C
  * waiting on the page. Before it closes: the cookies of a cart add-to-cart filled (even when the page timed
  * out mid-moment), and on a cart page opened with a filled cart's cookies, the cart is emptied and checked.
  */
-async function captureViewport(browser: Browser, url: string, vp: ViewportName, pageDir: string, opts: CaptureOptions, polite: Politeness, job: CartJob = { fill: false }): Promise<ViewportResult & { cart?: HeldCart; empty?: { ok: boolean; rateLimited: boolean } }> {
+async function captureViewport(browser: Browser, url: string, vp: ViewportName, pageDir: string, opts: CaptureOptions, polite: Politeness, job: CartJob = { fill: false }): Promise<ViewportResult & { cart?: HeldCart; empty?: { ok: boolean; rateLimited: boolean }; retried?: { error: string; detail?: string } }> {
   const t0 = Date.now();
   let context: BrowserContext;
   try {
@@ -865,32 +889,48 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
     return { ok: false, status: null, error: `browser: ${(e as Error).message.split('\n')[0]}`, ms: Date.now() - t0 };
   }
   const fill = job.fill ? { origin: null as string | null } : null;
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<ViewportResult>((resolve) => {
-    // Moments add up to 6 s before the blocks and 35 s after them; filling a cart up to 20 s more.
-    // Clips: the clip step's own budget plus one candidate that started just before it ran out; sliders the same.
-    const extra =
-      (opts.moments.length ? (job.fill ? 55_000 : 40_000) : 0) +
-      (opts.clips ? CLIP_THRESHOLDS.pageMs + CLIP_THRESHOLDS.candidateMs + 10_000 : 0) +
-      (opts.clips && opts.sliders ? SLIDER_THRESHOLDS.pageMs + SLIDER_THRESHOLDS.candidateMs : 0) +
-      (opts.clips && opts.product ? PRODUCT_THRESHOLDS.pageMs + PRODUCT_THRESHOLDS.candidateMs : 0) +
-      (opts.clips && opts.play ? PLAY_THRESHOLDS.pageMs + PLAY_THRESHOLDS.candidateMs : 0) +
-      (opts.clips && opts.interact ? INTERACT_THRESHOLDS.pageMs + INTERACT_THRESHOLDS.candidateMs : 0) +
-      // A recipe's waits, its slow scroll and its picture waits (src/recipe.ts).
-      recipeExtraMs(opts.recipe) +
-      // The waits for each block to load (src/block-settle.ts).
-      SETTLE.viewportMs +
-      // The A/B versions step's own budget, plus the pictures of a test that started just before it ran out.
-      (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0) +
-      // The header's menus, opened last for their links (src/menu-links.ts).
-      (opts.wantLinks && opts.openMenus ? MENU_LIMITS.pageMs + MENU_LIMITS.menuMs : 0);
-    timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);
-  });
-  let r: ViewportResult;
-  try {
-    r = await Promise.race([captureViewportInner(context, url, vp, pageDir, opts, polite, fill), timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
+  // Moments add up to 6 s before the blocks and 35 s after them; filling a cart up to 20 s more.
+  // Clips: the clip step's own budget plus one candidate that started just before it ran out; sliders the same.
+  const extra =
+    (opts.moments.length ? (job.fill ? 55_000 : 40_000) : 0) +
+    (opts.clips ? CLIP_THRESHOLDS.pageMs + CLIP_THRESHOLDS.candidateMs + 10_000 : 0) +
+    (opts.clips && opts.sliders ? SLIDER_THRESHOLDS.pageMs + SLIDER_THRESHOLDS.candidateMs : 0) +
+    (opts.clips && opts.product ? PRODUCT_THRESHOLDS.pageMs + PRODUCT_THRESHOLDS.candidateMs : 0) +
+    (opts.clips && opts.play ? PLAY_THRESHOLDS.pageMs + PLAY_THRESHOLDS.candidateMs : 0) +
+    (opts.clips && opts.interact ? INTERACT_THRESHOLDS.pageMs + INTERACT_THRESHOLDS.candidateMs : 0) +
+    // A recipe's waits, its slow scroll and its picture waits (src/recipe.ts).
+    recipeExtraMs(opts.recipe) +
+    // The waits for each block to load (src/block-settle.ts).
+    SETTLE.viewportMs +
+    // The A/B versions step's own budget, plus the pictures of a test that started just before it ran out.
+    (opts.abVersions ? AB_VERSION_LIMITS.ms + 15_000 : 0) +
+    // The header's menus, opened last for their links (src/menu-links.ts).
+    (opts.wantLinks && opts.openMenus ? MENU_LIMITS.pageMs + MENU_LIMITS.menuMs : 0);
+  // One try at the page, under the ceiling.
+  const attempt = async (): Promise<ViewportResult> => {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<ViewportResult>((resolve) => {
+      timer = setTimeout(() => resolve({ ok: false, status: null, error: 'page-timeout', ms: Date.now() - t0 }), opts.viewportTimeoutMs + extra);
+    });
+    try {
+      return await Promise.race([captureViewportInner(context, url, vp, pageDir, opts, polite, fill), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  let r = await attempt();
+  // A page that moved by itself while it was read (a check that reloads the page once it has looked: www.nike.com/ie/retail
+  // on 21 Dec 2026, whose web version was lost) is opened once more, in the same browser, as a person would look again: it
+  // keeps what the store set on the first visit, so a page that reloads once has no reason to again. Once only, and the
+  // pace of src/polite.ts holds for it as for any visit. Never with a cart, which a second visit could fill again.
+  let retried: { error: string; detail?: string } | undefined;
+  if (!r.ok && isPageLeft(r.error) && !fill && !job.held) {
+    retried = { error: r.error, ...(r.detail ? { detail: r.detail } : {}) };
+    for (const p of context.pages()) await p.close().catch(() => {});
+    await rm(path.join(pageDir, '_frames', vp), { recursive: true, force: true }).catch(() => {});
+    r = await attempt();
+    if (!r.ok && isPageLeft(r.error)) r = { ...r, error: `${r.error}${BOTH_TRIES}` };
+    r = { ...r, ms: Date.now() - t0 };
   }
   let cart: HeldCart | undefined;
   let empty: { ok: boolean; rateLimited: boolean } | undefined;
@@ -907,7 +947,7 @@ async function captureViewport(browser: Browser, url: string, vp: ViewportName, 
     if (r.ok && r.clips?.length) await attachClips(r, pageDir, vp);
     await rm(path.join(pageDir, '_frames', vp), { recursive: true, force: true }).catch(() => {});
   }
-  return { ...r, ...(cart ? { cart } : {}), ...(empty ? { empty } : {}) };
+  return { ...r, ...(cart ? { cart } : {}), ...(empty ? { empty } : {}), ...(retried ? { retried } : {}) };
 }
 
 /**
@@ -996,6 +1036,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (cartOk && !fill) result.lines.push(`  ${vp}: cart not filled (${cartsStopped() ? 'stopped, a cart would not empty' : hasPending(opts.out, host, vp) ? 'this store already holds one' : `${waiting} carts wait to be emptied`})`);
     const held = opts.cartStates?.[vp];
     const r = await captureViewport(browser, url, vp, pageDir, opts, polite, { fill, held });
+    if (r.retried) result.lines.push(`  ${vp}: ${r.retried.error} while it was read${r.retried.detail ? ` (${r.retried.detail})` : ''}; opened it once more: ${r.ok ? 'captured' : 'failed again'}`);
     if (r.cart) {
       await notePending(opts.out, host, vp, r.cart);
       result.cart = { ...result.cart, [vp]: r.cart };
@@ -1019,7 +1060,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     if (!r.ok) {
       manifest.viewports[vp] = { error: r.error, status: r.status };
       errors.push(`${vp}: ${r.error}`);
-      result.lines.push(`  ${vp}: FAILED ${r.error}`);
+      result.lines.push(`  ${vp}: FAILED ${r.error}${r.detail ? ` (${r.detail})` : ''}`);
       // A 4xx/5xx, a wall or a dead page will not improve at another width.
       if (/^http-|^wall:|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION/.test(r.error)) break;
       continue;

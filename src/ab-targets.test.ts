@@ -2,7 +2,7 @@
 // a capture makes of looking for it. The looking itself runs in a browser: npm run ab-pin-check checks it on the fake store.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bothWidths, daysBetween, goneAll, lookForTargets, targetsOf, type TargetSeen } from './ab-targets.js';
+import { AIM_SELECTORS_MAX, aimSelectors, bothWidths, daysBetween, goneAll, lookForTargets, targetsOf, type TargetSeen } from './ab-targets.js';
 
 /** An Intelligems configuration with one test, its control and one version making these edits (and scripts). */
 const reading = (edits: Record<string, unknown>[], more: { scripts?: Record<string, unknown>[]; redirects?: Record<string, unknown>[]; tool?: string } = {}) => ({
@@ -86,4 +86,20 @@ test('lookForTargets asks the page once for every part, and gives each test its 
   // The page could not be asked: nothing is said of any test.
   assert.deepEqual(await lookForTargets(r, async () => { throw new Error('page closed'); }), {});
   assert.deepEqual(await lookForTargets(r, async () => ['missing']), {}, 'an answer that does not fit');
+});
+
+test("the parts a test's own styles and edits name: alyahealth's hidden endorsement badge", () => {
+  const css = '/* FrontrowMD holdout: hide all FrontrowMD elements */ .shopify-section-oddit-frontrow-testimonials, #iframe-frontrow-brand-sticker,\n #frontrow-badge { display: none !important; } @media (max-width: 480px) { .oddit-cart-drawer__trust-badge { display: none } } html { scroll-behavior: auto } * { margin: 0 }';
+  const r = reading([{ onsiteEditType: 'hide', querySelectors: ['#promo', '#promo'] }], { scripts: [{ customCss: css }] });
+  assert.deepEqual(aimSelectors(r, 'e1'), ['.shopify-section-oddit-frontrow-testimonials', '#iframe-frontrow-brand-sticker', '#frontrow-badge', '.oddit-cart-drawer__trust-badge', '#promo']);
+  // Another test's, a skipped one's, another tool's, no reading: nothing.
+  assert.deepEqual(aimSelectors(r, 'e2'), []);
+  assert.deepEqual(aimSelectors(reading([], { scripts: [{ customCss: css, skip: true }] }), 'e1'), []);
+  assert.deepEqual(aimSelectors(reading([], { scripts: [{ customCss: css }], tool: 'other' }), 'e1'), []);
+  assert.deepEqual(aimSelectors(null, 'e1'), []);
+  // A pseudo-element or a state is never matched when looked for: the part it hangs on is what the test names.
+  assert.deepEqual(aimSelectors(reading([], { scripts: [{ customCss: ".card::after { content: 'Bestseller' } .btn:hover, a.cta:focus-visible { color: red } .list > ::before { content: '' } ::selection { color: red } li:not(.x):nth-child(2) { color: red }" }] }), 'e1'), ['.card', '.btn', 'a.cta', '.list', 'li:not(.x):nth-child(2)']);
+  // A stylesheet pasted whole names every part of the page: only so many are kept.
+  const many = Array.from({ length: 200 }, (_, i) => `.c${i} { color: red }`).join(' ');
+  assert.equal(aimSelectors(reading([], { scripts: [{ css: many }] }), 'e1').length, AIM_SELECTORS_MAX);
 });

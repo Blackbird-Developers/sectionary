@@ -316,7 +316,14 @@ function PageCard({ page, result, onOpen, onNamed }: { page: IncomingPage; resul
 /** A page's full-page screenshot with every block cut drawn over it; without an uploaded screenshot, the cuts alone, to scale. */
 function Cuts({ view, width, picked, onPick }: { view: IncomingView; width: number; picked: string | null; onPick?: (cut: IncomingCut) => void }) {
   const full = view.fullHeight;
-  if (!full) return <p className="rounded-lg border bg-muted p-6 text-center text-[13px] text-muted-foreground">Nothing was captured at this width.</p>;
+  if (!full) {
+    return (
+      <div className="rounded-lg border bg-muted p-6 text-center text-[13px] text-muted-foreground">
+        <p>Nothing was captured at this width.</p>
+        {view.missing && <p className="mx-auto mt-1 max-w-prose text-pretty">{view.missing}</p>}
+      </div>
+    );
+  }
   return (
     <div className="relative w-full overflow-hidden rounded-lg border bg-muted" style={view.shots ? undefined : { aspectRatio: `${width} / ${full}` }}>
       {view.shots?.map((s) => (

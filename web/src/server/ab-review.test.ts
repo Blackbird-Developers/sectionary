@@ -183,6 +183,11 @@ test("a run's outcome in plain words, with what to do next", () => {
   const run = (outcome: "pictured" | "not-pictured" | "skipped", reason: string | null, checked: "match" | "no-match" | null = null) => ({ at: "2026-12-14T09:00:00.000Z", outcome, pictures: 4, reason, checked });
   assert.equal(runWords(run("pictured", null)).fix, null);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes")).fix ?? "", /Click the part/);
+  // Alyahealth, 14 Dec 2026: both versions read alike, so the card says so and asks for the part, not just "could not picture it".
+  const alike = runWords(run("not-pictured", "desktop A/B versions: a test that needs the tool to show its versions left alone; desktop A/B pinned versions: a test that changes no block of this page; on screen no block looks different"));
+  assert.match(alike.line, /looked the same/);
+  assert.match(alike.fix ?? "", /Click the part/);
+  assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: a test that changes no block of this page"), true).fix ?? "", /click the part/i);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: the part of the page the test changes is not on it: not visited")).fix ?? "", /another page/);
   assert.match(runWords(run("not-pictured", "desktop A/B pinned versions: no block that changes holds what the test changes"), true).line, /the part you clicked/);
   assert.match(runWords(run("skipped", "audience: visitors from IE only")).line, /only for some shoppers/);
