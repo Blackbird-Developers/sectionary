@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Logo } from "@/components/logo";
-import { MobileTabs, NavLinks, ScrollFlag } from "@/components/nav-links";
+import { BoardsLink, MobileTabs, NavLinks, ScrollFlag } from "@/components/nav-links";
 import { CommandPalette } from "@/components/command-palette";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { PlanBadge } from "@/components/plan-badge";
@@ -13,8 +13,9 @@ import { Onboarding } from "@/components/onboarding";
 import { cn } from "@/lib/utils";
 
 /**
- * Top bar plus the page. From tablet width up: logo, the five sections, the
- * search in the middle where the eye lands, then plan, theme and account.
+ * Top bar plus the page. From tablet width up: logo, the two sections (Sites
+ * and A/B tests), the search in the middle where the eye lands, then plan,
+ * boards, theme and account.
  * On phones the sections move to a tab bar along the bottom and the top bar
  * keeps the logo, search and account. The bar sits flat on the page at the
  * top and lifts onto a blurred strip once content scrolls under it.
@@ -57,8 +58,8 @@ export function AppShell({
             <CommandPalette />
           </div>
           <div className="flex items-center gap-1">
-            <span className="hidden font-mono text-[11px] tabular-nums text-muted-foreground xl:inline">preview · sample data</span>
             <PlanBadge />
+            <BoardsLink />
             <ThemeToggle />
             <AccountMenu />
           </div>

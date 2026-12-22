@@ -3,18 +3,21 @@
 import { useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bookmark, Flag, FlaskConical, LayoutGrid, Route, Store } from "lucide-react";
+import { Bookmark, Flag, FlaskConical, Store } from "lucide-react";
 import { useIsStaff } from "@/lib/account";
 import { useUnreadAlerts } from "@/lib/follows-client";
 import { currentSection, defaultSection, subscribeVisits } from "@/lib/nav-history";
 
+/**
+ * The two sections Blimp is for (Art, 22 Dec 2026): the stores, and their A/B tests. Blocks and Flows are no longer
+ * in the bar: their pages stay, reached from a store, the search and their own addresses.
+ */
 const NAV = [
-  { href: "/", label: "Blocks", icon: LayoutGrid },
-  { href: "/flows", label: "Flows", icon: Route },
   { href: "/sites", label: "Sites", icon: Store },
   { href: "/tests", label: "A/B tests", icon: FlaskConical },
-  { href: "/boards", label: "Boards", icon: Bookmark },
 ];
+/** What a person saved: a tool, not a section, so an icon beside the account on wide screens and a tab on phones. */
+const BOARDS = { href: "/boards", label: "Boards", icon: Bookmark };
 /** The section whose dot says the stores the account follows started or ended A/B tests since it last looked. */
 const ALERTS = "/tests";
 const newAlerts = (n: number) => `, ${n} new alert${n === 1 ? "" : "s"}`;
@@ -22,7 +25,7 @@ const newAlerts = (n: number) => `, ${n} new alert${n === 1 ? "" : "s"}`;
 /** Staff only: the review queue (users.is_staff). The page and its data refuse everyone else on the server. */
 const REVIEW = { href: "/review", label: "Review", icon: Flag };
 
-/** The sections this viewer gets: the five, and Review after them for staff once the account has answered. */
+/** The sections this viewer gets: the two, and Review after them for staff once the account has answered. */
 function useNav() {
   return useIsStaff() ? [...NAV, REVIEW] : NAV;
 }
@@ -35,13 +38,15 @@ function useNav() {
  */
 function useSection() {
   const pathname = usePathname();
-  return useSyncExternalStore(subscribeVisits, () => currentSection(pathname), () => defaultSection(pathname));
+  const section = useSyncExternalStore(subscribeVisits, () => currentSection(pathname), () => defaultSection(pathname));
+  // A store's page reached from Blocks or Flows kept that section, which the bar no longer shows: it is a Sites page.
+  return (section === "/" || section === "/flows") && pathname.startsWith("/sites/") ? "/sites" : section;
 }
 
 /**
- * The five sections (and Review, for staff), in the top bar from tablet width up. A client component
+ * The two sections (and Review, for staff), in the top bar from tablet width up. A client component
  * only to mark the current one, which screen readers announce ("current
- * page") and the pill picks up. On phones the same five are the tab bar below.
+ * page") and the pill picks up. On phones they are the tab bar below, with Boards.
  */
 export function NavLinks() {
   const section = useSection();
@@ -69,14 +74,31 @@ export function NavLinks() {
   );
 }
 
+/** Boards, as an icon in the top bar from tablet width up (on phones it is a tab). */
+export function BoardsLink() {
+  const section = useSection();
+  return (
+    <Link
+      href={BOARDS.href}
+      aria-label="Boards"
+      title="Boards"
+      aria-current={section === BOARDS.href ? "page" : undefined}
+      className="hidden size-8 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-muted aria-[current=page]:text-foreground md:inline-flex"
+    >
+      <Bookmark className="size-4" aria-hidden />
+    </Link>
+  );
+}
+
 /**
  * Phones: the sections as a tab bar along the bottom edge, where a thumb
- * reaches, instead of five words squeezed into the top bar. 56px tall plus
+ * reaches, instead of words squeezed into the top bar. 56px tall plus
  * the home-indicator inset; the page leaves room for it (see AppShell).
  */
 export function MobileTabs() {
   const section = useSection();
-  const nav = useNav();
+  const [first, second, ...rest] = useNav();
+  const nav = [first, second, BOARDS, ...rest];
   const unread = useUnreadAlerts();
   return (
     <nav

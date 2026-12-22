@@ -1,19 +1,12 @@
-import { Suspense } from "react";
-import { Wall, WallFallback } from "@/components/wall";
-import { AccountDeletedNotice } from "@/components/account-deleted-notice";
-import { FIRST_COUNTS_SRC, FIRST_WALL_SRC } from "@/lib/data-source";
+import { redirect } from "next/navigation";
 
-export default function Home() {
-  return (
-    <>
-      {/* Starts the wall's first data requests while the JavaScript is still
-          downloading; the wall's own fetches then reuse the responses. */}
-      <link rel="preload" as="fetch" href={FIRST_WALL_SRC} crossOrigin="anonymous" />
-      {FIRST_COUNTS_SRC && <link rel="preload" as="fetch" href={FIRST_COUNTS_SRC} crossOrigin="anonymous" />}
-      <Suspense fallback={<WallFallback />}>
-        <Wall />
-      </Suspense>
-      <AccountDeletedNotice />
-    </>
-  );
+/**
+ * The home address (Art, 22 Dec 2026): Sites is where Blimp starts. The wall of blocks lived here before and is at
+ * /blocks now, so an old link to it (/?open=<block>, /?host=<store>, a shared search, the links the MCP gives) is
+ * sent on with everything it carried.
+ */
+export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(await searchParams)) for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, v);
+  redirect(query.size ? `/blocks?${query}` : "/sites");
 }

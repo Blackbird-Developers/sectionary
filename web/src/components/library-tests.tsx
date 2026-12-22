@@ -128,7 +128,7 @@ export function LibraryTestsView() {
   // On the wall, closing the block comes back here.
   const openBlock = (block: AbTestBlock) => {
     markReturn(block.blockId);
-    router.push(`/?open=${encodeURIComponent(block.blockId)}`);
+    router.push(`/blocks?open=${encodeURIComponent(block.blockId)}`);
   };
 
   const header = (
@@ -302,7 +302,7 @@ function wallFor(status: "live" | "ended", industry: string, platform: string, b
   if (industry) wall.set("industry", industry);
   if (platform) wall.set("platform", platform);
   if (block) wall.set("block", block);
-  return `/?${wall}`;
+  return `/blocks?${wall}`;
 }
 
 /** The library's live tests in a sentence, ahead of the pitch: the number is the library's only when no filter narrows it. */

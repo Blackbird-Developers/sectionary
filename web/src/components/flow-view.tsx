@@ -883,7 +883,7 @@ function PageBody({ page, shown, markers, onBlock }: { page: ProfilePage; shown:
         return (
           <li key={b.id}>
             <Link
-              href={`/?open=${encodeURIComponent(b.id)}`}
+              href={`/blocks?open=${encodeURIComponent(b.id)}`}
               onClick={(e) => {
                 // A plain click opens the block here, over this page; Cmd/Ctrl-click still opens it on the wall in a new tab.
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;

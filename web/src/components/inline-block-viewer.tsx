@@ -58,7 +58,7 @@ export function InlineBlockViewer({
   const onFilter = useCallback(
     (key: FilterKey, value: string) => {
       onLeave?.();
-      router.push(`/?${key}=${encodeURIComponent(value)}`);
+      router.push(`/blocks?${key}=${encodeURIComponent(value)}`);
     },
     [onLeave, router],
   );

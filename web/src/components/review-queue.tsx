@@ -1448,7 +1448,7 @@ function About({ item }: { item: Entry }) {
         <a href={b.pageUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           Source page <ExternalLink className="size-3" aria-hidden />
         </a>
-        <a href={`/?open=${encodeURIComponent(b.id)}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+        <a href={`/blocks?open=${encodeURIComponent(b.id)}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">
           Open the block <ExternalLink className="size-3" aria-hidden />
         </a>
       </div>
@@ -1688,7 +1688,7 @@ export function MyReviews() {
               {STATUS_LABEL[r.status]}
             </span>
             {r.blockId ? (
-              <a href={`/?open=${encodeURIComponent(r.blockId)}`} target="_blank" rel="noopener noreferrer" className="text-[12px] text-link underline-offset-4 hover:underline">
+              <a href={`/blocks?open=${encodeURIComponent(r.blockId)}`} target="_blank" rel="noopener noreferrer" className="text-[12px] text-link underline-offset-4 hover:underline">
                 {hidden ? "Hidden · open" : "Open"}
               </a>
             ) : (
