@@ -256,8 +256,10 @@ async function round(sql: Sql, runId: string, jobs: RetakeJob[], n: number, stop
     const asked = working.find((w) => w.job.id === job.id)?.page.explore;
     // What the search for new pages found first, as the app reads it from the start (newPagesOf), then a width that did not capture.
     const note = [asked ? exploreNote(e ?? { found: 0, captured: 0 }, false) : null, inPart.get(job.id) ?? null].filter(Boolean).join(" ") || null;
-    if (captureId) await finishJob(sql, job.id, { state: "done", captureId, note });
-    else await finishJob(sql, job.id, { state: "failed", note: at ? "The new capture did not reach the database." : "The crawler made no capture of the page." });
+    // A retake of the page asked while this one ran queues one more (finishJob): this run's next round takes it.
+    if (captureId) {
+      if (await finishJob(sql, job.id, { state: "done", captureId, note })) console.log(`${job.url}: asked again while it ran, so one more retake is queued.`);
+    } else await finishJob(sql, job.id, { state: "failed", note: at ? "The new capture did not reach the database." : "The crawler made no capture of the page." });
   }
 }
 

@@ -13,7 +13,7 @@ import {
   captureAt, claimQueued, failedRetakes, finishJob, finishRun, heartbeat, lastNightly, laterRetakes, liveRun, openRun, queuedCount, requestRetake, retakeStatus, retryFailed, setJobs,
   startLater,
 } from "../../web/src/server/retake-jobs.ts";
-import { aboutNewPages, newPagesOf, pageKey, progressLine, siteRetakes } from "../../web/src/lib/retake-progress.ts";
+import { aboutNewPages, askedAgainNote, newPagesOf, pageKey, progressLine, siteRetakes } from "../../web/src/lib/retake-progress.ts";
 import { inPartNote } from "../../web/src/lib/capture-failure.ts";
 
 let local: LocalDb;
@@ -197,6 +197,67 @@ test("asking for a page's retake now starts the one already waiting for later", 
   assert.equal(await queuedCount(sql), 0);
   await sql`UPDATE block_reviews SET retake_later = false WHERE id = ${r.id}`;
   assert.equal(await queuedCount(sql), 1);
+});
+
+test("a retake asked while its page's job runs gets one more job once that one is done, and only those asked since its capture count (nike.com, 21 Dec 2026)", async () => {
+  const host = "nike.com";
+  const url = "https://nike.com/";
+  const ask = (at: string, later = false) => sql`INSERT INTO block_reviews (capture_key, scope, reviewer_kind, reviewer_label, action, issue, status, retake_later, created_at)
+    VALUES (${sql.json({ host, url, viewport: "desktop" })}, 'page', 'person', 'Ben', 'retake', 'blank', 'open', ${later}, ${at}) RETURNING id`;
+  const [site] = await sql`INSERT INTO sites (host, origin) VALUES (${host}, 'https://nike.com') RETURNING id`;
+  const [page] = await sql`INSERT INTO pages (site_id, url, type, slug) VALUES (${site.id}, ${url}, 'home', 'home') RETURNING id`;
+  const capture = async (at: string) => (await sql`INSERT INTO captures (page_id, captured_at) VALUES (${page.id}, ${at}) RETURNING id`)[0].id as string;
+  // What the import does (platform/src/import.ts): it closes the page's retakes asked before the capture was taken,
+  // here all but `missed`, one it does not close for another reason.
+  const imported = (at: string, missed: string) => sql`UPDATE block_reviews SET status = 'applied', resolved_by = 'import', resolved_at = now()
+    WHERE action = 'retake' AND status = 'open' AND capture_key->>'url' = ${url} AND created_at < ${at}::timestamptz AND id <> ${missed}`;
+
+  // 13:46:18: a block is marked, its retake queues a job and a run takes it.
+  await ask("2026-12-21T13:46:18Z");
+  const run = await openRun(sql, "test");
+  const [first] = await claimQueued(sql, run!, 120);
+  assert.ok(first);
+  const [missed] = await ask("2026-12-21T13:40:00Z");
+  // The page is captured at 13:46:20, and more blocks are marked from 13:46:35 while the job still runs: they queue nothing.
+  const taken = "2026-12-21T13:46:20Z";
+  const one = await capture(taken);
+  await ask("2026-12-21T13:46:35Z");
+  await ask("2026-12-21T13:47:37Z");
+  await ask("2026-12-21T13:48:00Z", true);
+  assert.equal(await queuedCount(sql), 0, "the trigger finds the page's job unfinished");
+  await imported(taken, missed.id);
+
+  // Done, the job queues one more for the two asked since its capture, and says so; not for the one left for later,
+  // nor for the one asked before, which a retake after every retake would not close either.
+  const next = await finishJob(sql, first.id, { state: "done", captureId: one });
+  assert.ok(next);
+  assert.equal(await queuedCount(sql), 1);
+  const [queued] = await sql`SELECT j.state, r.created_at FROM retake_jobs j JOIN block_reviews r ON r.id = j.review_id WHERE j.id = ${next}`;
+  assert.equal(queued.state, "queued");
+  assert.equal(new Date(queued.created_at).toISOString(), "2026-12-21T13:47:37.000Z", "the newest of them");
+  const done = (await retakeStatus(sql)).jobs.find((j) => j.id === first.id)!;
+  assert.equal(done.note, askedAgainNote(2));
+  assert.equal(progressLine(done, null, Date.now()), `Retake done: the new capture waits in Incoming. ${askedAgainNote(2)}`);
+  assert.equal(await finishJob(sql, first.id, { state: "done", captureId: one }), null, "a job ends once");
+
+  // The run's next round takes it. Its capture is newer than every ask, so the import closes them and it ends there.
+  const [second] = await claimQueued(sql, run!, 120);
+  assert.equal(second?.id, next);
+  const again = "2026-12-21T13:52:00Z";
+  const two = await capture(again);
+  await imported(again, missed.id);
+  assert.equal(await finishJob(sql, second.id, { state: "done", captureId: two }), null, "nobody asked again");
+  assert.equal(await queuedCount(sql), 0);
+  assert.equal((await retakeStatus(sql)).jobs.find((j) => j.id === second.id)?.note, null);
+
+  // A failed job queues nothing: its page waits under Failed, for Try again.
+  await ask("2026-12-21T14:00:00Z");
+  const [third] = await claimQueued(sql, run!, 120);
+  assert.ok(third);
+  await ask("2026-12-21T14:01:00Z");
+  assert.equal(await finishJob(sql, third.id, { state: "failed", note: "The capture did not work: desktop: http-403" }), null);
+  assert.equal(await queuedCount(sql), 0);
+  await finishRun(sql, run!, "done");
 });
 
 test("the app reads the number of new pages from the note a run leaves", () => {
