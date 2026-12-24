@@ -46,23 +46,23 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.131.0",
-    "@aws-sdk/client-s3": "^3.679.0",
-    "@aws-sdk/lib-storage": "^3.679.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/lib-storage": "^3.1194.0",
     "blurhash": "^2.0.5",
     "css-select": "^7.0.0",
     "domhandler": "^6.0.1",
     "domutils": "^4.1.2",
-    "fflate": "^0.8.3",
+    "fflate": "^0.8.4",
     "parse5": "^8.1.1",
     "parse5-htmlparser2-tree-adapter": "^8.0.2",
-    "playwright": "1.58.0",
-    "robots-parser": "^3.0.1",
+    "playwright": "1.66.1",
+    "robots-parser": "^3.1.2",
     "sharp": "^0.35.6",
     "undici": "^7.30.5"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "tsx": "^4.19.0",
+    "tsx": "^4.23.16",
     "typescript": "^5.6.0"
   }
 }
