@@ -1,0 +1,72 @@
+{
+  "contract": "watch-capture/1",
+  "simulated": true,
+  "host": "beanpost.example",
+  "requestedUrl": "https://beanpost.example/",
+  "market": {
+    "requested": "IE",
+    "worker": "IE",
+    "served": null,
+    "servedFrom": "none"
+  },
+  "viewport": {
+    "name": "desktop",
+    "width": 1440,
+    "height": 900
+  },
+  "settingsVersion": 1,
+  "effectiveUrl": "https://beanpost.example/",
+  "capturedAt": "2026-12-21T09:12:41.000Z",
+  "httpStatus": 200,
+  "outcome": "complete",
+  "sections": [
+    {
+      "type": "header",
+      "headline": null,
+      "text": "Shop Subscribe About Basket (0)",
+      "button": null
+    },
+    {
+      "type": "announcement",
+      "headline": null,
+      "text": "30% off your first bag",
+      "button": null
+    },
+    {
+      "type": "hero",
+      "headline": "Fresh coffee, paused whenever you like",
+      "text": "Fresh coffee, paused whenever you like Roasted in small batches and sent to your door on the day you choose. Pick your roast",
+      "button": "Pick your roast"
+    },
+    {
+      "type": "unknown",
+      "headline": "How it works",
+      "text": "How it works Pick a roast, pick a day, change or cancel whenever you like from your account.",
+      "button": null
+    },
+    {
+      "type": "featured-collection",
+      "headline": "Bestsellers",
+      "text": "Bestsellers Espresso £11.00 Decaf £10.00 Travel cup £19.00",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Loved by 4,000 homes",
+      "text": "Loved by 4,000 homes People who work nights, study late or rise early tell us what they like about the weekly bag.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Questions people ask",
+      "text": "Questions people ask Can I pause? Can I swap the roast? What happens when I am away for a week?",
+      "button": null
+    },
+    {
+      "type": "footer",
+      "headline": null,
+      "text": "Contact Delivery Terms Privacy",
+      "button": null
+    }
+  ]
+}

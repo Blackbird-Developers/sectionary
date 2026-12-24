@@ -60,9 +60,9 @@ export async function deleteAccount(user: Pick<SessionUser, "id">, by: DeletedBy
   }) as Promise<DeleteOutcome>;
 }
 
-/** One account's data (user_data(), migration 40): the staff export and the preview before a delete. Null when there is no such account. */
+/** One account's data (user_data(), migration 40, and watch_data(), migration 60): the staff export and the preview before a delete. Null when there is no such account. */
 export async function userData(userId: string): Promise<Record<string, unknown> | null> {
-  const [row] = await database()`SELECT user_data(${userId}) AS data`;
+  const [row] = await database()`SELECT user_data(${userId}) || watch_data(${userId}) AS data`;
   return (row?.data as Record<string, unknown> | null) ?? null;
 }
 
@@ -89,6 +89,9 @@ export function dataSummary(data: Record<string, unknown>): { label: string; cou
     { label: "Items on those boards", count: items },
     { label: "Items added to other people's boards (stay, unnamed)", count: n("items_on_other_boards") },
     { label: "Stores followed", count: n("store_follows") },
+    { label: "Stores watched, now or before", count: n("watched_stores") },
+    { label: "Weekly Watch issues", count: n("watch_issues") },
+    { label: "Stores asked for in Watch", count: n("watch_requests") },
     { label: "API keys", count: n("api_keys") },
     { label: "Sessions", count: n("sessions") },
     { label: "Blocks opened (by day)", count: n("opened_blocks") },

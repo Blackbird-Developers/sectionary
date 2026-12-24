@@ -1,0 +1,83 @@
+{
+  "about": "How AWS would start Competitor Watch's three runs. Not applied anywhere, and every schedule is DISABLED. Each entry of \"schedules\" is the input of `aws scheduler create-schedule`. What has to be there first: docs/WATCH.md, \"In AWS: not turned on\". The times are the ones in platform/src/watch-schedule.ts, and its tests compare the two.",
+  "schedules": [
+    {
+      "Name": "blimp-watch-weekly",
+      "Description": "Competitor Watch, the weekly run: queues the week's checks and looks at those due. A schedule at another time needs WATCH_WEEKLY_AT to say the same.",
+      "State": "DISABLED",
+      "ScheduleExpression": "cron(0 6 ? * MON *)",
+      "ScheduleExpressionTimezone": "UTC",
+      "FlexibleTimeWindow": { "Mode": "OFF" },
+      "Target": {
+        "Arn": "arn:aws:ecs:eu-west-1:944851228389:cluster/sectionary",
+        "RoleArn": "set when the schedule is made: a role that may start the sectionary-crawler task",
+        "EcsParameters": {
+          "TaskDefinitionArn": "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler",
+          "LaunchType": "FARGATE",
+          "TaskCount": 1,
+          "NetworkConfiguration": {
+            "awsvpcConfiguration": {
+              "Subnets": ["set when the schedule is made: the crawler's subnets (ops/aws/crawler-setup.sh prints them)"],
+              "SecurityGroups": ["set when the schedule is made: the crawler's security group"],
+              "AssignPublicIp": "ENABLED"
+            }
+          }
+        },
+        "Input": "{\"containerOverrides\":[{\"name\":\"crawler\",\"command\":[\"watch-schedule\",\"weekly\"]}]}",
+        "RetryPolicy": { "MaximumRetryAttempts": 3, "MaximumEventAgeInSeconds": 3600 }
+      }
+    },
+    {
+      "Name": "blimp-watch-wakeup",
+      "Description": "Competitor Watch, a wakeup: takes back what a failed or dead run left, works through the stores accounts asked for, and raises the alerts.",
+      "State": "DISABLED",
+      "ScheduleExpression": "rate(5 minutes)",
+      "ScheduleExpressionTimezone": "UTC",
+      "FlexibleTimeWindow": { "Mode": "OFF" },
+      "Target": {
+        "Arn": "arn:aws:ecs:eu-west-1:944851228389:cluster/sectionary",
+        "RoleArn": "set when the schedule is made: a role that may start the sectionary-crawler task",
+        "EcsParameters": {
+          "TaskDefinitionArn": "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler",
+          "LaunchType": "FARGATE",
+          "TaskCount": 1,
+          "NetworkConfiguration": {
+            "awsvpcConfiguration": {
+              "Subnets": ["set when the schedule is made: the crawler's subnets (ops/aws/crawler-setup.sh prints them)"],
+              "SecurityGroups": ["set when the schedule is made: the crawler's security group"],
+              "AssignPublicIp": "ENABLED"
+            }
+          }
+        },
+        "Input": "{\"containerOverrides\":[{\"name\":\"crawler\",\"command\":[\"watch-schedule\",\"wakeup\"]}]}",
+        "RetryPolicy": { "MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 300 }
+      }
+    },
+    {
+      "Name": "blimp-watch-publish",
+      "Description": "Competitor Watch, the publishing run, at the cutoff of the week that has just ended: freezes the week's list and makes each account's issue.",
+      "State": "DISABLED",
+      "ScheduleExpression": "cron(0 0 ? * MON *)",
+      "ScheduleExpressionTimezone": "UTC",
+      "FlexibleTimeWindow": { "Mode": "OFF" },
+      "Target": {
+        "Arn": "arn:aws:ecs:eu-west-1:944851228389:cluster/sectionary",
+        "RoleArn": "set when the schedule is made: a role that may start the sectionary-crawler task",
+        "EcsParameters": {
+          "TaskDefinitionArn": "arn:aws:ecs:eu-west-1:944851228389:task-definition/sectionary-crawler",
+          "LaunchType": "FARGATE",
+          "TaskCount": 1,
+          "NetworkConfiguration": {
+            "awsvpcConfiguration": {
+              "Subnets": ["set when the schedule is made: the crawler's subnets (ops/aws/crawler-setup.sh prints them)"],
+              "SecurityGroups": ["set when the schedule is made: the crawler's security group"],
+              "AssignPublicIp": "ENABLED"
+            }
+          }
+        },
+        "Input": "{\"containerOverrides\":[{\"name\":\"crawler\",\"command\":[\"watch-schedule\",\"publish\"]}]}",
+        "RetryPolicy": { "MaximumRetryAttempts": 3, "MaximumEventAgeInSeconds": 3600 }
+      }
+    }
+  ]
+}

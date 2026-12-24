@@ -46,6 +46,10 @@ export const NOT_IN_AWS: Readonly<Record<string, string>> = {
   viewer: "the viewer is a web page on a computer (localhost:4321); in AWS, captures are looked at after the import, in the app",
   test: "the tests run on a computer, before a pull request",
   typecheck: "the type-check runs in CI, on every pull request",
+  "watch-look:art": "a demonstration on made-up pages served by the computer it runs on (BLIMP-67); it never visits a store",
+  "watch-look:pages": "a check of ten made-up store homepages served by the computer it runs on (BLIMP-67); it never visits a store",
+  "watch-look:cases": "a check of two made-up store homepages for Watch's known weak spots, served by the computer it runs on (BLIMP-91); it never visits a store",
+  "watch-look:irish": "a made-up Irish homepage served by the computer it runs on, checked or kept open for a local weekly run (BLIMP-92); it never visits a store",
 };
 
 /** Kept between runs, under CRAWLER_STATE. */

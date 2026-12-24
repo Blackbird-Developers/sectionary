@@ -3,8 +3,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bookmark, Flag, FlaskConical, LayoutGrid, Route, Store } from "lucide-react";
-import { useIsStaff } from "@/lib/account";
+import { Bookmark, Eye, Flag, FlaskConical, LayoutGrid, Route, Store } from "lucide-react";
+import { useCanWatch, useIsStaff } from "@/lib/account";
 import { useUnreadAlerts } from "@/lib/follows-client";
 import { currentSection, defaultSection, subscribeVisits } from "@/lib/nav-history";
 
@@ -22,9 +22,16 @@ const newAlerts = (n: number) => `, ${n} new alert${n === 1 ? "" : "s"}`;
 /** Staff only: the review queue (users.is_staff). The page and its data refuse everyone else on the server. */
 const REVIEW = { href: "/review", label: "Review", icon: Flag };
 
-/** The sections this viewer gets: the five, and Review after them for staff once the account has answered. */
+/**
+ * Competitor Watch: only for an account in the pilot while Watch is on (`watch` in /api/account, from the same W06
+ * check as the pages). Nobody else sees the entry, and /watch answers them a 404 as a page that does not exist.
+ */
+const WATCH = { href: "/watch", label: "Watch", icon: Eye };
+
+/** The sections this viewer gets: the five, with Watch right after A/B tests for the pilot and Review last for staff, once the account has answered. */
 function useNav() {
-  return useIsStaff() ? [...NAV, REVIEW] : NAV;
+  const watch = useCanWatch(), staff = useIsStaff();
+  return [...NAV.flatMap((n) => (watch && n.href === ALERTS ? [n, WATCH] : [n])), ...(staff ? [REVIEW] : [])];
 }
 
 /**

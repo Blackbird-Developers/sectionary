@@ -1,0 +1,76 @@
+<!doctype html>
+<!-- Made-up store for Blimp's Watch tests (simulated). Beanpost does not exist; nothing here was copied from a real store. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beanpost | Coffee by post</title>
+<meta property="og:price:currency" content="EUR">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Georgia, serif; color: #2b211b; background: #fbf7f2; }
+  header, section, footer { width: 100%; padding: 48px 6vw; }
+  header { display: flex; justify-content: space-between; align-items: center; min-height: 80px; padding-top: 20px; padding-bottom: 20px; background: #2b211b; color: #fbf7f2; }
+  header nav a { color: #fbf7f2; margin-left: 24px; text-decoration: none; }
+  .hero { min-height: 520px; display: flex; flex-direction: column; justify-content: center; background: #e9d8c4; }
+  .hero h1 { font-size: 56px; margin: 0 0 16px; max-width: 760px; }
+  .hero p { font-size: 20px; max-width: 620px; }
+  a.button { display: inline-block; padding: 16px 28px; background: #2b211b; color: #fbf7f2; text-decoration: none; border-radius: 4px; margin-top: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  .card { background: #fff; padding: 24px; min-height: 180px; }
+  section { min-height: 320px; }
+  footer { min-height: 200px; background: #2b211b; color: #fbf7f2; }
+</style>
+</head>
+<body>
+<header id="shopify-section-header" class="shopify-section" data-section-type="header">
+  <strong>Beanpost</strong>
+  <nav><a href="/collections/coffee">Coffee</a><a href="/pages/how-it-works">How it works</a><a href="/pages/gifts">Gifts</a><a href="/cart">Bag</a></nav>
+</header>
+
+<section id="shopify-section-hero" class="shopify-section hero" data-section-type="image-banner">
+  <h1>Roasted this week, at your door in two days</h1>
+  <p>Small-batch beans from three Irish roasters, ground for your brewer or left whole. Pause, skip or swap a bag at any time from your account.</p>
+  <a class="button" href="/collections/coffee">Choose your coffee</a>
+</section>
+
+<section id="shopify-section-featured" class="shopify-section" data-section-type="featured-collection">
+  <h2>This month's roasts</h2>
+  <div class="grid">
+    <div class="card"><h3>Harbour Blend</h3><p>Chocolate, toasted almond and a long, sweet finish. Medium roast, good with milk.</p><p>EUR 13.50 for 250 g</p></div>
+    <div class="card"><h3>Kilkenny Morning</h3><p>Red apple, honey and black tea. A light roast for filter and pour-over.</p><p>EUR 14.00 for 250 g</p></div>
+    <div class="card"><h3>Night Shift Decaf</h3><p>Caramel and cocoa, decaffeinated with water only. Medium roast.</p><p>EUR 13.00 for 250 g</p></div>
+  </div>
+  <a class="button" href="/collections/coffee">See all coffee</a>
+</section>
+
+<section id="shopify-section-steps" class="shopify-section" data-section-type="multicolumn">
+  <h2>How Beanpost works</h2>
+  <div class="grid">
+    <div class="card"><h3>1. Pick a coffee</h3><p>Tell us how you brew and what you like, or choose a bag yourself.</p></div>
+    <div class="card"><h3>2. Choose how often</h3><p>Every week, every two weeks or once a month. Change it whenever you want.</p></div>
+    <div class="card"><h3>3. Brew and rate</h3><p>Rate each bag and the next one gets closer to your taste.</p></div>
+  </div>
+</section>
+
+<section id="shopify-section-reviews" class="shopify-section" data-section-type="testimonials">
+  <h2>What subscribers say</h2>
+  <div class="grid">
+    <div class="card"><p>"The Harbour Blend has replaced every coffee in the house. Arrives on time, every time."</p><p>Made-up review, Cork</p></div>
+    <div class="card"><p>"Pausing over the holidays took ten seconds. That is why I stayed."</p><p>Made-up review, Galway</p></div>
+    <div class="card"><p>"Fresh enough that the bag still puffs when you open it."</p><p>Made-up review, Dublin</p></div>
+  </div>
+</section>
+
+<section id="shopify-section-newsletter" class="shopify-section" data-section-type="newsletter">
+  <h2>Roast notes, once a month</h2>
+  <p>New coffees, brewing tips and the occasional discount. No more than one e-mail a month.</p>
+  <form action="/contact#newsletter" method="post"><input type="email" name="email" placeholder="Your e-mail"><button type="submit">Sign up</button></form>
+</section>
+
+<footer id="shopify-section-footer" class="shopify-section" data-section-type="footer">
+  <p>Beanpost, made-up test store. Delivery in Ireland and the EU.</p>
+  <p><a href="/policies/shipping-policy" style="color:#fbf7f2">Shipping</a> · <a href="/policies/refund-policy" style="color:#fbf7f2">Returns</a> · <a href="/pages/contact" style="color:#fbf7f2">Contact</a></p>
+</footer>
+</body>
+</html>
