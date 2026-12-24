@@ -5,8 +5,12 @@ import { NAMED, rowName } from "@/server/page-named";
 import { versioned } from "@/lib/image-version";
 import { flowOrder, type FlowOrder } from "@/lib/flows";
 import { publicTier } from "@/lib/design-rating";
+import { WATCH_SOURCE } from "@/lib/watch";
 
 type Sql = ReturnType<typeof database>;
+
+/** Where Blimp knows a store from, as the site may say it: not that Watch brought it in. */
+export const sourcesOf = (r: Record<string, unknown>) => (r.sources as string[]).filter((s) => s !== WATCH_SOURCE);
 
 /** A `sites` row as the Store the contract describes. `n` is the row's place in its list. */
 export function toStore(r: Record<string, unknown>, n = 1): Store {
@@ -15,7 +19,7 @@ export function toStore(r: Record<string, unknown>, n = 1): Store {
     platform: r.platform as string | null, builder: r.builder as string | null, theme: r.theme_name as string | null,
     themeVersion: r.theme_version as string | null, currency: r.currency as string | null, country: r.country as string | null,
     industry: r.industry as string, industryScore: r.industry_score as number, apps: r.apps as string[],
-    collections: null, rank: r.rank as number | null, mentions: r.mentions as number, sources: r.sources as string[],
+    collections: null, rank: r.rank as number | null, mentions: r.mentions as number, sources: sourcesOf(r),
     validatedAt: (r.validated_at as Date | null)?.toISOString?.() ?? null,
     ...(publicTier(r.design_tier as number | null) ? { designTier: publicTier(r.design_tier as number | null)! } : {}),
   };
@@ -43,10 +47,12 @@ export const shotOf = (viewport: { image?: { thumbnail?: string | null } | null 
  * captured at all (the ranked list holds stores the crawler has not reached, shown with no pages as
  * before). What it leaves out is a store whose every capture still waits in /review/incoming, or
  * was rejected or taken down (migration 0026): a new store is not announced by an empty card before
- * anyone approved a page of it, and a store taken off the site is off its lists too.
+ * anyone approved a page of it, and a store taken off the site is off its lists too. It also leaves out a store
+ * never captured that is only there because Watch checks it (WATCH_SOURCE): to list it would tell that someone asked
+ * for it. Watch itself may still check it (watch_allowed(), migration 0064).
  */
 export const STORE_SHOWN = (sql: Sql, alias = "sites") => sql`(EXISTS (SELECT 1 FROM pages vp WHERE vp.site_id=${sql(alias)}.id AND vp.live_capture_id IS NOT NULL)
-  OR NOT EXISTS (SELECT 1 FROM pages vp JOIN captures vc ON vc.page_id=vp.id WHERE vp.site_id=${sql(alias)}.id))`;
+  OR (NOT ${WATCH_SOURCE}=ANY(${sql(alias)}.sources) AND NOT EXISTS (SELECT 1 FROM pages vp JOIN captures vc ON vc.page_id=vp.id WHERE vp.site_id=${sql(alias)}.id)))`;
 
 /** A capture's viewport as the importer stores it, once the image pipeline has run (viewportWithImage in platform/src/import.ts). */
 export type StoredViewport = {

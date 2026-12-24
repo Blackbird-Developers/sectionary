@@ -14,6 +14,8 @@ import { cn } from "@/lib/utils";
  * favicon blown up to 40px would look no better.
  */
 const faviconUrl = (host: string) => `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`;
+/** Endings kept for made-up addresses (RFC 2606): no store is there, so nobody is asked for its icon. */
+const madeUp = (host: string) => /\.(example|test|invalid|localhost)$/.test(host);
 
 /**
  * The store's favicon on a white tile, or its initial when there is none.
@@ -24,9 +26,11 @@ const faviconUrl = (host: string) => `https://www.google.com/s2/favicons?domain=
  * one. The colour is the icon itself, drawn again enormously behind: one
  * pixel from the middle of its top edge covers the whole badge. No canvas, so
  * it works on an image from another origin. A transparent edge shows white.
+ * `initialOnly` is for a store nobody else may learn of: its address is never
+ * sent to the favicon service.
  */
-export function StoreIcon({ host, brand, size = 20, className, fill = false }: { host: string; brand: string; size?: number; className?: string; fill?: boolean }) {
-  const [state, setState] = useState<"loading" | "ok" | "missing">("loading");
+export function StoreIcon({ host, brand, size = 20, className, fill = false, initialOnly = false }: { host: string; brand: string; size?: number; className?: string; fill?: boolean; initialOnly?: boolean }) {
+  const [state, setState] = useState<"loading" | "ok" | "missing">(initialOnly || madeUp(host) ? "missing" : "loading");
   const initial = (brand.trim()[0] ?? host[0] ?? "?").toUpperCase();
 
   return (

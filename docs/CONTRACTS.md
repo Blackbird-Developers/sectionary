@@ -11,6 +11,7 @@ them and the rules for changing them.
 | HTTP API | `api.ts` | Lane B | Lane C | `fixtures/api/*.json` |
 | Design profiles and benchmarks | `design.ts` | Lane B jobs (`profile-sites`, `benchmarks`) | Lane C API, MCP server | built from `fixtures/manifests/myzoobox.com` |
 | A/B test observations | `ab-tests.ts` | Lane A tests pass (`ab-pass`), one JSON line per store per day | Lane B importer (`ab-import`) | `fixtures/ab-tests/observations.jsonl` |
+| Watch captures (proposed) | `watch-capture.ts` | Lane A Watch capture entry point, one per weekly look | Lane B weekly job (`watch-run`) | `fixtures/watch/capture/` |
 
 ## Rules
 
@@ -820,3 +821,189 @@ needed, and a new key ends every older link. `npm run follow-emails` (from
 `web/`) makes the due emails and writes them to a folder; there is no sender
 yet (docs/OPS.md, "Email about followed stores"). The fixtures are the
 library's test, followed.
+
+### Competitor Watch (additive)
+
+Types are in `web/src/contracts/api.ts` (`Watch…`), tables in migration 0060, and how it works in [WATCH.md](WATCH.md).
+Every route is a 404 until `WATCH_UI` is `on`, 401 signed out, a 404 again for a signed-in account that is not in the
+pilot (`users.watch_pilot`, migration 0062), and `private, no-store` whatever it answers. `watchAccess()` in
+`web/src/server/watch.ts` decides this for routes and pages alike.
+
+| Route | Answer |
+|---|---|
+| `GET /api/watch` | `WatchList` |
+| `PUT /api/watch/[profileId]` with `WatchChange` | `WatchList`; 409 `WATCH_FULL` when every place is taken; 404 when the store cannot be watched (paused, not paid for, taken off), and then a swap leaves the old store watched |
+| `DELETE /api/watch/[profileId]` | `WatchList` |
+| `GET /api/watch/coverage?store=` | `WatchCoverage`. Status `unavailable` (migration 0067) for a store that may not be asked for or watched: blocked, removed by a Blimp admin, or hidden by the library. It never says which |
+| `GET /api/watch/issues` | `WatchIssues` |
+| `GET /api/watch/issues/[id]` | `WatchIssue`; 404 for another account's |
+| `POST /api/watch/issues/[id]/feedback` with `WatchFeedback` | `{ answers }` |
+| `GET /api/watch/requests?store=` | `WatchRequest`: `none`, `requested`, `declined` with `declineReason`, `published` with `profileId`, or `unavailable`. `kind` is the type of the account's request, `index` or `monitor`, and null when it has none. Also a 404 until `WATCH_REQUESTS` is `on` |
+| `POST /api/watch/requests` with `WatchRequestSave` | `WatchRequest`. Safe to repeat. 400 when it is not a public store's address; 409 `WATCH_REQUESTS_FULL` at 20 open requests; 409 `WATCH_UNAVAILABLE` ("This store is currently unavailable.") when the store may not be asked for, with nothing saved. Also a 404 until `WATCH_REQUESTS` is `on` |
+
+Staff review of the weekly checks: `GET /api/reviews/watch`, `POST /api/reviews/watch/[checkId]` and
+`POST /api/reviews/watch/findings/[id]` all answer `WatchReviewQueue`. They are a 404 to anyone who is not staff, and
+until `WATCH_REVIEW` is `on`. Being staff gives no place in the pilot, and the pilot gives no say over a check.
+
+Staff's view of the stores that were asked for (migration 0066): `GET /api/reviews/watch/requests` and
+`POST /api/reviews/watch/requests/[id]` with `WatchRequestDecision` (the final decline with the reason written for the
+customer, or the reopening of a declined store) answer `WatchRequestQueue`: one row a storefront, how many accounts
+wait and never who. A 404 to anyone who is not staff, and until `WATCH_REVIEW` and `WATCH_REQUESTS` are both `on`.
+
+### What the crawler hands to Watch (proposed, contract `watch-capture/1`)
+
+One weekly look at one store's home page, in `web/src/contracts/watch-capture.ts`. Lane A writes it, Lane B's weekly
+job reads it; Lane C sees only what the job makes of it. The four samples in `fixtures/watch/capture/` are made up and
+marked `"simulated": true`. `npm --prefix platform run watch:samples` prints what the job would do with each.
+
+| Field | Meaning |
+|---|---|
+| `requestedUrl`, `effectiveUrl` | The address asked for, and the one read after every redirect that was followed. `effectiveUrl` is null when the store was not contacted. |
+| `market` | `requested` (the profile's), `worker` (the country the request left from, measured on the worker for this look), `served` and `servedFrom` (the market the page itself says, read from the address, the currency or the country picker). Two capital letters, as `watch_profiles.market`. |
+| `viewport` | `desktop` 1440x900 or `mobile` 390x844, as `src/capture-page.ts` sets them. |
+| `settingsVersion` | The capture settings used. Looks with other settings are never compared. |
+| `capturedAt` | When the look ended, UTC with milliseconds: `2026-12-21T09:12:00.000Z`. |
+| `httpStatus` | The final HTTP status, or null when no answer came. A complete capture always has one, and it is 2xx. |
+| `outcome: "complete"` + `sections` | The page in order, top to bottom: `type`, `headline`, `text`, `button` (the button's words), the same shape as `SeenSection` in `watch-compare.ts`. Never empty, and at least one section has a heading. |
+| `sectionsCut` | On a complete capture only, and only ever `true`: the page had more sections than a look keeps (the first 40, top to bottom), so `sections` stops before the page does. Left out when every section was kept. `watchObservation()` carries it to the observation, so the comparison can tell a section pushed past the cut from one taken away (BLIMP-70). Additive: every capture valid before is valid still, so the contract stays `watch-capture/1`. |
+| `outcome: "failed"` + `failure`, `retry`, `detail`, `seen` | Why it did not work, in one word; whether trying again this week may help; what happened, for staff only; and for `partial` and `other-market` what did load, for staff to look at. A failed capture has no `sections`, so it cannot be read as a page. |
+
+Why a look is skipped, whether it is tried again this week, and the word an account is told once the store is published
+(`WATCH_CAPTURE_PROBLEM`; the sentences are `PROBLEM` in `web/src/lib/watch.ts`, and `error` has none of its own, so it
+reads "Something went wrong on our side."):
+
+| Skip | When | `retry` | Account word |
+|---|---|---|---|
+| `refused-by-us` | robots.txt, the block list or a removal request: the store was not contacted | no | `error` |
+| `redirected-away` | a redirect to another site or a refused address: stopped before following it | no | `other-address` |
+| `blocked` | 401, 403, 429 or a bot wall | no | `blocked` |
+| `password` | the store's password page | no | `blocked` |
+| `not-found` | 404 or 410 | no | `not-found` |
+| `timeout` | no answer in time | yes | `timeout` |
+| `partial` | the page loaded in part, or its blocks have no heading | yes, except a finished page whose blocks have no heading (then `seen` keeps them) | `empty-page` |
+| `other-market` | the store served the page for another market | no | `other-view` |
+| `error` | something failed on our side | yes | `error` |
+| `unverified-market` | a complete page, but the worker's country was not measured, or is not the one asked for | only when not measured | `error` |
+
+`refused-by-us` is told as `error`, not `blocked`: "The store did not let us open the page." is not true when we chose
+not to contact it, and the general sentence reveals neither the block list nor a removal request.
+
+Who is told what: before a store is published (an indexing request still pending, BLIMP-79 and BLIMP-80), capture
+results and problem words go to staff only. A final failure is not a decline, and the `PROBLEM` sentences are never
+shown as the reason for one: only staff decline a request, with a reason written for the person who asked, and a way
+to try again. The word above is told to an account only for a week missed on a store that is already published.
+
+What may be compared: `watchObservation()` turns a capture into the comparison's `Observation` only when it is complete
+and its market is verified. Verified means `market.worker` equals `market.requested`, and `market.served` is the same
+or unknown (null). A look whose `served` is unknown is compared on the worker's country alone, so a store that changes
+its market with no sign in the address, the currency or a country picker is a known limit. A page the store served for
+another market is written one way only: failed, `other-market`, with what loaded in `seen`; `readWatchCapture()` refuses
+a complete capture whose `served` is another market. Anything skipped leaves the profile's last approved check as it
+was (`watch_profiles.last_check_id`, which only a person's approval moves), so the next look is compared with that
+one, never with a skipped one. Whether two observations then match (same address, market, screen and settings) stays
+`compareChecks()`'s to decide. A skipped look's answer carries its `problem` and `retry`, so the weekly job takes both
+from the contract instead of working them out.
+
+What the weekly job does with a failure: `retry: true` is `LookError(problem, final = false)` in
+`platform/src/watch-run.ts`, so the store is tried again this week, `TRIES` (3) times in all, then the week is missed.
+`retry: false` is `final = true`: the week is missed at once. Either way the check keeps the problem word and no
+observation.
+
+#### Beside the crawler's manifest
+
+The capture is a separate, smaller record than the manifest (`web/src/contracts/manifest.ts`), which stays unchanged.
+Where they overlap they use the same names and formats:
+
+| Watch capture | Manifest | Difference |
+|---|---|---|
+| `host` | `site.host` | Same. |
+| `requestedUrl` | `page.url` | Same. |
+| `effectiveUrl` | none | New. The manifest has no final address, so a redirect to another country's page would not show. |
+| `capturedAt` | `page.capturedAt` | Same format (`toISOString()`, UTC with milliseconds). The manifest stamps the start of a capture, Watch the end of the look. |
+| `viewport` | the `desktop` / `mobile` keys, `ManifestViewport.width` | Same names and sizes (`VIEWPORTS`). Watch also keeps the height. |
+| `market` | `site.currency`, `site.locale`, both optional | New: the country asked for, the one the request left from, the one served and how that was known. |
+| `settingsVersion` | `capture.options`, `capture.commit` | Watch needs one number to compare by; the manifest keeps every option. |
+| `httpStatus` | `viewports[v].status` | Same meaning, one per look. |
+| `sections[]` `type`, `headline`, `text` | `blocks[]` `typeHint`, `headline`, `text` | Same meaning. |
+| `sections[].button` | `blocks[].buttons` (a count); `outline` button `text` (only with `--styles`, at most 40 characters) | Watch needs the button's words on every look: `src/watch-look.ts` reads the first visible button's words in each block. |
+| `outcome`, `failure`, `retry`, `detail` | `viewports[v].error`, `blocks[].error` (free text) | New: one typed word, so a failure is never read as an empty page. |
+| none | screenshots, styles, moments, clips, A/B versions | Not in Watch, which keeps text only (`watch_checks.observation`). |
+
+#### The look itself (BLIMP-67, `src/watch-look.ts`)
+
+`watchLook(browser, polite, ask)` makes one capture of one page; `npm run watch-look -- <url> --market IE [--viewport
+desktop|mobile] [--settings 1]` prints it. One page only: no site discovery, nothing written to the
+library, no screenshots. It reuses the crawler's rules and steps (the block list, robots.txt, the private-address guard,
+`openAndSettle`, `collectBlocks`) and never throws for anything a store does. Watch asks `collectBlocks` for sections no
+taller than one screen (`maxHeight`), because it tells sections apart by their headings: with the finder's usual limit
+of about two screens, a short page's middle came out as one block holding several sections, and a section added or
+taken away inside it was not seen. Every other capture keeps the usual limit.
+
+Redirects are walked one at a time without following any. Before each next address is asked for, it must be, in this
+order: a web address, off the block list, the same store (`www.` and a country subdomain count; on a platform that gives
+each store its own subdomain, such as `myshopify.com`, `webflow.io` or `wixsite.com`, the whole host must match:
+`SHARED_HOSTS`), a public address, and allowed by its robots.txt. A redirect that fails a rule stops there, before contacting it. The page the walk ended on is
+handed to the browser from that same answer, so the store is asked for it once; a script that sends the browser
+elsewhere afterwards is checked by the same rules. At most five redirects. A page that reloads itself is asked for
+once more, as the crawler does: one that reloads only once (to set a cookie, say) reads fine the second time, and one
+that reloads again stops the look as `error`, tried again later in the week.
+
+| What happened | `failure` | `retry` |
+|---|---|---|
+| The address asked for is on the block list, refused by robots.txt, private or not a web address | `refused-by-us` | no |
+| A redirect (or a script) leads to another site, a blocked or refused address, or more than five redirects | `redirected-away` | no |
+| 401, 403, 429, or a bot wall instead of the store | `blocked` | no |
+| The address ends on `/password`, or the page is the store's password page | `password` | no |
+| 404 or 410 | `not-found` | no |
+| No answer in time (30 s a request by default) | `timeout` | yes |
+| No block loaded, or blocks with no heading while the page still shows it is loading (a skeleton, a spinner, `aria-busy`) | `partial` | yes |
+| Blocks loaded with no heading and nothing still loading: the page has no heading tags, so it reads the same an hour later | `partial` | no, and `seen` keeps the blocks |
+| The page reloads itself again after one more try | `error` | yes |
+| The page says another market: the country picker or the address names another country, or it is priced in euros on a profile watched from outside the euro area | `other-market` | no |
+| 5xx, a connection error, robots.txt or the name of a redirect's host not answering | `error` | yes |
+
+`market.served` is read from the store's country picker, then the address (`/en-us/`, `uk.`), then a currency spent in one
+country only (USD, GBP and others). Euros name no single country, so they leave `served` null.
+
+`market.worker` is measured for each look by `measureWorker()` (`src/watch-worker.ts`): the crawler's AWS task asks its own
+task metadata (`ECS_CONTAINER_METADATA_URI_V4`, an address inside the task, so nothing outside is contacted) for its
+availability zone, and the zone's region gives the country (`eu-west-1c` is Ireland, IE). Off AWS, a region not in the
+table, or metadata that does not answer gives null, with the reason, and a look with no worker is never compared. The
+country is never read from a setting: `--worker-market` is accepted only with `--simulated`, for made-up pages. Known
+limit: this is the country the worker runs in, as AWS places it; a store that places visitors by a lookup of their
+address could still place an AWS address elsewhere. `market.served` is what catches that, when the page says it.
+
+Section words are kept to 1,000 characters, with e-mail addresses and phone numbers replaced. A look keeps the page's
+first 40 sections; when `collectBlocks` found more (its `dropped` count), the complete capture says `sectionsCut: true`.
+
+Tests on made-up pages served from the computer they run on: `src/watch-look.test.ts`. Art's three versions of one
+made-up home page (`fixtures/watch/pages/beanpost/`) through the real check and Watch's comparison: `npm run
+watch-look:art`. Ten made-up store homepages, one each in the markup habits of Shopify (a Dawn-style theme), Shopify
+Hydrogen, WooCommerce, BigCommerce, Magento, Squarespace, Wix, Webflow, PrestaShop and Salesforce Commerce Cloud, each with
+an edited copy and a copy with only week-to-week noise (`fixtures/watch/pages/<store>/`, expected findings in
+`fixtures/watch/pages/labels.json`): `npm run watch-look:pages` (`-- --out <folder>` saves the thirty captures as samples),
+tested by `src/watch-look-pages.test.ts`. Two more made-up homepages for Watch's known weak spots, laid out the same way
+(`fixtures/watch/cases/<store>/`, labels in `fixtures/watch/cases/cases.json`, BLIMP-91 for BLIMP-70): `lanternway`, a
+page of 45 blocks (a look keeps 40, and says `sectionsCut: true`) given one new banner at the top, and `brambleford`, a banner whose title is a styled
+div, not a heading, with its title reworded. `npm run watch-look:cases` prints the four results with missed changes and
+false alarms apart, and answers each case's question (is the last section a look kept reported removed; is the banner
+found, said to be unsure, or is the week wrongly quiet). `src/watch-look-cases.test.ts` keeps the two edits as todo
+tests of what Watch should do, until BLIMP-70 fixes the comparison; the no-change copies must stay quiet. Today both
+edits are wrong: `lanternway` gives the new banner and a false "section removed" for the last section the look kept, and
+`brambleford` reads as unchanged. A banner section named as an announcement bar is furniture and left out on purpose, so
+`lanternway`'s new banner is an ordinary banner section. One made-up Irish homepage for the first scheduled check in staff
+review (BLIMP-92), `fixtures/watch/irish/corrlough/`: the page as it is, a copy a week later with only noise (a new cache
+number, session token and basket count) and the page with only its main button reworded. `npm run watch-look:irish`
+runs the three through the real check, market IE and desktop, and Watch's comparison, and expects the copy unchanged and
+one finding, the button, for the reworded page (`-- --out <folder>` saves the captures). `npm run watch-look:irish --
+--serve [--port 4192] [--version original|copy|button]` makes no look: it keeps one version at
+`http://127.0.0.1:4192/` for a weekly run on the same computer to read, and serves another after a request to
+`/_blimp/version/<version>`, so a test clock can move the page on a week. A process that looks at 127.0.0.1 must set
+`CRAWLER_ALLOW_PRIVATE=1`. Tested without a browser by `src/watch-look-irish.test.ts`. The four
+commands are kept out of AWS (`NOT_IN_AWS` in `ops/crawler/run.ts`). The
+worker's country: `src/watch-worker.test.ts`, against a made-up metadata address on this computer.
+
+Unlike the other contract files this one holds two small functions, `readWatchCapture()` and `watchObservation()`. They
+have no imports and use nothing but the language, so the crawler and the platform check a capture by the same rule
+without either importing the other's code. Tests: `src/watch-capture.test.ts` (crawler) and
+`platform/src/watch-capture.test.ts` (platform).

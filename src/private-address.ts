@@ -51,6 +51,8 @@ for (const [net, bits] of [
 ] as const) blocked.addSubnet(net, bits, 'ipv6');
 
 const allowed = () => process.env.CRAWLER_ALLOW_PRIVATE === '1';
+/** Whether CRAWLER_ALLOW_PRIVATE=1 lets the crawler reach this computer (tests against a local server only). */
+export const privateAllowed = allowed;
 
 /** Whether `ip` is an address the crawler must not visit. An IPv4-mapped IPv6 address counts as its IPv4 one. */
 export function isPrivateAddress(ip: string): boolean {

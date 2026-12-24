@@ -117,5 +117,61 @@ jobs:
         working-directory: web
       - run: npm run deletion:acceptance
         working-directory: web
+      - run: npm run watch:acceptance
+        working-directory: web
       - run: npm test
         working-directory: platform
+
+  watch-concurrency:
+    name: Watch limits with requests at the same instant (a real Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          # A throwaway database that lives as long as this job.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: platform/package-lock.json
+      - run: npm ci
+        working-directory: platform
+      - run: npx tsx --test src/watch-concurrency.test.ts
+        working-directory: platform
+        env:
+          WATCH_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+          # Without the database the suite fails here instead of skipping: a skipped run never counts as green.
+          WATCH_TEST_REQUIRED: "on"
+
+  watch-integration:
+    name: Watch two-account check (two customers, one store, a reviewer, known faults put in)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            platform/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm ci
+        working-directory: platform
+      # Made-up stores in a throwaway database: no network, no secrets, nothing sent. The output names no account or
+      # id; the counts, and each check that fails, also go to the job summary.
+      - name: One week with two customers, one shared store and a reviewer
+        run: npm run watch:integration
+        working-directory: web
+      - name: Each fault put in is caught by its own checks
+        if: ${{ !cancelled() }}
+        run: npm run watch:integration -- --prove
+        working-directory: web

@@ -1,0 +1,48 @@
+{
+  "url": "https://pawplan.example/",
+  "observedAt": "2026-12-08T09:16:00.000Z",
+  "sections": [
+    {
+      "type": "header",
+      "headline": null,
+      "text": "Shop Subscribe About Basket (0)",
+      "button": null
+    },
+    {
+      "type": "announcement",
+      "headline": null,
+      "text": "New: salmon recipe",
+      "button": null
+    },
+    {
+      "type": "hero",
+      "headline": "Dinner, sorted by breed",
+      "text": "Dinner, sorted by breed Fresh food in weighed bags, posted weekly. Build a plan",
+      "button": "Build a plan"
+    },
+    {
+      "type": "unknown",
+      "headline": "Made for your dog",
+      "text": "Made for your dog Tell us the breed, age and any allergies. We weigh each bag to match.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Vets on the team",
+      "text": "Vets on the team Two vets check every recipe before it goes in a bag.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "First box promise",
+      "text": "First box promise If your dog won't eat it, tell us and we refund the first box.",
+      "button": null
+    },
+    {
+      "type": "footer",
+      "headline": null,
+      "text": "Contact Delivery Terms Privacy",
+      "button": null
+    }
+  ]
+}

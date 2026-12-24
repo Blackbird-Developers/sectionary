@@ -55,7 +55,9 @@ const nextConfig: NextConfig = {
   // Lets a phone on the same Wi-Fi open the dev server by the Mac's address
   // (http://192.168.x.x:3000). Without it Next.js blocks the dev scripts for
   // any host but localhost and the page never hydrates. Development only.
-  allowedDevOrigins: ["192.168.*.*"],
+  // 127.0.0.1: the Watch demo's doors, so it keeps cookies apart from other
+  // local servers on localhost (BLIMP-90).
+  allowedDevOrigins: ["192.168.*.*", "127.0.0.1"],
 
   // Development only: DEV_API_PROXY=https://sectionary-pink.vercel.app sends
   // /api/* to that deployment, so with the NEXT_PUBLIC_*_SRC values set to the

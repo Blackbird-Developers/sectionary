@@ -45,3 +45,13 @@ export type {
   Taxonomy,
   ViewCheck,
 } from "./api";
+export type {
+  WatchCapture,
+  WatchCaptureComplete,
+  WatchCaptureFailed,
+  WatchCaptureFailure,
+  WatchCaptureMarket,
+  WatchCaptureObservation,
+  WatchCaptureSection,
+  WatchCaptureViewport,
+} from "./watch-capture";

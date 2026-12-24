@@ -1,0 +1,6 @@
+[
+  { "store": "https://www.beanpost.example/", "market": "IE" },
+  { "store": "beanpost.example/?utm_source=newsletter", "market": "IE" },
+  { "store": "beanpost.example", "market": "US" },
+  { "store": "gone.example", "market": "IE" }
+]
