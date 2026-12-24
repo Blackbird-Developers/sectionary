@@ -3,7 +3,7 @@
 // Every request goes through the politeness rules, and the final list is
 // filtered by robots.txt (Shopify's default disallows /cart, /checkout and
 // /account, so those drop out on third-party stores).
-import { load } from 'cheerio';
+import { load } from './cheerio-lite.js'; // cheerio's fixed parts, until cheerio releases on them (BLIMP-99)
 import { Politeness, PoliteError, type Lane } from './polite.js';
 import { LOCALE_PREFIX, pageSlug, pageType } from './capture-page.js';
 

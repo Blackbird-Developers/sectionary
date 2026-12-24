@@ -24,7 +24,7 @@
 // lets the variation add one class to <html> (Sisterly's headline test does). The
 // page's own CSS then says which version that class shows, so the text of both
 // versions is read from the page, with no second visit.
-import * as cheerio from 'cheerio';
+import * as cheerio from './cheerio-lite.js'; // cheerio's fixed parts, until cheerio releases on them (BLIMP-99)
 import type { AbAudience, AbChange, AbExperiment, AbPageRule, AbReading, AbTestType, AbTrace, AbVariation } from '../web/src/contracts/ab-tests.js';
 import { cleanText, configHash, cookStringLiteral, literalEnd, stripSecrets } from './ab-tools.js';
 
@@ -262,7 +262,7 @@ export function textSwap($: cheerio.CheerioAPI, className: string, on: 'html' | 
           if (t) out.push(t);
         });
       } catch {
-        // a selector cheerio does not understand
+        // a selector css-select does not understand
       }
     }
     return uniq(out);
