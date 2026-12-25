@@ -43,7 +43,12 @@ const STEP = 48;
 const COVER_RATIO = 10 / 16;
 
 /** Labels the Platform filter used to put in the address: /sites?platform=Custom (Next.js) is a link people may have kept. */
-const PLATFORM_WAS: Record<string, string> = { "Custom (Next.js)": "Custom Built", "Custom (Nuxt)": "Custom Built" };
+const PLATFORM_WAS: Record<string, string> = {
+  "Custom (Next.js)": "Custom Built",
+  "Custom (Nuxt)": "Custom Built",
+  // Unlabelled until 22 Dec 2026, so the raw value was what the filter wrote.
+  "salesforce-commerce-cloud": "Salesforce Commerce Cloud",
+};
 
 /** The screen a phone's cover is shown in. */
 const PHONE_RATIO = 19 / 9;
@@ -192,6 +197,13 @@ export function SitesGrid() {
                 triggerClassName="h-8 text-[13px]"
                 options={[{ value: "", label: "Any design" }, ...RATED]}
               />
+            )}
+            {/* A search that came with the link: the bar has no box of its own, so the words are shown where they can be taken off. */}
+            {q && (
+              <Button variant="outline" size="sm" active onClick={() => set("q", "")} aria-label={`Remove the search for ${q}`}>
+                <span className="max-w-40 truncate">“{q}”</span>
+                <X className="size-3" />
+              </Button>
             )}
             {active && (
               <Button variant="ghost" size="sm" onClick={() => router.replace(viewport === "mobile" ? `${pathname}?vp=mobile` : pathname, { scroll: false })}>

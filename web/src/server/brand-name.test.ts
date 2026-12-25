@@ -24,6 +24,21 @@ test("a store's name is spelt as its title spells it", () => {
   for (const [brand, title, name] of cases) assert.equal(brandName(brand, title), name, brand);
 });
 
+test("brackets, quotes and dividers around a name are not part of it", () => {
+  assert.equal(brandName("nike", "Shoes and apparel (Nike)"), "Nike");
+  assert.equal(brandName("nike", '"Nike" \u2013 Just Do It'), "Nike");
+  assert.equal(brandName("nike", "Nike| Just Do It"), "Nike");
+  assert.equal(brandName("nike", "\u201cNike\u201d shoes"), "Nike");
+});
+
+test("a spelling with no capital letter is not taken as the name", () => {
+  assert.equal(brandName("on", "Running shoes built on Swiss engineering | On"), "On");
+  assert.equal(brandName("allbirds", "allbirds.com | Sustainable shoes"), "Allbirds");
+  assert.equal(brandName("maurices", "Women's Fashion | Denim, Accessories, Plus Size & More | maurices"), "Maurices");
+  // One capital anywhere is the store's own spelling.
+  assert.equal(brandName("remarkable", "reMarkable: The Paper Tablets for Focused Work"), "reMarkable");
+});
+
 test("a title that never spells the name leaves the label, with a capital", () => {
   assert.equal(brandName("anker", null), "Anker");
   assert.equal(brandName("onepeloton", "Peloton: Innovative exercise equipment and personalized workout plans"), "Onepeloton");
