@@ -109,6 +109,8 @@ export const users = pgTable("users", {
   lastSignInAt: timestamp("last_sign_in_at", { withTimezone: true }),
   // May review blocks (migration 22). Set by hand; checked on the server by every review route.
   isStaff: boolean("is_staff").notNull().default(false),
+  // In the Competitor Watch pilot (migration 62). Set by hand; apart from isStaff.
+  watchPilot: boolean("watch_pilot").notNull().default(false),
   // Following stores (migration 34): when the account last looked at its alerts, what it gets by email about the
   // stores it follows ('weekly', 'daily' or 'off') and when the last of those emails went out.
   alertsSeenAt: timestamp("alerts_seen_at", { withTimezone: true }), followEmail: text("follow_email").notNull().default("weekly"),
@@ -418,3 +420,115 @@ export const reviewDaySync = pgTable("review_day_sync", {
   attempts: smallint("attempts").notNull().default(0), nextTryAt: timestamp("next_try_at", { withTimezone: true }).notNull().defaultNow(),
   problem: text("problem"), sentAt: timestamp("sent_at", { withTimezone: true }),
 }, (t) => [uniqueIndex("review_day_sync_user_id_work_date_key").on(t.userId, t.workDate)]);
+// Competitor Watch (migration 60). Shared: profiles, checks, findings, reviews. Private to one account: selections, issues, feedback.
+export const watchProfiles = pgTable("watch_profiles", {
+  id: uuid("id").primaryKey().defaultRandom(), siteId: uuid("site_id").notNull().references(() => sites.id, { onDelete: "cascade" }),
+  pageUrl: text("page_url").notNull(), market: text("market").notNull(), viewport: text("viewport").notNull().default("desktop"),
+  settingsVersion: integer("settings_version").notNull().default(1), status: text("status").notNull().default("new"), funded: boolean("funded").notNull().default(false),
+  // The last approved check. No .references(): checks point back at profiles.
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }), lastCheckId: uuid("last_check_id"), ...timestamps,
+}, (t) => [uniqueIndex("watch_profiles_site_id_page_url_market_viewport_settings_versi_key").on(t.siteId, t.pageUrl, t.market, t.viewport, t.settingsVersion)]);
+
+export const watchChecks = pgTable("watch_checks", {
+  id: uuid("id").primaryKey().defaultRandom(), profileId: uuid("profile_id").notNull().references(() => watchProfiles.id, { onDelete: "cascade" }),
+  week: date("week").notNull(), state: text("state").notNull().default("queued"), attempts: smallint("attempts").notNull().default(0),
+  notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(), leaseUntil: timestamp("lease_until", { withTimezone: true }), leaseId: uuid("lease_id"),
+  problem: text("problem"), outcome: text("outcome"), observation: jsonb("observation"), observedAt: timestamp("observed_at", { withTimezone: true }),
+  previousId: uuid("previous_id"), ...timestamps,
+}, (t) => [uniqueIndex("watch_checks_profile_id_week_key").on(t.profileId, t.week), index("watch_checks_open_idx").on(t.notBefore).where(sql`state IN ('queued', 'running')`),
+  index("watch_checks_review_idx").on(t.createdAt).where(sql`state = 'in-review'`)]);
+
+export const watchFindings = pgTable("watch_findings", {
+  id: uuid("id").primaryKey().defaultRandom(), checkId: uuid("check_id").notNull().references(() => watchChecks.id, { onDelete: "cascade" }),
+  eventKey: text("event_key").notNull(), kind: text("kind").notNull(), beforeText: text("before_text"), afterText: text("after_text"), fact: text("fact").notNull(),
+  interpretation: text("interpretation"), draftedBy: text("drafted_by").notNull().default("rules"), state: text("state").notNull().default("draft"),
+  correctedAt: timestamp("corrected_at", { withTimezone: true }), ...timestamps,
+}, (t) => [uniqueIndex("watch_findings_check_id_event_key_key").on(t.checkId, t.eventKey)]);
+
+export const watchReviews = pgTable("watch_reviews", {
+  id: uuid("id").primaryKey().defaultRandom(), checkId: uuid("check_id").notNull().references(() => watchChecks.id, { onDelete: "cascade" }),
+  findingId: uuid("finding_id").references(() => watchFindings.id, { onDelete: "cascade" }), decision: text("decision").notNull(), reason: text("reason").notNull(),
+  was: jsonb("was"), became: jsonb("became"), reviewerId: uuid("reviewer_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("watch_reviews_check_idx").on(t.checkId)]);
+
+export const watchSelections = pgTable("watch_selections", {
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), profileId: uuid("profile_id").notNull().references(() => watchProfiles.id, { onDelete: "cascade" }),
+  goal: text("goal").notNull(), active: boolean("active").notNull().default(true), startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
+}, (t) => [primaryKey({ columns: [t.userId, t.profileId] }), index("watch_selections_profile_idx").on(t.profileId).where(sql`active`)]);
+
+// Who was admitted to the weekly check, paused and resumed, and why (migration 65). It names no customer; closed to the web app.
+export const watchAdmissions = pgTable("watch_admissions", {
+  id: uuid("id").primaryKey().defaultRandom(), profileId: uuid("profile_id").references(() => watchProfiles.id, { onDelete: "set null" }),
+  host: text("host").notNull(), pageUrl: text("page_url").notNull(), market: text("market").notNull(), viewport: text("viewport").notNull(), settingsVersion: integer("settings_version").notNull(),
+  action: text("action").notNull(), outcome: text("outcome").notNull(), reason: text("reason"), cap: integer("cap"), taken: integer("taken"), source: text("source").notNull().default("staff"),
+  byUser: uuid("by_user").references(() => users.id, { onDelete: "set null" }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().default(sql`clock_timestamp()`),
+}, (t) => [index("watch_admissions_profile_idx").on(t.profileId, t.createdAt), index("watch_admissions_host_idx").on(t.host, t.createdAt)]);
+
+// Stores that were asked for (migration 66). A candidate is shared and names no account; a request is private to its account.
+export const watchCandidates = pgTable("watch_candidates", {
+  id: uuid("id").primaryKey().defaultRandom(), host: text("host").notNull(), path: text("path").notNull().default("/"), market: text("market").notNull(),
+  viewport: text("viewport").notNull().default("desktop"), settingsVersion: integer("settings_version").notNull().default(1), state: text("state").notNull().default("waiting"),
+  hold: text("hold"), lookedAt: timestamp("looked_at", { withTimezone: true }), profileId: uuid("profile_id").references(() => watchProfiles.id, { onDelete: "set null" }),
+  customerReason: text("customer_reason"), staffNote: text("staff_note"), decidedBy: uuid("decided_by").references(() => users.id, { onDelete: "set null" }),
+  decidedAt: timestamp("decided_at", { withTimezone: true }), publishedAt: timestamp("published_at", { withTimezone: true }), ...timestamps,
+}, (t) => [uniqueIndex("watch_candidates_host_path_market_viewport_settings_version_key").on(t.host, t.path, t.market, t.viewport, t.settingsVersion),
+  index("watch_candidates_open_idx").on(t.createdAt).where(sql`state IN ('waiting', 'admitted')`), index("watch_candidates_profile_idx").on(t.profileId).where(sql`profile_id IS NOT NULL`)]);
+
+export const watchRequests = pgTable("watch_requests", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  candidateId: uuid("candidate_id").notNull().references(() => watchCandidates.id, { onDelete: "cascade" }), typed: text("typed").notNull(), goal: text("goal").notNull(),
+  state: text("state").notNull().default("requested"), declineReason: text("decline_reason"), decidedAt: timestamp("decided_at", { withTimezone: true }),
+  // "index" or "monitor": whether the library had the store when it was asked for (migration 67).
+  kind: text("kind").notNull().default("index"), ...timestamps,
+}, (t) => [uniqueIndex("watch_requests_open_key").on(t.userId, t.candidateId).where(sql`state = 'requested'`), index("watch_requests_user_idx").on(t.userId, t.createdAt),
+  index("watch_requests_candidate_idx").on(t.candidateId).where(sql`state = 'requested'`)]);
+
+// The block list as the database has it (migration 67): a copy of config/blocklist.txt and config/own-sites.txt, for the web app to read.
+export const watchBlockedHosts = pgTable("watch_blocked_hosts", {
+  host: text("host").primaryKey(), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Reviewed examples and the stores' categories (migration 71): loaded by hand, read by the web app, never in the repository.
+export const watchExamples = pgTable("watch_examples", {
+  id: text("id").primaryKey(), example: jsonb("example").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+export const watchStoreCategories = pgTable("watch_store_categories", {
+  host: text("host").primaryKey(), category: text("category").notNull(), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// The weekly cutoff (migration 63): every stretch a store was watched, and each week's frozen list. Private to the account.
+export const watchSelectionSpans = pgTable("watch_selection_spans", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  profileId: uuid("profile_id").notNull().references(() => watchProfiles.id, { onDelete: "cascade" }), goal: text("goal").notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull(), endedAt: timestamp("ended_at", { withTimezone: true }),
+  watchedSince: timestamp("watched_since", { withTimezone: true }).notNull(),
+}, (t) => [uniqueIndex("watch_selection_spans_open_key").on(t.userId, t.profileId).where(sql`ended_at IS NULL`), index("watch_selection_spans_user_idx").on(t.userId, t.startedAt),
+  index("watch_selection_spans_profile_idx").on(t.profileId)]);
+
+export const watchWeeks = pgTable("watch_weeks", {
+  week: date("week").primaryKey(), cutoffAt: timestamp("cutoff_at", { withTimezone: true }).notNull(), frozenAt: timestamp("frozen_at", { withTimezone: true }).notNull().defaultNow(),
+  accounts: integer("accounts").notNull().default(0), stores: integer("stores").notNull().default(0),
+});
+
+export const watchWeekSelections = pgTable("watch_week_selections", {
+  week: date("week").notNull().references(() => watchWeeks.week, { onDelete: "cascade" }), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  profileId: uuid("profile_id").notNull().references(() => watchProfiles.id, { onDelete: "cascade" }), goal: text("goal").notNull(), position: smallint("position").notNull(),
+}, (t) => [primaryKey({ columns: [t.week, t.userId, t.profileId] }), index("watch_week_selections_user_idx").on(t.userId), index("watch_week_selections_profile_idx").on(t.profileId)]);
+
+export const watchIssues = pgTable("watch_issues", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }), week: date("week").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("watch_issues_user_id_week_key").on(t.userId, t.week)]);
+
+export const watchIssueStores = pgTable("watch_issue_stores", {
+  issueId: uuid("issue_id").notNull().references(() => watchIssues.id, { onDelete: "cascade" }), profileId: uuid("profile_id").notNull().references(() => watchProfiles.id, { onDelete: "cascade" }),
+  goal: text("goal").notNull(), position: smallint("position").notNull(),
+}, (t) => [primaryKey({ columns: [t.issueId, t.profileId] }), index("watch_issue_stores_profile_idx").on(t.profileId)]);
+
+export const watchFeedback = pgTable("watch_feedback", {
+  issueId: uuid("issue_id").notNull().references(() => watchIssues.id, { onDelete: "cascade" }), findingId: uuid("finding_id").notNull().references(() => watchFindings.id, { onDelete: "cascade" }),
+  answer: text("answer").notNull(), note: text("note"), ...timestamps,
+}, (t) => [primaryKey({ columns: [t.issueId, t.findingId] })]);

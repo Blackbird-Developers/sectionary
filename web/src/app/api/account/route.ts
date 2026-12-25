@@ -3,6 +3,7 @@ import { apiError } from "@/server/db";
 import { cookieFrom, lookupSession, SESSION_COOKIE, sessionCookie, toAccount } from "@/server/accounts";
 import { accessOf, featuresFor, gatesOn, viewLimit } from "@/server/plans";
 import { viewsToday } from "@/server/views";
+import { watchAccess } from "@/server/watch";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -23,8 +24,10 @@ export async function GET(request: Request) {
     const { user, renewed } = session;
     if (renewed && token) headers.append("set-cookie", sessionCookie(token, renewed));
     const access = accessOf(user);
+    // The same W06 check the Watch pages and routes ask: only an account that may use Watch hears of it.
+    const watch = (await watchAccess(user)) === "ok";
     const body: AccountResponse = {
-      account: toAccount(user, access ?? "free"),
+      account: { ...toAccount(user, access ?? "free"), ...(watch && { watch: true }) },
       views: { used: await viewsToday(`u:${user.id}`), limit: viewLimit(access) },
       gates: gatesOn(),
       features: featuresFor(access),

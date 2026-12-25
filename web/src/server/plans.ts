@@ -1,4 +1,4 @@
-import type { Plan, Feature } from "@/contracts/api";
+import type { Plan, Feature } from "../contracts/api.ts";
 
 // Plans (SEC-28) and the Free plan with its seven-day trial.
 //

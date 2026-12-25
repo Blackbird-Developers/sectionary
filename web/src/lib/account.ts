@@ -117,6 +117,9 @@ export function useAccount(): AccountResponse["account"] | undefined {
 /** Staff see the review controls (users.is_staff). Only what to show: every review route checks again on the server. */
 export const useIsStaff = (): boolean => useAccount()?.staff === true;
 
+/** The account is in the Watch pilot and Watch is on: show the Watch menu entry and a store's Watch action. Only what to show: every Watch page and route checks again on the server. */
+export const useCanWatch = (): boolean => useAccount()?.watch === true;
+
 export type Access = {
   /** False until /api/account answers. Until then everything reads as allowed, so Pro never sees a lock flash. */
   ready: boolean;

@@ -12,7 +12,7 @@
 //   seeds/validate-cache.json    per-host results, reused for 7 days
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import * as cheerio from 'cheerio';
+import * as cheerio from './cheerio-lite.js'; // cheerio's fixed parts, until cheerio releases on them (BLIMP-99)
 import { Politeness, PoliteError, hostOf, lanes, laneFor, retryAfterMs, installFetchCrashGuard, type Lane } from './polite.js';
 
 installFetchCrashGuard();

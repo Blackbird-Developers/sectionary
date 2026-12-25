@@ -25,7 +25,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import * as cheerio from 'cheerio';
+import * as cheerio from './cheerio-lite.js'; // cheerio's fixed parts, until cheerio releases on them (BLIMP-99)
 import { unzipSync, strFromU8 } from 'fflate';
 import { Politeness, PoliteError, botUserAgent, DESKTOP_BASE_UA, hostOf, lanes, laneFor, retryAfterMs, installFetchCrashGuard, crawlerFetch } from './polite.js';
 

@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- Made-up store for Blimp's Watch tests (simulated, BLIMP-67). The store does not exist; the markup follows the habits
+     of one ecommerce platform and nothing was copied from a real store. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ridgeline Outdoor</title>
+<meta property="og:price:currency" content="EUR">
+
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: Helvetica, Arial, sans-serif; color: #1f1f1f; background: #fff; }
+  .s { width: 100%; padding: 48px 6vw; min-height: 300px; }
+  .strip { width: 100%; padding: 10px 6vw; min-height: 40px; text-align: center; background: #1f1f1f; color: #fff; font-size: 14px; }
+  .hd { width: 100%; padding: 20px 6vw; min-height: 72px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ddd; }
+  .hd a { margin-left: 18px; color: inherit; text-decoration: none; }
+  .big { min-height: 520px; display: flex; flex-direction: column; justify-content: center; background: #efe9e1; }
+  .big .t { font-size: 52px; font-weight: 700; margin: 0 0 16px; max-width: 780px; line-height: 1.1; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+  .card { min-height: 160px; background: #f7f7f7; padding: 16px; }
+  .btn-x { display: inline-block; padding: 14px 26px; background: #1f1f1f; color: #fff; text-decoration: none; margin-top: 12px; border: 0; font-size: 16px; }
+  .ft { width: 100%; padding: 40px 6vw; min-height: 200px; background: #1f1f1f; color: #fff; }
+  .ft a { color: #fff; }
+  .slides { position: relative; overflow: hidden; }
+  .slides .slide { min-height: 520px; padding: 48px 6vw; background: #e6eef0; }
+  .slides .slide + .slide { position: absolute; top: 0; left: 100%; width: 100%; }
+</style>
+</head>
+<body>
+
+<header class="header hd" role="banner"><h1 class="header-logo"><a href="/" class="header-logo__link">Ridgeline Outdoor</a></h1>
+  <nav class="navUser"><a class="navUser-action" href="/shop-all/">Shop</a><a class="navUser-action navUser-action--cart" href="/cart.php">Cart <span class="countPill cart-quantity">0</span></a></nav></header>
+<main class="body" id="main-content" data-currency-code="EUR">
+  <section class="heroCarousel slides" data-slick='{"dots": true, "slidesToShow": 1}'>
+    <div class="heroCarousel-slide slide"><div class="heroCarousel-content"><h2 class="heroCarousel-title t">Boots that dry overnight</h2><p class="heroCarousel-description">Leather uppers, a lining that breathes and soles you can resole.</p><a class="heroCarousel-action button button--primary btn-x" href="/shop-all/">Shop boots</a></div></div><div class="heroCarousel-slide slide"><div class="heroCarousel-content"><h2 class="heroCarousel-title t">Built for wet weekends</h2><p class="heroCarousel-description">Jackets taped at every seam, tested on the Wicklow Way.</p><a class="heroCarousel-action button button--primary btn-x" href="/shop-all/">Shop jackets</a></div></div>
+  </section>
+  <div class="container">
+  <section class="productCarousel s" data-list-name="Featured Products"><h2 class="page-heading">Featured products</h2>
+    <ul class="productGrid grid"><li class="product card"><h4 class="card-title">Scree Hardshell Jacket</h4><span class="price price--withTax">€189.00</span></li>
+    <li class="product card"><h4 class="card-title">Bogtrotter Boot</h4><span class="price price--withTax">€145.00</span></li>
+    <li class="product card"><h4 class="card-title">Summit Fleece</h4><span class="price price--withTax">€79.00</span></li>
+    <li class="product card"><h4 class="card-title">Ridge Socks, 3 pairs</h4><span class="price price--withTax">€24.00</span></li></ul></section>
+  
+  <section class="page-section page-section--repair s"><h2 class="page-heading">We repair what we sell</h2>
+    <p>Bring a torn jacket or a worn sole to the shop in Bray and we fix it, usually within a week.</p></section>
+  </div>
+</main>
+<footer class="footer ft" role="contentinfo"><p>Ridgeline Outdoor, a made-up test store.</p><form><input type="hidden" name="csrf_token" value="a91f0c3e"></form></footer>
+</body>
+</html>

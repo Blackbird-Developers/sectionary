@@ -1,0 +1,47 @@
+{
+  "about": "Two made-up store homepages for Watch's known weak spots (BLIMP-91, for BLIMP-70), each in three versions like fixtures/watch/pages: home.html, home-edited.html (one real edit, described in edited.what) and home-copy.html (no change a person would see, only week-to-week noise, described in copy.what). truth lists what a person reviewing the two versions would say changed, in Watch's finding kinds; a phrase in before or after must be in Watch's finding. Every store and word is made up.",
+  "stores": [
+    {
+      "store": "lanternway.example",
+      "folder": "lanternway",
+      "ask": "last-section",
+      "platform": "Shopify, Dawn style, a long page: header, banner, 42 sections with headings, footer (45 blocks, a look keeps 40)",
+      "simulated": true,
+      "edited": {
+        "what": "One new banner, \"The winter studio is open on Saturdays\", was put at the top, above the main banner. Nothing else changed.",
+        "truth": [
+          {
+            "kind": "section-added",
+            "before": null,
+            "after": "The winter studio is open on Saturdays"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the basket shows 2 items and the theme's files carry a new ?v= number.",
+        "truth": []
+      }
+    },
+    {
+      "store": "brambleford.example",
+      "folder": "brambleford",
+      "ask": "banner",
+      "platform": "Webflow, the banner's title is a styled div, not a heading; the sections below have h2 headings",
+      "simulated": true,
+      "edited": {
+        "what": "The banner's title was reworded from \"Bread baked before the town wakes\" to \"Sourdough, rye and spelt, baked overnight\". Its line below and its button did not change.",
+        "truth": [
+          {
+            "kind": "headline",
+            "before": "Bread baked before the town wakes",
+            "after": "Sourdough, rye and spelt, baked overnight"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the basket shows 1 item.",
+        "truth": []
+      }
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { apiError, database } from "@/server/db";
-import { STORE_SHOWN } from "@/server/sites";
+import { sourcesOf, STORE_SHOWN } from "@/server/sites";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
     const items = rows.map((r, i) => ({ n: offset + i + 1, host: r.host, brand: r.brand ?? r.host, title: r.title,
       platform: r.platform, builder: r.builder, theme: r.theme_name, themeVersion: r.theme_version, currency: r.currency,
       country: r.country, industry: r.industry, industryScore: r.industry_score, apps: r.apps, collections: null,
-      rank: r.rank, mentions: r.mentions, sources: r.sources, validatedAt: r.validated_at?.toISOString?.() ?? null }));
+      rank: r.rank, mentions: r.mentions, sources: sourcesOf(r), validatedAt: r.validated_at?.toISOString?.() ?? null }));
     const total = rows[0]?.total ?? 0;
     return Response.json({ items, stores: items, generatedAt: new Date().toISOString(), nextCursor: offset + items.length < total ? String(offset + items.length) : null, total });
   } catch (error) { return apiError(error); }

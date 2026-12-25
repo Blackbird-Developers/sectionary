@@ -1,0 +1,48 @@
+{
+  "url": "https://suds.example/",
+  "observedAt": "2026-12-01T09:12:00.000Z",
+  "sections": [
+    {
+      "type": "header",
+      "headline": null,
+      "text": "Shop Subscribe About Basket (0)",
+      "button": null
+    },
+    {
+      "type": "announcement",
+      "headline": null,
+      "text": "Plastic free since 2019",
+      "button": null
+    },
+    {
+      "type": "hero",
+      "headline": "Soap that comes back",
+      "text": "Soap that comes back One bottle, refilled by post. Start refilling",
+      "button": "Start refilling"
+    },
+    {
+      "type": "unknown",
+      "headline": "Refill, don't rebin",
+      "text": "Refill, don't rebin Keep the bottle. We post the refill in paper, every four or eight weeks.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "What is in it",
+      "text": "What is in it Seven ingredients, each one named and explained on the label.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Change your mind",
+      "text": "Change your mind Skip a refill or stop from your account, without writing to us.",
+      "button": null
+    },
+    {
+      "type": "footer",
+      "headline": null,
+      "text": "Contact Delivery Terms Privacy",
+      "button": null
+    }
+  ]
+}

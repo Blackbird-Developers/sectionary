@@ -393,6 +393,235 @@ export type AbAlert = {
 export type Alerts = { items: AbAlert[]; total: number; unread: number; seenAt: string | null; following: number; days: number };
 
 /**
+ * Competitor Watch (additive): an account picks a few stores, each store's home page is checked once a week, and the
+ * account gets one private weekly issue. Separate from following stores, which is about A/B tests and has its own
+ * limit. Every route below answers 404 until WATCH_UI is on, 401 signed out, and only ever the account's own records,
+ * `private, no-store`. Another account's issue is a 404. Not in the MCP.
+ */
+export type WatchGoal = "increase-paid-subscriptions";
+/** The page as it is checked: one address, seen from one market on one screen size. */
+export type WatchView = { url: string; market: string; viewport: Viewport };
+
+export type WatchFindingKind = "headline" | "button" | "offer" | "section-changed" | "section-added" | "section-removed";
+/** One reviewed change. `fact` is what was seen; `interpretation` is a person's or a template's reading of it, kept apart. */
+export type WatchFinding = {
+  id: string;
+  kind: WatchFindingKind;
+  before: string | null;
+  after: string | null;
+  fact: string;
+  interpretation: string | null;
+  /** The page it was seen on, and the two checks it lies between. */
+  source: string;
+  beforeAt: string | null;
+  afterAt: string;
+  /** A reviewer changed its words after approving it. */
+  corrected: boolean;
+};
+
+/** A store the account watches. */
+export type WatchedStore = {
+  profileId: string;
+  host: string;
+  brand: string;
+  view: WatchView;
+  goal: WatchGoal;
+  since: string;
+  /** "paused": the weekly check is not running, "unavailable": the store can no longer be shown. */
+  status: "checked-weekly" | "paused" | "unavailable";
+  /** False when the account watches more stores than its plan allows now: the longest watched ones stay in the issue. */
+  inIssue: boolean;
+  lastChecked: string | null;
+  /** The Monday the next check's week starts on; null when none is planned. */
+  nextWeek: string | null;
+  /** True while the store is checked weekly and no issue of this account's has had it yet, whatever was seen there before. */
+  firstPending: boolean;
+  /** The newest reviewed change, so a store just added has something to show at once. */
+  latest: WatchFinding | null;
+};
+
+/** GET /api/watch · the stores the account watches, the longest watched first. `limit`: how many its plan allows. */
+export type WatchList = { used: number; limit: number; stores: WatchedStore[] };
+
+/**
+ * PUT /api/watch/[profileId] with `{ goal?, replace? }` watches a store, in place of the one `replace` names (a
+ * profileId) when given; DELETE stops. Both answer WatchList. 409 WATCH_FULL when every place is taken, 404 for a
+ * store that is not checked weekly.
+ */
+export type WatchChange = { goal?: WatchGoal; replace?: string };
+
+/**
+ * GET /api/watch/coverage?store=<address> · whether a store can be watched. "weekly": yes, `profileId` is what to PUT.
+ * "library": Blimp has the store but does not check it weekly. "paused", "unknown": not now. "unavailable": the store
+ * may not be asked for or watched (it is blocked, or a Blimp admin removed it); the page says "This store is currently
+ * unavailable." and offers no form. It never says why, and never says whether anyone else watches it.
+ */
+export type WatchCoverage = {
+  host: string;
+  brand: string;
+  status: "weekly" | "library" | "paused" | "unknown" | "unavailable";
+  profileId: string | null;
+  view: WatchView | null;
+  lastChecked: string | null;
+};
+
+/**
+ * What one store's check came to that week. Each is told in its own words (lib/watch.ts):
+ * "baseline" the first check, nothing to compare with yet · "changed" · "quiet" checked, nothing material changed ·
+ * "pending" checked, waiting for review · "waiting" not checked yet · "missed" the check did not work ·
+ * "unsure" checked, but too different from last time to compare fairly · "paused" · "unavailable".
+ */
+export type WatchState = "baseline" | "changed" | "quiet" | "pending" | "waiting" | "missed" | "unsure" | "paused" | "unavailable";
+export type WatchIssueStore = {
+  profileId: string;
+  host: string;
+  brand: string;
+  view: WatchView;
+  state: WatchState;
+  /** One plain sentence saying what that means for this store. */
+  note: string;
+  checkedAt: string | null;
+  /** The last approved check before this one, or of a store whose check was missed. */
+  lastChecked: string | null;
+  findings: WatchFinding[];
+};
+
+export type WatchAnswer = "save" | "tested" | "pass" | "report-error";
+export type WatchIssueSummary = { id: string; week: string; title: string; changes: number; checked: number; stores: number };
+/** GET /api/watch/issues · the account's issues, the newest first. */
+export type WatchIssues = { items: WatchIssueSummary[] };
+/**
+ * One idea for the whole issue (additive): a dated example from a store in another category with one test to try, or why
+ * there is none. Worked out again from the current records on each read (server/watch-recommend.ts), so a correction, a
+ * withdrawal or an example taken down changes it in every issue. Absent while no library of reviewed examples is on,
+ * and for an issue with nothing to hang it on.
+ */
+export type WatchRecommendation = {
+  /** The change it is about. Null in a quiet week: an idea from the library then, about no store the account watches. */
+  findingId: string | null;
+  idea: {
+    source: { brand: string; category: string; observedAt: string; headline: string; evidence: string };
+    /** The shopper question the change and the example share, and how each speaks to it. */
+    question: string;
+    connection: string;
+    limit: string;
+    experiment: { change: string; holdFixed: readonly string[]; metric: string; downside: string; skip: string };
+  } | null;
+  /** Why there is no example and no test; null when there are. */
+  reason: string | null;
+  /** The example is made up: only ever in a private test. */
+  madeUp: boolean;
+};
+/**
+ * GET /api/watch/issues/[id] · one issue. `answers`: what the account said about each finding, by finding id, and
+ * `notes`: what it wrote beside its answer (additive). Both are private to it.
+ */
+export type WatchIssue = WatchIssueSummary & {
+  goal: WatchGoal; items: WatchIssueStore[]; answers: Record<string, WatchAnswer>; notes?: Record<string, string>; recommendation?: WatchRecommendation;
+};
+/** POST /api/watch/issues/[id]/feedback with `{ findingId, answer, note? }`, or `answer: null` to take it back. Answers `{ answers }`. */
+export type WatchFeedback = { findingId: string; answer: WatchAnswer | null; note?: string };
+
+/**
+ * Asking for a store Watch does not check yet (additive). Both routes answer 404 until WATCH_UI and WATCH_REQUESTS are
+ * on and for an account outside the pilot, 401 signed out, and only ever the account's own request, `private, no-store`.
+ *
+ * GET  /api/watch/requests?store=<address>          WatchRequest
+ * POST /api/watch/requests with WatchRequestSave    WatchRequest. Safe to repeat: asked again, the open request is found
+ *      and nothing is added. 400 when it is not a store's address, 409 WATCH_REQUESTS_FULL when the account has too many open,
+ *      409 WATCH_UNAVAILABLE ("This store is currently unavailable.") when the store may not be asked for: nothing was saved.
+ *
+ * "none": nothing asked. "requested": saved, and all there is to say while it is open, whatever happens behind it
+ * (waiting for a place, a check that failed or was rejected, a publication that did not go through). "declined":
+ * staff's final no, with `declineReason`, written for the customer; the account may ask again with the same POST.
+ * "published": the store can be watched, and `profileId` is what to PUT (null if it has been paused since).
+ * "unavailable": the store may not be asked for or watched, whatever was asked before; the same as the lookup's
+ * "unavailable", checked again here and again when a request is saved. No reason is given.
+ * It never says whether anyone else asked.
+ *
+ * `kind` is the type of the account's own request, kept with it, so the right words survive a reload: "index" for a
+ * store the library did not have ("Site Indexing Requested"), "monitor" for a store the library had without a weekly
+ * check ("Weekly Monitoring Requested"). The server decides it when the request is saved. Null when the account has no
+ * request for the store ("none", "unavailable", and "published" for an account that never asked).
+ */
+export type WatchRequestStatus = "none" | "requested" | "declined" | "published" | "unavailable";
+export type WatchRequestKind = "index" | "monitor";
+export type WatchRequest = { host: string; status: WatchRequestStatus; kind: WatchRequestKind | null; declineReason: string | null; profileId: string | null };
+export type WatchRequestSave = { store: string; goal?: WatchGoal };
+
+// Staff's view of what was asked for (Competitor Watch, additive). Staff only, and a 404 to everyone else and until
+// WATCH_REVIEW is on. One row a storefront, however many accounts asked: it says how many wait, never who.
+//
+// GET  /api/reviews/watch/requests          WatchRequestQueue
+// POST /api/reviews/watch/requests/[id]     WatchRequestDecision   answers WatchRequestQueue; 409 when it can no longer be decided so
+export type WatchRequestQueueItem = {
+  id: string;
+  host: string;
+  view: WatchView;
+  /** "waiting": not admitted yet. "admitted": its weekly checks run. "published": can be watched. "declined": staff said no. */
+  state: "waiting" | "admitted" | "published" | "declined";
+  /** Accounts whose request is open. */
+  waiting: number;
+  firstAsked: string;
+  /** Why it still waits, or could not be published. Staff only. */
+  hold: string | null;
+  /** Weekly checks approved so far (two comparable ones are needed), and how the newest check stands. */
+  approved: number;
+  lastCheck: { week: string; state: string; problem: string | null } | null;
+  /** The last decline: the reason the customers were given, and staff's own note. */
+  declined: { reason: string; note: string | null; at: string } | null;
+};
+export type WatchRequestQueue = { items: WatchRequestQueueItem[] };
+/** `decline`: the final no, with the reason written for the customer (3 to 500 characters); `note` stays with staff. `retry`: reopen a declined one. */
+export type WatchRequestDecision = { decline: true; customerReason: string; note?: string } | { retry: true };
+
+// Staff review of weekly checks (Competitor Watch, additive). Staff only, and a 404 to everyone else and until
+// WATCH_REVIEW is on. It never says who watches a store, or how many.
+//
+// GET  /api/reviews/watch                  WatchReviewQueue
+// POST /api/reviews/watch/[checkId]        WatchCheckDecision   answers WatchReviewQueue; 409 when it was already decided
+// POST /api/reviews/watch/findings/[id]    WatchFindingChange   answers WatchReviewQueue
+
+/** One section of the page as a check read it, top to bottom. */
+export type WatchSeen = { type: string; headline: string | null; text: string; button: string | null };
+export type WatchReviewItem = {
+  id: string;
+  host: string;
+  brand: string;
+  view: WatchView;
+  /** The Monday its week starts on. */
+  week: string;
+  outcome: "baseline" | "changed" | "unchanged" | "not-comparable";
+  /** Why two checks cannot be compared, in words. */
+  problem: string | null;
+  seenAt: string;
+  /** When the check it is compared with was made; null for a first one. */
+  previousAt: string | null;
+  before: WatchSeen[];
+  after: WatchSeen[];
+  findings: Pick<WatchFinding, "id" | "kind" | "before" | "after" | "fact" | "interpretation">[];
+  /** An earlier week of this store waits too, and is decided first. */
+  behind: boolean;
+};
+/**
+ * The shopper question a person gave a change (one of lib/watch-questions.ts) and how the change speaks to it, in one
+ * sentence the customer reads (additive). It belongs to the change as it was read then: any later correction drops it,
+ * and the example and the test with it, until a person gives it again.
+ */
+export type WatchTopic = { question: string; connection: string };
+/**
+ * `approved`: the newest approved changes, which can still be corrected or withdrawn. `topic`: the question each speaks
+ * to now, if any. `questions`: the ones a change can be given; absent while no library of reviewed examples is on, and
+ * nothing asks for one then.
+ */
+export type WatchReviewQueue = { waiting: WatchReviewItem[]; approved: (WatchFinding & { host: string; brand: string; topic?: WatchTopic | null })[]; questions?: readonly string[] };
+/** Every decision says why (3 to 1,000 characters): the reasons are what Blimp's reviews are later taught from. */
+export type WatchFindingDecision = { id: string; decision: "approve" | "correct" | "dismiss"; reason: string; fact?: string; interpretation?: string | null; topic?: WatchTopic | null };
+/** `findings`: one for each change when the check is approved; not read when it is rejected. */
+export type WatchCheckDecision = { approve: boolean; reason: string; findings?: WatchFindingDecision[] };
+export type WatchFindingChange = { withdraw?: boolean; fact?: string; interpretation?: string | null; topic?: WatchTopic | null; reason: string };
+
+/**
  * POST /api/brief · "copy as design brief". Streams text/plain (Markdown). The
  * `x-brief-source` response header says `claude` or `template` (no API key on
  * the server, so the brief is assembled from the block's metadata).
@@ -437,6 +666,8 @@ export type Account = {
   avatarUrl: string | null;
   /** Present and true for staff only: the app shows them the review controls. The server checks again on every review route. */
   staff?: boolean;
+  /** Present and true only for an account in the Watch pilot while Watch is on: the app shows it the Watch menu entry and a store's Watch action. Every Watch page and route checks again. */
+  watch?: boolean;
 };
 /** Pro-only things the UI locks for Free and signed-out viewers ("open" is opening a block at all). */
 // "mcp": the MCP server at /api/mcp with an API key (SEC-31). Pro and Team (owner decision, 18 Nov 2026).

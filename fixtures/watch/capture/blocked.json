@@ -1,0 +1,25 @@
+{
+  "contract": "watch-capture/1",
+  "simulated": true,
+  "host": "suds.example",
+  "requestedUrl": "https://suds.example/",
+  "market": {
+    "requested": "IE",
+    "worker": "IE",
+    "served": null,
+    "servedFrom": "none"
+  },
+  "viewport": {
+    "name": "desktop",
+    "width": 1440,
+    "height": 900
+  },
+  "settingsVersion": 1,
+  "effectiveUrl": "https://suds.example/",
+  "capturedAt": "2026-12-21T09:14:05.000Z",
+  "httpStatus": 403,
+  "outcome": "failed",
+  "failure": "blocked",
+  "retry": false,
+  "detail": "desktop: http-403 four seconds after the request, the same answer on every look (simulated)"
+}

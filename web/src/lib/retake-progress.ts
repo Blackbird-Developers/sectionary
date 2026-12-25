@@ -114,15 +114,25 @@ export function aboutNewPages(job: Pick<RetakeJob, "state" | "note">): string | 
   return /^Found (no|\d+) new page/.test(job.note) ? job.note : null;
 }
 
+/** How the sentence starts that a done retake's note ends with when its page was asked for again while it ran (askedAgainNote). */
+export const ASKED_AGAIN = "Asked again while it ran";
+
+/**
+ * What a done retake's note ends with when its page was asked for again while it ran: its capture is older than those
+ * asks, so one more retake takes them (finishJob in server/retake-jobs.ts). `times`: the retakes asked since its capture.
+ */
+export const askedAgainNote = (times: number) => `${ASKED_AGAIN} (${times === 1 ? "once" : `${times} times`}), so one more retake is on its way.`;
+
 /**
  * What a done retake's note adds after "Retake done: …": what the search for new pages found (aboutNewPages), or, for a
  * page captured at one width only, which width and why ("Captured in part: the web version did not capture (…)",
- * inPartNote in lib/capture-failure.ts). Null when there is nothing to add.
+ * inPartNote in lib/capture-failure.ts), or that one more retake is on its way (askedAgainNote). Either of the first two
+ * carries the last at its end. Null when there is nothing to add.
  */
 export function doneNote(job: Pick<RetakeJob, "state" | "note">): string | null {
   const found = aboutNewPages(job);
   if (found) return found;
-  return job.state === "done" && job.note?.startsWith(IN_PART) ? job.note : null;
+  return job.state === "done" && (job.note?.startsWith(IN_PART) || job.note?.startsWith(ASKED_AGAIN)) ? job.note : null;
 }
 
 const newPagesWord = (n: number) => `${n} new ${n === 1 ? "page" : "pages"}`;

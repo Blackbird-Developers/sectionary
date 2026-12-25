@@ -31,6 +31,8 @@ export type CollectResult = {
   docHeight: number;
   viewportWidth: number;
   blocks: BlockInfo[];
+  /** How many of the blocks found were left out because only the first `maxBlocks` are kept (0 when none was). */
+  dropped: number;
 };
 
 export type SiteInfo = {
@@ -56,7 +58,10 @@ export type PageMeta = {
  * `prefer`: a way a retake's recipe asks for (src/recipe.ts, CaptureRecipe.cut). It wins when it finds blocks at
  * all (two or more, covering a third of the page); otherwise the usual choice stands.
  */
-export function collectBlocks(opts: { minHeight: number; maxBlocks: number; prefer?: string | null }): CollectResult {
+// `maxHeight`: cut anything taller than this many pixels into its rows. Left out, a block may be up to about two
+// screens tall, which suits pictures. Watch (src/watch-look.ts) asks for one screen: it compares sections by their
+// headings, and a page whose middle is under two screens would otherwise be one block holding every section.
+export function collectBlocks(opts: { minHeight: number; maxBlocks: number; prefer?: string | null; maxHeight?: number }): CollectResult {
   // The page's layout width, not innerWidth: on a phone, anything sticking out to the right (a marquee) makes
   // the browser zoom out and innerWidth grow to the overflow's width (vegamour.com, 3 Dec 2026: about 2,000px on
   // a 390px phone), so every block failed "at least half the screen wide" and mobile came out with no blocks.
@@ -212,7 +217,7 @@ export function collectBlocks(opts: { minHeight: number; maxBlocks: number; pref
   }
 
   const vh = window.innerHeight;
-  const maxH = Math.round(Math.max(vh * 2.2, vw < 600 ? 2400 : 1800));
+  const maxH = opts.maxHeight ?? Math.round(Math.max(vh * 2.2, vw < 600 ? 2400 : 1800));
 
   // How tall an element's content really is. A wrapper can claim one screen
   // while its content runs for eight (store.dji.com: main is 900px, its content
@@ -397,7 +402,7 @@ export function collectBlocks(opts: { minHeight: number; maxBlocks: number; pref
 
   const scores: Record<string, number> = {};
   for (const c of cuts) scores[c.name] = Math.round(c.score * 100) / 100;
-  return { strategy, coverage: Math.round(best.score * 100) / 100, scores, docHeight: docH, viewportWidth: vw, blocks };
+  return { strategy, coverage: Math.round(best.score * 100) / 100, scores, docHeight: docH, viewportWidth: vw, blocks, dropped: Math.max(0, chosen.length - opts.maxBlocks) };
 }
 
 /** Detect platform, theme, page builder and third-party apps from what the page loaded. */

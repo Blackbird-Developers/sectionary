@@ -1,0 +1,215 @@
+{
+  "about": "Ten made-up store homepages for Watch (BLIMP-67), each in the markup habits of one ecommerce platform, in three versions: home.html, home-edited.html (a real edit, described in edited.what) and home-copy.html (no change a person would see, only the noise a page has from one week to the next, described in copy.what). truth lists what a person reviewing the two versions would say changed, in Watch's finding kinds; a phrase in before or after must be in Watch's finding. Every store and word is made up.",
+  "stores": [
+    {
+      "store": "kettlecraft.example",
+      "folder": "kettlecraft",
+      "platform": "Shopify, Online Store 2.0 theme in the Dawn style",
+      "simulated": true,
+      "edited": {
+        "what": "The banner's headline and its button were reworded.",
+        "truth": [
+          {
+            "kind": "headline",
+            "before": "Loose-leaf tea, blended in small batches",
+            "after": "Tea for every hour of the day"
+          },
+          {
+            "kind": "button",
+            "before": "Shop tea",
+            "after": "Find your blend"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the basket shows 2 items, the bestsellers are in another order, and the theme's files carry a new ?v= number.",
+        "truth": []
+      }
+    },
+    {
+      "store": "loomhouse.example",
+      "folder": "loomhouse",
+      "platform": "WooCommerce on WordPress, Storefront theme, block editor content",
+      "simulated": true,
+      "edited": {
+        "what": "The cover's line under the headline now announces a sale instead of the delivery terms.",
+        "truth": [
+          {
+            "kind": "offer",
+            "before": null,
+            "after": "25% off all throws until Sunday"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the products are in reverse order, the basket links carry another nonce, and the theme's files another ?ver=.",
+        "truth": []
+      }
+    },
+    {
+      "store": "ridgeline.example",
+      "folder": "ridgeline",
+      "platform": "BigCommerce, Cornerstone-style theme with a hero carousel",
+      "simulated": true,
+      "edited": {
+        "what": "A new section was added: a winter layering guide.",
+        "truth": [
+          {
+            "kind": "section-added",
+            "before": null,
+            "after": "Winter layering guide"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the carousel starts on its other slide, and the form carries another token.",
+        "truth": []
+      }
+    },
+    {
+      "store": "potting-shed.example",
+      "folder": "potting-shed",
+      "platform": "Magento Open Source (Adobe Commerce), Luma-style theme",
+      "simulated": true,
+      "edited": {
+        "what": "The trade accounts section was taken off the page.",
+        "truth": [
+          {
+            "kind": "section-removed",
+            "before": "Trade accounts for landscapers",
+            "after": null
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: another form key, and the product list's settings carry another time.",
+        "truth": []
+      }
+    },
+    {
+      "store": "inkwell.example",
+      "folder": "inkwell",
+      "platform": "Squarespace 7.1-style site",
+      "simulated": true,
+      "edited": {
+        "what": "The studio section's heading was reworded; its text is the same.",
+        "truth": [
+          {
+            "kind": "section-changed",
+            "before": "Our studio",
+            "after": "Visit our studio in Galway"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: every section and block id is new, as after the site is saved again.",
+        "truth": []
+      }
+    },
+    {
+      "store": "fernleaf.example",
+      "folder": "fernleaf",
+      "platform": "Wix, site made in the Wix editor",
+      "simulated": true,
+      "edited": {
+        "what": "Only the banner's button was reworded.",
+        "truth": [
+          {
+            "kind": "button",
+            "before": "Shop plants",
+            "after": "Find your plant"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the sale's countdown shows another time, and every element id is new.",
+        "truth": []
+      }
+    },
+    {
+      "store": "brightmoor.example",
+      "folder": "brightmoor",
+      "platform": "Webflow (Webflow Ecommerce)",
+      "simulated": true,
+      "edited": {
+        "what": "Only the main headline was reworded.",
+        "truth": [
+          {
+            "kind": "headline",
+            "before": "Lamps made one at a time in Cork",
+            "after": "Light for long evenings"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the page and grid node ids are new, as after the site is published again.",
+        "truth": []
+      }
+    },
+    {
+      "store": "saltwater.example",
+      "folder": "saltwater",
+      "platform": "Shopify Hydrogen (a headless storefront built with React)",
+      "simulated": true,
+      "edited": {
+        "what": "A weekend offer was added as its own section under the banner.",
+        "truth": [
+          {
+            "kind": "offer",
+            "before": null,
+            "after": "Buy one get one half price on all swimwear"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: React's generated ids are new, and the page's data carries another time.",
+        "truth": []
+      }
+    },
+    {
+      "store": "cobbleworks.example",
+      "folder": "cobbleworks",
+      "platform": "PrestaShop, Classic-style theme",
+      "simulated": true,
+      "edited": {
+        "what": "The slide's headline and the line under it were rewritten.",
+        "truth": [
+          {
+            "kind": "headline",
+            "before": "Handmade leather shoes",
+            "after": "Winter boots are here"
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the basket's refresh address carries another token.",
+        "truth": []
+      }
+    },
+    {
+      "store": "summitfield.example",
+      "folder": "summitfield",
+      "platform": "Salesforce Commerce Cloud, Storefront Reference Architecture-style page",
+      "simulated": true,
+      "edited": {
+        "what": "The gift cards section was replaced with a new one about corporate gifting.",
+        "truth": [
+          {
+            "kind": "section-added",
+            "before": null,
+            "after": "Corporate gifting"
+          },
+          {
+            "kind": "section-removed",
+            "before": "Gift cards",
+            "after": null
+          }
+        ]
+      },
+      "copy": {
+        "what": "Nothing to see changed: the page's tracking value is new.",
+        "truth": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "url": "https://leafclub.example/",
+  "observedAt": "2026-12-01T09:12:00.000Z",
+  "sections": [
+    {
+      "type": "header",
+      "headline": null,
+      "text": "Shop Subscribe About Basket (0)",
+      "button": null
+    },
+    {
+      "type": "announcement",
+      "headline": null,
+      "text": "Post free on every plan",
+      "button": null
+    },
+    {
+      "type": "hero",
+      "headline": "A new tea every month",
+      "text": "A new tea every month Loose leaf, sealed the week it ships. Choose a plan",
+      "button": "Choose a plan"
+    },
+    {
+      "type": "unknown",
+      "headline": "Twelve teas a year",
+      "text": "Twelve teas a year A new tin each month, chosen by our buyers and posted on the first.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Where it comes from",
+      "text": "Where it comes from Small gardens in Assam, Uji and the Azores, named on every tin we send.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Give it as a gift",
+      "text": "Give it as a gift Three, six or twelve months, with a card in your own words.",
+      "button": null
+    },
+    {
+      "type": "footer",
+      "headline": null,
+      "text": "Contact Delivery Terms Privacy",
+      "button": null
+    }
+  ]
+}

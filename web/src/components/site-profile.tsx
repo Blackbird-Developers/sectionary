@@ -12,7 +12,7 @@ import { StoreTests, StoreTestsSkeleton, useSiteTests } from "@/components/store
 import { ViewportSwitch } from "@/components/viewport-switch";
 import { BackToPageButton, PageModeSwitch, PageViewer, preloadCapture, type PageBlocks, type PageMode } from "@/components/page-viewer";
 import { cn } from "@/lib/utils";
-import { PREVIEW_BLUR, usePreviewOnly } from "@/lib/account";
+import { PREVIEW_BLUR, useCanWatch, usePreviewOnly } from "@/lib/account";
 import { assetUrl } from "@/lib/data-source";
 import { loadPageBlocks, loadSimilarPages, loadSiteView, prefetchSimilarPages, wallSource, type SimilarPage } from "@/lib/load-blocks";
 import { flowOf } from "@/lib/flows";
@@ -20,6 +20,7 @@ import { markReturn } from "@/lib/return-to";
 import { BackLink } from "@/components/back-link";
 import { SaveToBoard } from "@/components/save-to-board";
 import { FollowButton } from "@/components/follow-button";
+import { WatchStoreButton } from "@/components/watch-store-button";
 import { SiteFlagControl } from "@/components/site-flag";
 import { samePage, useWaitingRetakes, WaitingRetakeBadge } from "@/components/later-retakes";
 import type { Block } from "@/lib/blocks";
@@ -50,6 +51,7 @@ export function SiteProfileView({ host }: { host: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
+  const canWatch = useCanWatch();
   const siteTests = useSiteTests(host);
   // The test's block on its way to the block viewer (its page's blocks are loading).
   const [opening, setOpening] = useState<string | null>(null);
@@ -213,10 +215,13 @@ export function SiteProfileView({ host }: { host: string }) {
             </a>
           </div>
           {/* Staff only (it draws nothing for anyone else): flag the site, and judge it in the popup. Beside the other actions. */}
-          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+          {/* With Watch, a row of its own on phones: the Watch panel opens under all of it (relative). Everyone else's stays beside the name. */}
+          <div className={cn("flex flex-wrap items-center gap-2 sm:ml-auto", canWatch && "relative w-full sm:w-auto")}>
             <SiteFlagControl host={store.host} brand={store.brand} variant="button" />
             {/* Hear when the store starts or ends an A/B test (A/B tests, Following; the email about followed stores). */}
             <FollowButton host={store.host} brand={store.brand} className="h-8 rounded-lg px-2.5 text-[13px] touch:h-11" />
+            {/* Watch pilot only (draws nothing for anyone else): a reviewed weekly note on this store's home page. Apart from Follow. */}
+            <WatchStoreButton host={store.host} brand={store.brand} className="h-8 rounded-lg px-2.5 text-[13px] touch:h-11" />
             {blockTotal > 0 && (
               <>
                 {/* The whole site into Saved or a folder (Boards' Sites tab). */}

@@ -1,0 +1,39 @@
+{
+  "contract": "watch-capture/1",
+  "simulated": true,
+  "host": "leafclub.example",
+  "requestedUrl": "https://leafclub.example/",
+  "market": {
+    "requested": "IE",
+    "worker": "IE",
+    "served": null,
+    "servedFrom": "none"
+  },
+  "viewport": {
+    "name": "desktop",
+    "width": 1440,
+    "height": 900
+  },
+  "settingsVersion": 1,
+  "effectiveUrl": "https://leafclub.example/",
+  "capturedAt": "2026-12-21T09:16:30.000Z",
+  "httpStatus": 200,
+  "outcome": "failed",
+  "failure": "partial",
+  "retry": true,
+  "detail": "2 of the usual 7 sections loaded; the page stopped answering 45 s into the scroll (simulated)",
+  "seen": [
+    {
+      "type": "header",
+      "headline": null,
+      "text": "Shop Subscribe About Basket (0)",
+      "button": null
+    },
+    {
+      "type": "announcement",
+      "headline": null,
+      "text": "Post free on every plan",
+      "button": null
+    }
+  ]
+}

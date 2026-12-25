@@ -1,0 +1,54 @@
+{
+  "url": "https://beanpost.example/",
+  "observedAt": "2026-12-01T09:12:00.000Z",
+  "sections": [
+    {
+      "type": "header",
+      "headline": null,
+      "text": "Shop Subscribe About Basket (0)",
+      "button": null
+    },
+    {
+      "type": "announcement",
+      "headline": null,
+      "text": "20% off your first bag",
+      "button": null
+    },
+    {
+      "type": "hero",
+      "headline": "Good coffee, every week",
+      "text": "Good coffee, every week Roasted in small batches and sent to your door on the day you choose. Start your plan",
+      "button": "Start your plan"
+    },
+    {
+      "type": "unknown",
+      "headline": "How it works",
+      "text": "How it works Pick a roast, pick a day, change or cancel whenever you like from your account.",
+      "button": null
+    },
+    {
+      "type": "featured-collection",
+      "headline": "Bestsellers",
+      "text": "Bestsellers House blend £9.00 Dark roast £9.50 Decaf £10.00",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Loved by 4,000 homes",
+      "text": "Loved by 4,000 homes People who work nights, study late or rise early tell us what they like about the weekly bag.",
+      "button": null
+    },
+    {
+      "type": "unknown",
+      "headline": "Questions people ask",
+      "text": "Questions people ask Can I pause? Can I swap the roast? What happens when I am away for a week?",
+      "button": null
+    },
+    {
+      "type": "footer",
+      "headline": null,
+      "text": "Contact Delivery Terms Privacy",
+      "button": null
+    }
+  ]
+}
