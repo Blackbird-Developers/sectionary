@@ -53,7 +53,7 @@ function Steps({ email, twoStep, onCancel }: { email: string; twoStep: boolean; 
     startRemoving(async () => {
       const outcome = await deleteAccountAction(idle, form);
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- a soft navigation would keep the deleted account in memory
-      if (outcome.status === "deleted") window.location.assign("/?account=deleted");
+      if (outcome.status === "deleted") window.location.assign("/blocks?account=deleted");
       setResult(outcome);
     });
   if (result.status === "deleted") return <p role="status" className="text-[13px] text-muted-foreground">Your account is deleted. Taking you to the home page…</p>;

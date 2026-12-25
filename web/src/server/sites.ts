@@ -5,6 +5,7 @@ import { NAMED, rowName } from "@/server/page-named";
 import { versioned } from "@/lib/image-version";
 import { flowOrder, type FlowOrder } from "@/lib/flows";
 import { publicTier } from "@/lib/design-rating";
+import { brandName } from "@/lib/brand";
 import { WATCH_SOURCE } from "@/lib/watch";
 
 type Sql = ReturnType<typeof database>;
@@ -15,7 +16,7 @@ export const sourcesOf = (r: Record<string, unknown>) => (r.sources as string[])
 /** A `sites` row as the Store the contract describes. `n` is the row's place in its list. */
 export function toStore(r: Record<string, unknown>, n = 1): Store {
   return {
-    n, host: r.host as string, brand: (r.brand as string | null) ?? (r.host as string), title: r.title as string | null,
+    n, host: r.host as string, brand: brandName((r.brand as string | null) ?? (r.host as string), r.title as string | null), title: r.title as string | null,
     platform: r.platform as string | null, builder: r.builder as string | null, theme: r.theme_name as string | null,
     themeVersion: r.theme_version as string | null, currency: r.currency as string | null, country: r.country as string | null,
     industry: r.industry as string, industryScore: r.industry_score as number, apps: r.apps as string[],

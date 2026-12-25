@@ -181,7 +181,7 @@ export function SiteProfileView({ host }: { host: string }) {
   const openBlock = (found: AbTestBlock) => {
     const toWall = () => {
       markReturn(found.blockId);
-      router.push(`/?open=${encodeURIComponent(found.blockId)}`);
+      router.push(`/blocks?open=${encodeURIComponent(found.blockId)}`);
     };
     const page = pages.find((p) => p.url === found.pageUrl);
     if (!page) return toWall();
@@ -235,7 +235,7 @@ export function SiteProfileView({ host }: { host: string }) {
                   </Link>
                 )}
                 <Link
-                  href={`/?host=${encodeURIComponent(store.host)}`}
+                  href={`/blocks?host=${encodeURIComponent(store.host)}`}
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-2.5 text-[13px] font-medium text-primary-foreground transition-colors duration-150 outline-none hover:bg-primary/80 focus-visible:ring-2 focus-visible:ring-ring touch:h-11 touch:px-3.5"
                 >
                   See all {blockTotal.toLocaleString("en-US")} blocks <ArrowRight className="size-3.5" />
@@ -639,11 +639,11 @@ function SectionViewer({
   const onShow = useCallback(
     (b: Block) => {
       markReturn(b.id);
-      router.push(`/?open=${encodeURIComponent(b.id)}`);
+      router.push(`/blocks?open=${encodeURIComponent(b.id)}`);
     },
     [router],
   );
-  const onFilter = useCallback((key: FilterKey, value: string) => router.push(`/?${key}=${encodeURIComponent(value)}`), [router]);
+  const onFilter = useCallback((key: FilterKey, value: string) => router.push(`/blocks?${key}=${encodeURIComponent(value)}`), [router]);
 
   return (
     <BlockViewer

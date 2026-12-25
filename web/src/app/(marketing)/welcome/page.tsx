@@ -197,7 +197,7 @@ export default async function Welcome() {
               search here.
             </p>
             <Link
-              href="/"
+              href="/sites"
               className="mt-8 inline-flex items-center gap-1.5 rounded-md text-[14px] font-medium text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
             >
               Browse the preview library <ArrowRight className="size-4" />

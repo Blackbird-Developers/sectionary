@@ -25,7 +25,7 @@ import { labelFor } from "@/lib/blocks";
 import { API_MODE } from "@/lib/data-source";
 import { useUnreadAlerts } from "@/lib/follows-client";
 import { markReturn } from "@/lib/return-to";
-import { industryLabel, platformLabel } from "@/lib/stores";
+import { industryLabel, platformChoice, platformLabel } from "@/lib/stores";
 import { cn } from "@/lib/utils";
 
 const TYPE_LABEL: Record<AbTestShown["type"], string> = { content: "Content", redirect: "Redirect", theme: "Theme" };
@@ -128,7 +128,7 @@ export function LibraryTestsView() {
   // On the wall, closing the block comes back here.
   const openBlock = (block: AbTestBlock) => {
     markReturn(block.blockId);
-    router.push(`/?open=${encodeURIComponent(block.blockId)}`);
+    router.push(`/blocks?open=${encodeURIComponent(block.blockId)}`);
   };
 
   const header = (
@@ -202,7 +202,7 @@ export function LibraryTestsView() {
               onChange={(v) => set("platform", v)}
               active={Boolean(platform)}
               triggerClassName="h-8 text-[13px]"
-              options={[{ value: "", label: "All platforms" }, ...facets.platform.map((f) => ({ value: f.value, label: platformLabel(f.value), count: f.count }))]}
+              options={[{ value: "", label: "All platforms" }, ...facets.platform.map((f) => ({ value: f.value, label: platformChoice(f.value), count: f.count }))]}
             />
             <Select
               label="Page"
@@ -302,7 +302,7 @@ function wallFor(status: "live" | "ended", industry: string, platform: string, b
   if (industry) wall.set("industry", industry);
   if (platform) wall.set("platform", platform);
   if (block) wall.set("block", block);
-  return `/?${wall}`;
+  return `/blocks?${wall}`;
 }
 
 /** The library's live tests in a sentence, ahead of the pitch: the number is the library's only when no filter narrows it. */

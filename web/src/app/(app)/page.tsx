@@ -1,19 +1,14 @@
-import { Suspense } from "react";
-import { Wall, WallFallback } from "@/components/wall";
-import { AccountDeletedNotice } from "@/components/account-deleted-notice";
-import { FIRST_COUNTS_SRC, FIRST_WALL_SRC } from "@/lib/data-source";
+import { redirect } from "next/navigation";
+import { WALL_KEYS } from "@/lib/wall-keys";
 
-export default function Home() {
-  return (
-    <>
-      {/* Starts the wall's first data requests while the JavaScript is still
-          downloading; the wall's own fetches then reuse the responses. */}
-      <link rel="preload" as="fetch" href={FIRST_WALL_SRC} crossOrigin="anonymous" />
-      {FIRST_COUNTS_SRC && <link rel="preload" as="fetch" href={FIRST_COUNTS_SRC} crossOrigin="anonymous" />}
-      <Suspense fallback={<WallFallback />}>
-        <Wall />
-      </Suspense>
-      <AccountDeletedNotice />
-    </>
-  );
+/**
+ * The home address never renders: next.config.ts redirects it before any page runs (an old link to the wall of
+ * blocks to /blocks, everything else to Sites). This is the same rule for a server that somehow skipped it.
+ */
+export default async function Home({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const given = await searchParams;
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(given)) for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, v);
+  const wall = WALL_KEYS.some((key) => key in given);
+  redirect(`${wall ? "/blocks" : "/sites"}${query.size ? `?${query}` : ""}`);
 }

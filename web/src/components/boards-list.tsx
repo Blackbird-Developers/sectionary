@@ -104,7 +104,7 @@ export function BoardsList() {
           <p>No boards yet.</p>
           <p className="mt-1 text-[12px]">
             Name one above, or open any block on the{" "}
-            <Link href="/" className="text-primary underline-offset-4 hover:underline">
+            <Link href="/blocks" className="text-primary underline-offset-4 hover:underline">
               wall
             </Link>{" "}
             and press Save.

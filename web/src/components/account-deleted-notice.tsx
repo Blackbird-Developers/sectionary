@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 
 /**
- * The line after "Delete my account" (account/actions.ts sends the browser to /?account=deleted). Read in the
+ * The line after "Delete my account" (account/actions.ts sends the browser to /blocks?account=deleted). Read in the
  * browser so the home page stays static; the query goes from the address bar once read, so a reload or a shared
  * link does not show it again.
  */
