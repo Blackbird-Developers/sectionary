@@ -172,3 +172,26 @@ test('a look cut at its 40 sections says so, only on a complete page, and the co
     assert.ok(!r.ok && r.errors.some((e) => e.includes('only a complete capture')), name);
   }
 });
+
+test('version 2: a complete capture may name its picture and place its sections on it; nothing else may', () => {
+  const base = sample('complete') as Record<string, any>;
+  const errors = (c: unknown) => { const r = readWatchCapture(c); return r.ok ? [] : r.errors; };
+  const shot = { key: 'watch/3f0c/2026-12-21/desktop.jpg', width: 2880, height: 9000 };
+  const boxed = (box: unknown) => ({ ...base, shot, sections: base.sections.map((s: object, i: number) => (i === 0 ? { ...s, box } : s)) });
+  assert.deepEqual(errors({ ...base, shot }), []);
+  assert.deepEqual(errors(boxed({ top: 0, height: 180 })), []);
+  assert.deepEqual(errors({ ...base, contract: 'watch-capture/1' }), [], 'a version 1 capture is still read');
+  assert.match(errors({ ...base, contract: 'watch-capture/1', shot }).join(), /watch-capture\/1 capture has no shot/);
+  assert.match(errors({ ...base, contract: 'watch-capture/3' }).join(), /contract must be one of/);
+  for (const key of ['https://cdn.example/a.jpg', '/watch/a.jpg', 'watch/../a.jpg', 'watch//a.jpg', 'watch/a.png', 'Watch/a.jpg', ''])
+    assert.match(errors({ ...base, shot: { ...shot, key } }).join(), /shot\.key/, `"${key}" is not a storage key`);
+  assert.match(errors({ ...base, shot: { ...shot, height: 65_001 } }).join(), /shot\.height/);
+  assert.match(errors({ ...base, shot: { ...shot, width: 0 } }).join(), /shot\.width/);
+  assert.match(errors(boxed({ top: 8900, height: 200 })).join(), /must lie on the picture/);
+  assert.match(errors(boxed({ top: -1, height: 20 })).join(), /whole pixels/);
+  assert.match(errors({ ...base, sections: base.sections.map((s: object) => ({ ...s, box: { top: 0, height: 10 } })) }).join(), /needs the capture's shot/);
+  const blocked = sample('blocked') as Record<string, any>;
+  assert.match(errors({ ...blocked, shot }).join(), /a failed capture has no shot/);
+  const partial = sample('partial') as Record<string, any>;
+  assert.match(errors({ ...partial, seen: partial.seen.map((s: object) => ({ ...s, box: { top: 0, height: 10 } })) }).join(), /needs the capture's shot/);
+});

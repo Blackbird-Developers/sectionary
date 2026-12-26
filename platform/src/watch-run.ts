@@ -2,6 +2,8 @@
 // and however often this runs.
 //
 //   WATCH_SCHEDULE=on npm run watch-run -- --fixtures ../fixtures/watch --week 2026-12-07
+//   ... --shots FOLDER   also keeps each page's picture there, when the made-up page has one, and deletes the
+//                        pictures that may no longer be kept (watch-shots.ts)
 //
 // Today it reads made-up pages from a folder and nothing else: it has no way to visit a store, and it refuses any
 // database that is not on this computer. Off unless WATCH_SCHEDULE is exactly "on".
@@ -18,6 +20,7 @@ import postgres from "postgres";
 import { isWeek, nextWeek, weekOf } from "../../web/src/lib/watch.ts";
 import type { Observation } from "../../web/src/server/watch-compare.ts";
 import { compareWithLast } from "../../web/src/server/watch-review.ts";
+import { folderStore, shotKey, sweepShots, type ShotStore } from "./watch-shots.ts";
 
 type Sql = postgres.Sql;
 export const TRIES = 3;
@@ -92,8 +95,11 @@ export async function finish(sql: Sql, check: Claimed, seen: Observation): Promi
       await tx`UPDATE watch_checks SET state = 'missed', problem = 'paused', lease_until = NULL, lease_id = NULL, updated_at = now() WHERE id = ${check.id}`;
       return false;
     }
-    await compareWithLast(tx, check.profileId, check.id, seen);
-    await tx`UPDATE watch_checks SET state = 'in-review', observation = ${tx.json(seen as never)}, observed_at = ${seen.observedAt}, lease_until = NULL, lease_id = NULL, updated_at = now()
+    // The picture is kept beside the check, not inside what it saw: the observation is words (and where they sit).
+    const { shot, ...words } = seen;
+    await compareWithLast(tx, check.profileId, check.id, words);
+    await tx`UPDATE watch_checks SET state = 'in-review', observation = ${tx.json(words as never)}, observed_at = ${words.observedAt},
+        shot_key = ${shot?.key ?? null}, shot_width = ${shot?.width ?? null}, shot_height = ${shot?.height ?? null}, lease_until = NULL, lease_id = NULL, updated_at = now()
       WHERE id = ${check.id}`;
     return true;
   }) as Promise<boolean>;
@@ -110,7 +116,8 @@ export async function fail(sql: Sql, check: Claimed, problem: string, final: boo
 
 export type RunResult = { queued: number; seen: number; retried: number; missed: number };
 
-export async function runWeek(sql: Sql, opts: { week: string; look: Look; cap: number; waitMinutes?: number }): Promise<RunResult> {
+/** `shots`: where the looks put their pictures, so one whose check was not written can be taken away again. */
+export async function runWeek(sql: Sql, opts: { week: string; look: Look; cap: number; waitMinutes?: number; shots?: ShotStore }): Promise<RunResult> {
   const out: RunResult = { queued: 0, seen: 0, retried: 0, missed: await settle(sql, opts.week) };
   out.queued = await queueWeek(sql, opts.week, opts.cap);
   for (let check = await claim(sql, opts.week); check; check = await claim(sql, opts.week)) {
@@ -126,22 +133,38 @@ export async function runWeek(sql: Sql, opts: { week: string; look: Look; cap: n
       continue;
     }
     if (await finish(sql, check, seen)) out.seen++;
+    // Not written (another run took the check over, or the store's removal was approved meanwhile): no check names
+    // this picture, so nothing would ever delete it.
+    else if (seen.shot) await opts.shots?.remove(seen.shot.key).catch((e) => console.error(`[watch] picture ${seen.shot!.key} could not be removed: ${(e as Error).message}`));
   }
   return out;
 }
 
-/** Made-up pages: <folder>/<week>/<host>.json, an Observation's `url`, `observedAt` and `sections`, or `{ "problem": "timeout" }`. */
-export const fixtureLook = (folder: string): Look => async (check) => {
+/**
+ * Made-up pages: <folder>/<week>/<host>.json, an Observation's `url`, `observedAt` and `sections`, or `{ "problem": "timeout" }`.
+ * A page may name a drawn picture beside it, `"shot": { "file": "tea.example.jpg", "width": 2880, "height": 4454 }`:
+ * with `shots` it is kept under the check's own key, and without it the page is read in words only.
+ */
+export const fixtureLook = (folder: string, shots?: ShotStore): Look => async (check) => {
   let raw: string;
   try {
     raw = await readFile(path.join(folder, check.week, `${check.host}.json`), "utf8");
   } catch {
     throw new LookError("not-found", true);
   }
-  const page = JSON.parse(raw) as Partial<Observation> & { problem?: string };
+  const page = JSON.parse(raw) as Partial<Omit<Observation, "shot">> & { problem?: string; shot?: { file: string; width: number; height: number } };
   if (page.problem) throw new LookError(page.problem);
-  return { url: page.url ?? check.url, market: check.market, viewport: check.viewport, settingsVersion: check.settingsVersion,
-    observedAt: page.observedAt ?? `${check.week}T09:00:00.000Z`, sections: page.sections ?? [] };
+  let shot: Observation["shot"];
+  if (page.shot && shots) {
+    if (path.basename(page.shot.file) !== page.shot.file) throw new Error(`${check.host}: a made-up page's picture sits beside it, not in ${page.shot.file}`);
+    const key = shotKey(check);
+    await shots.put(key, path.join(folder, check.week, page.shot.file));
+    shot = { key, width: page.shot.width, height: page.shot.height };
+  }
+  // Without the picture, a section's place on it means nothing.
+  const sections = (page.sections ?? []).map((s) => { if (shot) return s; const { box: _box, ...rest } = s; return rest; });
+  return { ...(shot ? { shot } : {}), url: page.url ?? check.url, market: check.market, viewport: check.viewport, settingsVersion: check.settingsVersion,
+    observedAt: page.observedAt ?? `${check.week}T09:00:00.000Z`, sections };
 };
 
 /** Why the job may not run, or null. Made-up pages must never reach a real database. */
@@ -161,8 +184,13 @@ async function main() {
   const week = arg("week") ?? weekOf(new Date());
   const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, onnotice: () => {} });
   try {
-    const r = await runWeek(sql, { week, look: fixtureLook(folder), cap: Number(arg("cap")) || 10, waitMinutes: 0 });
+    const shots = arg("shots") ? folderStore(arg("shots")!) : undefined;
+    const r = await runWeek(sql, { week, look: fixtureLook(folder, shots), cap: Number(arg("cap")) || 10, waitMinutes: 0, shots });
     console.log(`Week of ${week}: ${r.queued} queued, ${r.seen} waiting for review, ${r.retried} tried again, ${r.missed} missed. Next week starts ${nextWeek(week)}.`);
+    if (shots) {
+      const s = await sweepShots(sql, shots, { week });
+      console.log(`Pictures: ${s.cleared} let go of, ${s.removed} deleted${s.failed ? `, ${s.failed} could not be deleted and will be tried again` : ""}.`);
+    }
   } finally {
     await sql.end();
   }

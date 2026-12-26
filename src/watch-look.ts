@@ -1,6 +1,7 @@
 // Competitor Watch's weekly look at one store's home page (BLIMP-67), handed back in the contract
-// web/src/contracts/watch-capture.ts (watch-capture/1). One page only: no site discovery, nothing written to the
-// library, no screenshots. It reuses the crawler's own rules and browser steps: the block list, robots.txt, the
+// web/src/contracts/watch-capture.ts (watch-capture/2). One page only: no site discovery, nothing written to the
+// library. When the caller asks for it (WatchAsk.shot), a complete look also takes one picture of the whole page and
+// says where each section sits on it; a look that did not work never leaves a picture. It reuses the crawler's own rules and browser steps: the block list, robots.txt, the
 // private-address guard, the bot-wall check, the settle steps (openAndSettle) and the block finder (collectBlocks).
 //
 // What it adds: every redirect is checked before it is followed. The redirects are walked one at a time without
@@ -15,23 +16,30 @@
 //
 //   npm run watch-look -- https://store.example/ --market IE --viewport desktop --settings 1
 //   npm run watch-look -- http://127.0.0.1:8080/ --market IE --simulated --worker-market IE   (test pages only)
+//   ... --shot page.jpg   also writes the page's picture to that file
 
-import { chromium, type APIResponse, type Browser, type BrowserContext } from 'playwright';
+import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from 'playwright';
+import { rm, stat } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { captureBrowser } from './capture-browser.js';
 import { captureContext, DEFAULT_CAPTURE, openAndSettle, VIEWPORTS, type CaptureOptions, type ViewportName } from './capture-page.js';
-import { collectBlocks } from './page-script.js';
+import { takePagePicture } from './page-picture.js';
+import { collectBlocks, hidePinned } from './page-script.js';
+import { blurPeople } from './people-blur.js';
 import { hostOf, Politeness } from './polite.js';
 import { hostIsPrivate, privateAllowed } from './private-address.js';
 import { measureWorker } from './watch-worker.js';
 import {
   readWatchCapture,
   WATCH_CAPTURE_CONTRACT,
+  WATCH_SHOT_MAX_HEIGHT,
   type WatchCapture,
+  type WatchCaptureBox,
   type WatchCaptureFailure,
   type WatchCaptureMarket,
   type WatchCaptureSection,
+  type WatchCaptureShot,
 } from '../web/src/contracts/watch-capture.js';
 
 /** What the weekly job asks for: one profile's page, market, screen and settings. */
@@ -47,6 +55,12 @@ export type WatchAsk = {
   simulated?: boolean;
   /** How long one answer may take before the look counts as timed out. Default 30 s. */
   timeoutMs?: number;
+  /**
+   * Take the page's picture too: written as a JPEG to `path` on this computer, and named `key` in the capture. Moving
+   * the file to Watch's private storage under that key is the caller's to do. Only a complete look writes it; when the
+   * picture cannot be taken the look is still complete, without one.
+   */
+  shot?: { key: string; path: string };
 };
 
 /** At most this many redirects are followed. */
@@ -194,6 +208,42 @@ export function servedMarket(requested: string, finalUrl: string, signs: { picke
 }
 const ONE_COUNTRY_CODES = new Set([...Object.values(ONE_COUNTRY), 'UK', ...EURO]);
 
+/**
+ * The picture of the page as it settled, from its top, and where each kept block sits on it in the picture's pixels.
+ * Taken as the library takes its own (src/page-picture.ts): what floats over the page is hidden, people are blurred
+ * when the library blurs them, moving parts stand still. A look that was cut stops the picture where its last kept
+ * block ends. Null when it could not be taken, with nothing left at `path`.
+ */
+async function takeShot(
+  page: Page, want: { key: string; path: string }, viewport: ViewportName, blocks: { ref: string; top: number; height: number }[], cut: boolean,
+): Promise<{ shot: WatchCaptureShot; boxes: (WatchCaptureBox | undefined)[] } | null> {
+  const { width, height, deviceScaleFactor: scale } = VIEWPORTS[viewport];
+  try {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.waitForTimeout(400);
+    await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
+    if (DEFAULT_CAPTURE.blurPeople) await blurPeople(page).catch(() => null);
+    const limit = Math.floor(WATCH_SHOT_MAX_HEIGHT / scale);
+    const end = Math.max(height, ...blocks.map((b) => b.top + b.height));
+    const picture = await takePagePicture(page, {
+      path: want.path, width, scale, least: height, most: cut ? Math.min(limit, end) : limit, quality: DEFAULT_CAPTURE.quality, refs: blocks.map((b) => b.ref),
+    });
+    if (!(await stat(want.path)).size) throw new Error('empty picture');
+    const tall = Math.round(picture.height * scale);
+    const boxes = blocks.map((b) => {
+      const at = picture.places[b.ref];
+      if (!at) return undefined;
+      const top = Math.max(0, Math.round(at.top * scale));
+      const bottom = Math.min(tall, Math.round((at.top + at.height) * scale));
+      return bottom > top ? { top, height: bottom - top } : undefined;
+    });
+    return { shot: { key: want.key, width: Math.round(width * scale), height: tall }, boxes };
+  } catch {
+    await rm(want.path, { force: true }).catch(() => {});
+    return null;
+  }
+}
+
 /** One look. Never throws for anything the store does: every way it can go wrong comes back as a failed capture. */
 export async function watchLook(browser: Browser, polite: Politeness, ask: WatchAsk): Promise<WatchCapture> {
   const vp = VIEWPORTS[ask.viewport];
@@ -337,7 +387,11 @@ export async function watchLook(browser: Browser, polite: Politeness, ask: Watch
       if (notRequested) return fail('other-market', `asked for ${ask.market}, but ${notRequested}`, { seen: sections });
       // A page with more blocks than a look keeps says so, so the comparison does not read a section pushed past the
       // cut as removed (BLIMP-67, Buna's note 3).
-      return done({ outcome: 'complete', sections, ...(collected.dropped > 0 ? { sectionsCut: true } : {}) });
+      const cut = collected.dropped > 0;
+      // The picture last, once the look is known to be complete: no other outcome ever has one.
+      const pictured = ask.shot ? await takeShot(page, ask.shot, ask.viewport, collected.blocks, cut) : null;
+      if (pictured) pictured.boxes.forEach((box, i) => { if (box) sections[i].box = box; });
+      return done({ outcome: 'complete', sections, ...(cut ? { sectionsCut: true } : {}), ...(pictured ? { shot: pictured.shot } : {}) });
     }
   } catch (err) {
     const n = networkFailure(err);
@@ -356,8 +410,9 @@ async function main(): Promise<void> {
   const settingsVersion = Number(flag('settings') ?? '1');
   const given = flag('worker-market');
   const simulated = args.includes('--simulated');
+  const shotPath = flag('shot');
   if (!url || !/^[A-Z]{2}$/.test(market) || !(viewport in VIEWPORTS) || !Number.isInteger(settingsVersion)) {
-    console.error('usage: npm run watch-look -- <url> --market IE [--viewport desktop|mobile] [--settings 1] [--simulated [--worker-market IE]]');
+    console.error('usage: npm run watch-look -- <url> --market IE [--viewport desktop|mobile] [--settings 1] [--shot page.jpg] [--simulated [--worker-market IE]]');
     process.exitCode = 2;
     return;
   }
@@ -378,6 +433,7 @@ async function main(): Promise<void> {
   try {
     const capture = await watchLook(browser, polite, {
       url, market, viewport, settingsVersion, workerMarket: worker, simulated,
+      ...(shotPath ? { shot: { key: `watch/by-hand/${viewport}.jpg`, path: shotPath } } : {}),
     });
     console.log(JSON.stringify(capture, null, 2));
   } finally {

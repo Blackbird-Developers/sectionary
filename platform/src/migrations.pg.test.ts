@@ -112,11 +112,11 @@ async function reviewRows(sql: postgres.Sql): Promise<string> {
   return JSON.stringify({ also: also.map((r) => r.row), blocks: blocks.map((r) => r.row), reviews: reviews.map((r) => r.row) });
 }
 
-const WATCH_FILES = ["0060_watch.sql", "0061_watch_review.sql", "0062_watch_pilot.sql", "0063_watch_cutoff.sql", "0064_watch_removal.sql", "0065_watch_admission.sql", "0066_watch_requests.sql", "0067_watch_unavailable.sql", "0068_watch_removal_approved.sql", "0069_watch_goal_history.sql", "0070_watch_export_and_overlap.sql", "0071_watch_examples.sql"];
-test("going back from Competitor Watch: rollback/watch-0060-0071.sql leaves the schema as it was before 0060 and the review team's rows as they were, with Watch rows in it", { skip: PG_SKIP }, async (t) => {
+const WATCH_FILES = ["0060_watch.sql", "0061_watch_review.sql", "0062_watch_pilot.sql", "0063_watch_cutoff.sql", "0064_watch_removal.sql", "0065_watch_admission.sql", "0066_watch_requests.sql", "0067_watch_unavailable.sql", "0068_watch_removal_approved.sql", "0069_watch_goal_history.sql", "0070_watch_export_and_overlap.sql", "0071_watch_examples.sql", "0072_watch_shots.sql"];
+test("going back from Competitor Watch: rollback/watch-0060-0072.sql leaves the schema as it was before 0060 and the review team's rows as they were, with Watch rows in it", { skip: PG_SKIP }, async (t) => {
   const before = here.filter((f) => !WATCH_FILES.includes(f.name));
   const watch = here.filter((f) => WATCH_FILES.includes(f.name));
-  if (watch.length !== WATCH_FILES.length) return t.skip("this checkout does not have Watch's twelve migrations");
+  if (watch.length !== WATCH_FILES.length) return t.skip("this checkout does not have Watch's thirteen migrations");
   assert.ok(here.at(-1)!.name === WATCH_FILES.at(-1), "a migration after Watch's: check that it does not build on them, then say so here");
   const without = await startPgDb({ files: before }), back = await startPgDb({ files: before });
   try {
@@ -142,6 +142,11 @@ test("going back from Competitor Watch: rollback/watch-0060-0071.sql leaves the 
     const [site] = await back.sql`INSERT INTO sites (host, origin) VALUES ('back.example', 'https://back.example') RETURNING id`;
     const [profile] = await back.sql`INSERT INTO watch_profiles (site_id, page_url, market, funded, status) VALUES (${site.id}, 'https://back.example/', 'IE', true, 'active') RETURNING id`;
     const [check] = await back.sql`INSERT INTO watch_checks (profile_id, week) VALUES (${profile.id}, '2026-12-07') RETURNING id`;
+    // A picture let go of, so the list of files to delete has a row when the script runs.
+    await back.sql`INSERT INTO watch_checks (profile_id, week, state, outcome, observation, observed_at, shot_key, shot_width, shot_height)
+      VALUES (${profile.id}, '2026-11-30', 'in-review', 'baseline', '{"sections":[]}', now(), 'watch/back/2026-11-30/a-1.jpg', 2880, 9000)`;
+    await back.sql`UPDATE watch_checks SET state = 'rejected' WHERE week = '2026-11-30'`;
+    assert.equal((await back.sql`SELECT count(*)::int AS n FROM watch_shot_removals`)[0].n, 1, "the picture is listed for deletion");
     const [finding] = await back.sql`INSERT INTO watch_findings (check_id, event_key, kind, fact) VALUES (${check.id}, 'k', 'headline', 'The headline changed') RETURNING id`;
     await back.sql`INSERT INTO watch_reviews (check_id, finding_id, decision, reason) VALUES (${check.id}, ${finding.id}, 'approve', 'Seen on both pages')`;
     assert.equal((await back.sql`SELECT set_watch(${user}, ${profile.id}, 'increase-paid-subscriptions', 5) AS r`)[0].r, "watching");
@@ -157,7 +162,7 @@ test("going back from Competitor Watch: rollback/watch-0060-0071.sql leaves the 
     await back.sql`INSERT INTO watch_blocked_hosts (host) VALUES ('listed.example')`;
     assert.equal((await back.sql`SELECT watch_unavailable('shop.listed.example') AS gone`)[0].gone, true);
 
-    await back.sql.unsafe(await readFile(resolve(import.meta.dirname, "../rollback/watch-0060-0071.sql"), "utf8"));
+    await back.sql.unsafe(await readFile(resolve(import.meta.dirname, "../rollback/watch-0060-0072.sql"), "utf8"));
 
     const [a, b] = [await schemaPrint(without.sql), await schemaPrint(back.sql)];
     assert.deepEqual(b.filter((line) => !a.includes(line)), [], "left behind by the rollback");
@@ -167,10 +172,10 @@ test("going back from Competitor Watch: rollback/watch-0060-0071.sql leaves the 
     assert.equal(await reviewRows(back.sql), reviewed, "the rollback changed none of the review team's rows");
     const kept = (await back.sql`SELECT name FROM sectionary_migrations WHERE name IN ('0058_also_types.sql', '0059_block_layout.sql') ORDER BY name`).map((r) => r.name);
     assert.deepEqual(kept, ["0058_also_types.sql", "0059_block_layout.sql"], "the ledger still says the two review migrations ran");
-    // And forward again: the same twelve files apply to the database that went back.
+    // And forward again: the same thirteen files apply to the database that went back.
     await back.apply(watch);
     assert.deepEqual(await schemaPrint(back.sql), await schemaPrint(fresh.sql), "applied again, it is the full schema");
-    t.diagnostic(`${a.length} schema lines equal after going back; the review team's rows unchanged; the twelve files then applied again`);
+    t.diagnostic(`${a.length} schema lines equal after going back; the review team's rows unchanged; the thirteen files then applied again`);
   } finally { await without.stop(); await back.stop(); }
 });
 

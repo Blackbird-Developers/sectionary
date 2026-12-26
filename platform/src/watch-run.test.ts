@@ -3,7 +3,11 @@ import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import postgres from "postgres";
 import { startLocalDb, type LocalDb } from "./local-db.js";
-import { claim, fail, finish, LookError, queueWeek, refusal, runWeek, settle, TRIES, type Look } from "./watch-run.js";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { claim, fail, finish, fixtureLook, LookError, queueWeek, refusal, runWeek, settle, TRIES, type Look } from "./watch-run.js";
+import { folderStore, shotKey, sweepShots } from "./watch-shots.js";
 import type { Observation, SeenSection } from "../../web/src/server/watch-compare.ts";
 import { amendFinding, decideCheck, WatchReviewError } from "../../web/src/server/watch-review.ts";
 
@@ -43,7 +47,7 @@ before(async () => {
   sql = postgres(local.url, { max: 1, prepare: false, onnotice: () => {} });
 });
 after(async () => { await sql.end(); await local.stop(); });
-beforeEach(async () => { await sql`DELETE FROM sites`; await sql`DELETE FROM takedown_requests`; });
+beforeEach(async () => { await sql`DELETE FROM sites`; await sql`DELETE FROM takedown_requests`; await sql`DELETE FROM watch_shot_removals`; });
 
 test("running the job again adds no second check", async () => {
   await profile("tea.example");
@@ -252,7 +256,7 @@ test("the app's role cannot get round the limit, and watch tables are closed to 
   }
   assert.equal(await as("sectionary_app", "SELECT * FROM watch_selections"), "allowed");
   for (const t of ["watch_profiles", "watch_checks", "watch_findings", "watch_reviews", "watch_selections", "watch_issues", "watch_issue_stores", "watch_feedback",
-    "watch_selection_spans", "watch_weeks", "watch_week_selections", "watch_admissions", "watch_candidates", "watch_requests", "watch_blocked_hosts", "watch_examples", "watch_store_categories"]) {
+    "watch_selection_spans", "watch_weeks", "watch_week_selections", "watch_admissions", "watch_candidates", "watch_requests", "watch_blocked_hosts", "watch_examples", "watch_store_categories", "watch_shot_removals"]) {
     assert.match(await as("authenticated", `SELECT * FROM ${t}`), /permission denied/, t);
   }
   assert.match(await as("authenticated", "SELECT set_watch(gen_random_uuid(), gen_random_uuid(), 'x', 99)"), /permission denied/);
@@ -327,4 +331,198 @@ test("the app's role can take every decision a reviewer makes", async () => {
     await amendFinding(sql, f.id, null, { withdraw: true, reason: "The store showed two versions" });
   } finally { await sql`RESET ROLE`; }
   assert.deepEqual((await checks(W3)).map((c) => [c.state, c.outcome]), [["approved", "changed"]]);
+});
+
+// ---- The weekly picture (migration 72) ----
+
+/** A folder of pictures for one test, a look that leaves a (made-up) picture file in it, and whether a key's file is there. */
+function pictures() {
+  const dir = mkdtempSync(path.join(tmpdir(), "watch-shots-"));
+  const store = folderStore(dir);
+  const made = path.join(dir, "made.jpg");
+  writeFileSync(made, "not a real picture: the job never opens it");
+  const pictured = (headline?: string): Look => async (c) => {
+    const key = shotKey(c);
+    await store.put(key, made);
+    const seen = await look(headline)(c);
+    return { ...seen, shot: { key, width: 2880, height: 4000 }, sections: seen.sections.map((s, i) => ({ ...s, box: { top: i * 1000, height: 1000 } })) };
+  };
+  return { dir, store, pictured, has: (key: string) => existsSync(path.join(dir, key)), done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+const shots = () => sql`SELECT c.id, c.week::text AS week, c.state, c.shot_key, c.shot_width, c.shot_height, c.observation FROM watch_checks c ORDER BY c.week, c.id`;
+const listed = async () => (await sql`SELECT key FROM watch_shot_removals ORDER BY key`).map((r) => r.key as string);
+
+test("a check keeps its picture beside what it saw, and each change says which section of each page it is about", async () => {
+  const p = pictures();
+  try {
+    await profile("tea.example");
+    await runWeek(sql, { week: W1, look: p.pictured(), cap: 10, waitMinutes: 0, shots: p.store }); await approve(W1);
+    await runWeek(sql, { week: W2, look: p.pictured("Tea on your terms"), cap: 10, waitMinutes: 0, shots: p.store });
+    const [one, two] = await shots();
+    assert.match(one.shot_key, /^watch\/[0-9a-f-]{36}\/2026-11-30\/[0-9a-f-]{36}-1\.jpg$/);
+    assert.notEqual(one.shot_key, two.shot_key);
+    assert.deepEqual([two.shot_width, two.shot_height], [2880, 4000]);
+    assert.ok(p.has(one.shot_key) && p.has(two.shot_key));
+    assert.equal("shot" in two.observation, false, "the key is not inside what was seen");
+    assert.deepEqual(two.observation.sections[1].box, { top: 1000, height: 1000 }, "where each section sits is");
+    const [f] = await sql`SELECT kind, before_section, after_section FROM watch_findings WHERE check_id = ${two.id}`;
+    assert.deepEqual({ ...f }, { kind: "headline", before_section: 0, after_section: 0 });
+    assert.deepEqual(await listed(), []);
+  } finally { p.done(); }
+});
+
+test("a look without a picture is kept in words only", async () => {
+  await profile("tea.example");
+  await run(W1);
+  const [c] = await shots();
+  assert.deepEqual([c.state, c.shot_key, c.shot_width, c.shot_height], ["in-review", null, null, null]);
+});
+
+test("a rejected check lets go of its picture at once, and the next run deletes the file", async () => {
+  const p = pictures();
+  try {
+    await profile("tea.example");
+    await runWeek(sql, { week: W1, look: p.pictured(), cap: 10, waitMinutes: 0, shots: p.store });
+    const [{ id, shot_key: key }] = await shots();
+    await decideCheck(sql, id, null, { approve: false, reason: "A cookie wall, not the store" });
+    assert.equal((await shots())[0].shot_key, null);
+    assert.deepEqual(await listed(), [key]);
+    assert.ok(p.has(key), "the file waits for the job");
+    assert.deepEqual(await sweepShots(sql, p.store, { week: W1 }), { cleared: 0, removed: 1, failed: 0 });
+    assert.equal(p.has(key), false);
+    assert.deepEqual(await listed(), []);
+  } finally { p.done(); }
+});
+
+test("deleting a store's profile deletes its pictures; a file that cannot be removed stays listed and is tried again", async () => {
+  const p = pictures();
+  try {
+    const id = await profile("tea.example");
+    await runWeek(sql, { week: W1, look: p.pictured(), cap: 10, waitMinutes: 0, shots: p.store }); await approve(W1);
+    await runWeek(sql, { week: W2, look: p.pictured(), cap: 10, waitMinutes: 0, shots: p.store });
+    const keys = (await shots()).map((c) => c.shot_key as string).sort();
+    await sql`DELETE FROM watch_profiles WHERE id = ${id}`;
+    assert.deepEqual(await listed(), keys);
+    const broken = { put: p.store.put, remove: async () => { throw new Error("storage is down"); } };
+    assert.deepEqual(await sweepShots(sql, broken, { week: W2 }), { cleared: 0, removed: 0, failed: 2 });
+    assert.deepEqual(await listed(), keys, "still listed");
+    assert.deepEqual(await sweepShots(sql, p.store, { week: W2 }), { cleared: 0, removed: 2, failed: 0 });
+    assert.ok(keys.every((k) => !p.has(k)));
+  } finally { p.done(); }
+});
+
+test("a store whose removal is approved keeps no picture", async () => {
+  const p = pictures();
+  try {
+    await profile("tea.example"); await profile("other.example");
+    await runWeek(sql, { week: W1, look: p.pictured(), cap: 10, waitMinutes: 0, shots: p.store }); await approve(W1);
+    await sql`INSERT INTO takedown_requests (email, host, reason, status) VALUES ('owner@tea.example', 'tea.example', 'please', 'approved')`;
+    assert.deepEqual(await sweepShots(sql, p.store, { week: W1 }), { cleared: 1, removed: 1, failed: 0 });
+    const left = await sql`SELECT s.host, c.shot_key FROM watch_checks c JOIN watch_profiles p ON p.id = c.profile_id JOIN sites s ON s.id = p.site_id ORDER BY s.host`;
+    assert.equal(left.find((r) => r.host === "tea.example")!.shot_key, null);
+    assert.ok(p.has(left.find((r) => r.host === "other.example")!.shot_key), "another store's picture is not touched");
+  } finally { p.done(); }
+});
+
+test("pictures older than the history shows are deleted, but not the last approved check's nor the one a kept week is compared with", async () => {
+  const p = pictures();
+  try {
+    await profile("tea.example"); await profile("quiet.example");
+    const go = async (week: string, headline?: string) => { await runWeek(sql, { week, look: p.pictured(headline), cap: 10, waitMinutes: 0, shots: p.store }); await approve(week); };
+    await go(W1); await go(W2, "Tea on your terms"); await go(W3, "Tea, your way");
+    // Keeping one week, seen from three weeks after W3: all three are old. W3 is each profile's last approved check.
+    assert.deepEqual(await sweepShots(sql, p.store, { week: "2027-01-04", keepWeeks: 1 }), { cleared: 4, removed: 4, failed: 0 });
+    assert.deepEqual((await shots()).map((c) => [c.week, c.shot_key !== null]), [[W1, false], [W1, false], [W2, false], [W2, false], [W3, true], [W3, true]]);
+    // Seen from the week after W3, keeping one week: W3 is in the window and was compared with W2, so W2 stays too.
+    await sql`DELETE FROM watch_profiles`; await sql`DELETE FROM sites`;
+    await sweepShots(sql, p.store, { week: W3 });
+    await profile("tea.example");
+    await go(W1); await go(W2, "Tea on your terms"); await go(W3, "Tea, your way");
+    assert.deepEqual(await sweepShots(sql, p.store, { week: "2026-12-21", keepWeeks: 1 }), { cleared: 1, removed: 1, failed: 0 });
+    assert.deepEqual((await shots()).map((c) => [c.week, c.shot_key !== null]), [[W1, false], [W2, true], [W3, true]]);
+    await assert.rejects(sweepShots(sql, p.store, { week: W3, keepWeeks: 0 }), /at least 1/);
+  } finally { p.done(); }
+});
+
+test("a picture whose check was not written is taken away again", async () => {
+  const p = pictures();
+  try {
+    await profile("tea.example");
+    let key = "";
+    const gone: Look = async (c) => {
+      const seen = await p.pictured()(c);
+      key = seen.shot!.key;
+      // The store's removal is approved while the page is being looked at.
+      await sql`INSERT INTO takedown_requests (email, host, reason, status) VALUES ('owner@tea.example', 'tea.example', 'please', 'approved')`;
+      return seen;
+    };
+    const r = await runWeek(sql, { week: W1, look: gone, cap: 10, waitMinutes: 0, shots: p.store });
+    assert.equal(r.seen, 0);
+    assert.ok(key && !p.has(key), "no file is left that no check names");
+    assert.equal((await shots())[0].shot_key, null);
+  } finally { p.done(); }
+});
+
+test("only a check that saw a page can have a picture, it is all three values or none, and a key is never an address", async () => {
+  const id = await profile("tea.example");
+  await queueWeek(sql, W1, 10);
+  const set = (q: string) => sql.unsafe(q).then(() => "allowed", (e: Error) => e.message);
+  // On a check that saw nothing the picture does not stick: it is dropped in the same statement.
+  await set("UPDATE watch_checks SET shot_key = 'watch/a/b.jpg', shot_width = 10, shot_height = 10");
+  assert.equal((await shots())[0].shot_key, null, "queued");
+  await sql`UPDATE watch_checks SET state = 'missed', problem = 'timeout'`;
+  await set("UPDATE watch_checks SET shot_key = 'watch/a/b.jpg', shot_width = 10, shot_height = 10");
+  assert.equal((await shots())[0].shot_key, null, "missed");
+  assert.match(await set(`INSERT INTO watch_checks (profile_id, week, state, problem, shot_key, shot_width, shot_height) VALUES ('${id}', '2026-12-07', 'missed', 'timeout', 'watch/a/b.jpg', 10, 10)`), /watch_checks_shot_seen/, "nor can one be made with it");
+  await sql`DELETE FROM watch_checks`;
+  await run(W1);
+  assert.match(await set("UPDATE watch_checks SET shot_key = 'watch/a/b.jpg'"), /watch_checks_shot_whole/);
+  for (const key of ["https://cdn.example/a.jpg", "/watch/a.jpg", "watch/../a.jpg", "watch/a.png", "Watch/a.jpg"])
+    assert.match(await set(`UPDATE watch_checks SET shot_key = '${key}', shot_width = 10, shot_height = 10`), /shot_key_check/, key);
+  assert.match(await set("UPDATE watch_checks SET shot_key = 'watch/a/b.jpg', shot_width = 10, shot_height = 65001"), /shot_height_check/);
+  assert.equal(await set("UPDATE watch_checks SET shot_key = 'watch/a/b.jpg', shot_width = 10, shot_height = 10"), "allowed");
+  // A check that goes back to being missed lets go of it, whatever statement does that.
+  await sql`UPDATE watch_checks SET state = 'missed', problem = 'timeout', outcome = NULL`;
+  assert.equal((await shots())[0].shot_key, null);
+  assert.deepEqual(await listed(), ["watch/a/b.jpg"]);
+});
+
+test("the app's role reads a check's picture key and can neither set it nor touch the list of pictures to delete", async () => {
+  await profile("tea.example");
+  await run(W1);
+  const as = (q: string) => sql.begin(async (tx) => { await tx.unsafe("SET LOCAL ROLE sectionary_app"); await tx.unsafe(q); }).then(() => "allowed", (e: Error) => e.message);
+  assert.equal(await as("SELECT shot_key, shot_width, shot_height FROM watch_checks"), "allowed");
+  assert.match(await as("UPDATE watch_checks SET shot_key = 'watch/a/b.jpg', shot_width = 1, shot_height = 1"), /permission denied/);
+  for (const q of ["SELECT * FROM watch_shot_removals", "DELETE FROM watch_shot_removals", "INSERT INTO watch_shot_removals (key) VALUES ('watch/a/b.jpg')"]) assert.match(await as(q), /permission denied/, q);
+  // And yet its rejecting a check lists the picture, through the trigger.
+  await sql`UPDATE watch_checks SET shot_key = 'watch/a/b.jpg', shot_width = 1, shot_height = 1`;
+  assert.equal(await as("UPDATE watch_checks SET state = 'rejected', updated_at = now()"), "allowed");
+  assert.deepEqual(await listed(), ["watch/a/b.jpg"]);
+  await sql`DELETE FROM watch_shot_removals`;
+});
+
+test("made-up pages may name a drawn picture beside them; without a place to keep it they are read in words only", async () => {
+  const p = pictures();
+  const pages = mkdtempSync(path.join(tmpdir(), "watch-pages-"));
+  try {
+    await profile("tea.example");
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(path.join(pages, W1));
+    writeFileSync(path.join(pages, W1, "tea.example.jpg"), "a drawn page");
+    const page = (file: string) => JSON.stringify({ sections: PAGE.map((s, i) => ({ ...s, box: { top: i * 500, height: 500 } })), shot: { file, width: 2880, height: 2000 } });
+    writeFileSync(path.join(pages, W1, "tea.example.json"), page("tea.example.jpg"));
+    await runWeek(sql, { week: W1, look: fixtureLook(pages), cap: 10, waitMinutes: 0 });
+    let [c] = await shots();
+    assert.equal(c.shot_key, null);
+    assert.ok(c.observation.sections.every((s: SeenSection) => s.box === undefined), "no place on a picture that was not kept");
+    await sql`DELETE FROM watch_checks`;
+    await runWeek(sql, { week: W1, look: fixtureLook(pages, p.store), cap: 10, waitMinutes: 0, shots: p.store });
+    [c] = await shots();
+    assert.ok(c.shot_key && p.has(c.shot_key));
+    assert.deepEqual(c.observation.sections[2].box, { top: 1000, height: 500 });
+    await sql`DELETE FROM watch_checks`;
+    writeFileSync(path.join(pages, W1, "tea.example.json"), page("../elsewhere.jpg"));
+    const r = await runWeek(sql, { week: W1, look: fixtureLook(pages, p.store), cap: 10, waitMinutes: 0, shots: p.store });
+    assert.equal(r.seen, 0, "a picture outside the page's own folder is not read");
+  } finally { p.done(); rmSync(pages, { recursive: true, force: true }); }
 });
