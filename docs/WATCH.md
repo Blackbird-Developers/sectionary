@@ -520,7 +520,7 @@ changed."), and the one at 14 December 00:00 made 2 issues, each with that one c
 ## The weekly picture
 
 Decided 26 December 2026: Watch keeps one picture of the page with each weekly check, so the history can show before
-and after as pages. Built so far is taking, keeping, serving and showing it to the account; the reviewer does not see it yet.
+and after as pages. Built so far is taking, keeping and serving it, and showing it to the account and to the reviewer.
 
 - **Taken by the look** (`src/watch-look.ts`, `WatchAsk.shot`), last, and only when the look is complete: one JPEG of
   the whole page from its top, as the library takes its own (floating things hidden, people blurred, moving parts
@@ -551,8 +551,15 @@ and after as pages. Built so far is taking, keeping, serving and showing it to t
   with no picture, or one whose picture does not load, reads in words alone. `/watch/samples` shows it on two made-up
   drawings (`web/public/watch-samples/`).
 
+- **Shown to the reviewer first** (`/review/watch`, `reviewShots` and `shotForReview` in `web/src/server/watch-shots.ts`):
+  a check that waits shows its picture beside the one of the check it is compared with, each draft change outlined, and
+  each change's own section cut out where it is decided, so a notice over the page or a half-loaded page is rejected
+  before any customer sees it. Staff ask at their own path, `GET /api/reviews/watch/[checkId]/shot`: staff only, a 404
+  while `WATCH_REVIEW` is off, and only for a check that waits or the one a waiting check is compared with. Once the
+  check is decided that path answers 404, and the approved picture is the watchers' route's to serve.
+
 Not built: a private bucket (the only store is a folder on one computer, written by `npm run watch-run -- --shots
-FOLDER` and read through `WATCH_SHOTS_DIR`, as the weekly job only reads made-up pages), the reviewer's view of the pictures, small
+FOLDER` and read through `WATCH_SHOTS_DIR`, as the weekly job only reads made-up pages), small
 pictures on the week strip, and the slider and page-over-time views. Still to decide: whether 26 weeks is the right time to keep them.
 
 ## Going live needs migrations 0060 to 0072 first
