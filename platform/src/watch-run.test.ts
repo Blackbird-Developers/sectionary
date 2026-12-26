@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { claim, fail, finish, fixtureLook, LookError, queueWeek, refusal, runWeek, settle, TRIES, type Look } from "./watch-run.js";
 import { folderStore, shotKey, sweepShots } from "./watch-shots.js";
+import { readHistory } from "../../web/src/server/watch-history.ts";
+import { openShot, shotFor, shotsDir } from "../../web/src/server/watch-shots.ts";
 import type { Observation, SeenSection } from "../../web/src/server/watch-compare.ts";
 import { amendFinding, decideCheck, WatchReviewError } from "../../web/src/server/watch-review.ts";
 
@@ -525,4 +527,92 @@ test("made-up pages may name a drawn picture beside them; without a place to kee
     const r = await runWeek(sql, { week: W1, look: fixtureLook(pages, p.store), cap: 10, waitMinutes: 0, shots: p.store });
     assert.equal(r.seen, 0, "a picture outside the page's own folder is not read");
   } finally { p.done(); rmSync(pages, { recursive: true, force: true }); }
+});
+
+// ---- Handing a picture out (web/src/server/watch-shots.ts) ----
+
+async function account(email: string, ...watched: string[]) {
+  const id = crypto.randomUUID();
+  await sql`INSERT INTO auth.users (id) VALUES (${id})`;
+  await sql`INSERT INTO users (id, email, plan) VALUES (${id}, ${`${id.slice(0, 8)}-${email}`}, 'pro')`;
+  for (const p of watched) await sql`INSERT INTO watch_selections (user_id, profile_id, goal) VALUES (${id}, ${p}, 'increase-paid-subscriptions')`;
+  return id;
+}
+const checkOf = async (profileId: string, week: string) => (await sql`SELECT id, shot_key FROM watch_checks WHERE profile_id = ${profileId} AND week = ${week}::date`)[0] as { id: string; shot_key: string | null };
+
+test("a picture is handed only to an account that watches the store, and only for a check a person approved", async () => {
+  const p = pictures();
+  try {
+    const tea = await profile("tea.example"), other = await profile("other.example"), plain = await profile("plain.example");
+    const go = (week: string, headline?: string) => runWeek(sql, { week, look: async (c) => (c.profileId === plain ? look(headline)(c) : p.pictured(headline)(c)), cap: 10, waitMinutes: 0, shots: p.store });
+    await go(W1); await approve(W1);
+    await go(W2, "Tea on your terms");
+    const watcher = await account("watcher@studio.test", tea, plain), stranger = await account("stranger@studio.test", other);
+    const approved = await checkOf(tea, W1), waiting = await checkOf(tea, W2), theirs = await checkOf(other, W1), wordsOnly = await checkOf(plain, W1);
+    assert.equal(await shotFor(sql, watcher, tea, approved.id), approved.shot_key);
+    assert.equal(await shotFor(sql, watcher, tea, waiting.id), null, "a check waiting for review");
+    assert.equal(await shotFor(sql, stranger, tea, approved.id), null, "an account that does not watch the store");
+    assert.equal(await shotFor(sql, watcher, other, theirs.id), null, "a store the account does not watch");
+    assert.equal(await shotFor(sql, watcher, tea, theirs.id), null, "another store's check under a store it does watch");
+    assert.equal(await shotFor(sql, stranger, other, approved.id), null, "and the other way round");
+    assert.equal(await shotFor(sql, watcher, plain, wordsOnly.id), null, "a check with no picture");
+    assert.equal(await shotFor(sql, watcher, tea, crypto.randomUUID()), null, "no such check");
+
+    const file = await openShot(p.dir, approved.shot_key!);
+    assert.ok(file && file.size > 0);
+    await file.body.cancel();
+    for (const key of ["../made.jpg", "/etc/hosts", "made.jpg/../../x.jpg", "watch/nothing/here.jpg", "made.JPG", ""]) assert.equal(await openShot(p.dir, key), null, key);
+
+    await sql`UPDATE watch_selections SET active = false, ended_at = now() WHERE user_id = ${watcher} AND profile_id = ${tea}`;
+    assert.equal(await shotFor(sql, watcher, tea, approved.id), null, "it stopped watching");
+    await sql`UPDATE watch_selections SET active = true, ended_at = NULL WHERE user_id = ${watcher} AND profile_id = ${tea}`;
+    await sql`UPDATE watch_profiles SET status = 'unavailable' WHERE id = ${tea}`;
+    assert.equal(await shotFor(sql, watcher, tea, approved.id), null, "the store is unavailable");
+    await sql`UPDATE watch_profiles SET status = 'new' WHERE id = ${tea}`;
+    assert.equal(await shotFor(sql, watcher, tea, approved.id), approved.shot_key);
+    await sql`INSERT INTO takedown_requests (email, host, reason, status) VALUES ('owner@tea.example', 'tea.example', 'please', 'approved')`;
+    assert.equal(await shotFor(sql, watcher, tea, approved.id), null, "the store's removal was approved, before any sweep ran");
+    await decideCheck(sql, theirs.id, null, { approve: false, reason: "Not the store" }).catch(() => {});
+  } finally { p.done(); }
+});
+
+test("the history names a picture only for an approved week, and says where each change is on both pages", async () => {
+  const p = pictures();
+  try {
+    const tea = await profile("tea.example");
+    const go = (week: string, headline?: string) => runWeek(sql, { week, look: p.pictured(headline), cap: 10, waitMinutes: 0, shots: p.store });
+    await go(W1); await approve(W1);
+    await go(W2, "Tea on your terms"); await approve(W2);
+    await go(W3, "Tea, your way");
+    const watcher = await account("watcher@studio.test", tea), stranger = await account("stranger@studio.test");
+    const one = await checkOf(tea, W1), two = await checkOf(tea, W2);
+    const now = new Date(`${W3}T12:00:00Z`);
+
+    const h = (await readHistory(sql, watcher, tea, now, p.dir))!;
+    const [w3, w2, w1] = h.weeks;
+    assert.deepEqual([w3.week, w3.state, w3.shot, w3.beforeShot], [W3, "pending", null, null], "a week waiting for review shows no picture");
+    assert.equal(w3.findings.length, 0);
+    assert.deepEqual(w2.shot, { url: `/api/watch/${tea}/shots/${two.id}`, width: 2880, height: 4000 });
+    assert.deepEqual(w2.beforeShot, { url: `/api/watch/${tea}/shots/${one.id}`, width: 2880, height: 4000 });
+    assert.deepEqual(w2.findings.map((f) => [f.kind, f.beforeBox, f.afterBox]), [["headline", { top: 0, height: 1000 }, { top: 0, height: 1000 }]]);
+    assert.deepEqual([w1.state, w1.shot?.url, w1.beforeShot], ["baseline", `/api/watch/${tea}/shots/${one.id}`, null]);
+    for (const key of [one.shot_key!, two.shot_key!, ".jpg"]) assert.ok(!JSON.stringify(h).includes(key), "no storage key anywhere in the answer");
+
+    // With nowhere to serve pictures from, none is named, and no place on one.
+    const bare = (await readHistory(sql, watcher, tea, now, null))!;
+    assert.ok(bare.weeks.every((w) => w.shot === null && w.beforeShot === null));
+    assert.deepEqual(bare.weeks[1].findings.map((f) => [f.beforeBox, f.afterBox]), [[null, null]]);
+    assert.equal(await readHistory(sql, stranger, tea, now, p.dir), null);
+
+    // The earlier check lost its picture (too old, say): the change still shows on this week's alone.
+    await sql`UPDATE watch_checks SET shot_key = NULL, shot_width = NULL, shot_height = NULL WHERE id = ${one.id}`;
+    const later = (await readHistory(sql, watcher, tea, now, p.dir))!.weeks[1];
+    assert.deepEqual([later.beforeShot, later.findings[0].beforeBox, later.findings[0].afterBox], [null, null, { top: 0, height: 1000 }]);
+  } finally { p.done(); }
+});
+
+test("pictures are served from WATCH_SHOTS_DIR, and from nowhere when it is not set", () => {
+  assert.equal(shotsDir({}), null);
+  assert.equal(shotsDir({ WATCH_SHOTS_DIR: "  " }), null);
+  assert.equal(shotsDir({ WATCH_SHOTS_DIR: " /var/blimp/watch-shots " }), "/var/blimp/watch-shots");
 });
