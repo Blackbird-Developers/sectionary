@@ -10,7 +10,7 @@
 // new starting point. Later weeks are compared with it and the last good check moves to it. An empty page never is:
 // that is our capture's problem, not the store's, so the last good check stays where it was.
 
-import type { WatchFinding, WatchState, WatchView, WatchedStore } from "../contracts/api.ts";
+import type { WatchFinding, WatchShot, WatchState, WatchView, WatchedStore } from "../contracts/api.ts";
 import { nextWeek, problemNote, WATCH_UNAVAILABLE, watchDay, watchState, type CheckRow } from "./watch.ts";
 
 export type WatchHistoryWeek = {
@@ -31,6 +31,12 @@ export type WatchHistoryWeek = {
   findings: WatchFinding[];
   /** How many changes shown here before were withdrawn after review. Their words are not kept on the page. */
   withdrawn: number;
+  /** The picture of the page this week, only for a check a person approved that has one. A week that was missed, is
+   * waiting for review or was never checked has none: no picture is ever shown as a week's own that is not. */
+  shot: WatchShot | null;
+  /** The picture of the earlier page this week's changes are told against, only for a changed week. Each change says
+   * where it is on both (`beforeBox`, `afterBox`). */
+  beforeShot: WatchShot | null;
 };
 
 /** The history of one store the account watches, the newest week first. */
@@ -50,6 +56,9 @@ export type HistoryCheck = Omit<CheckRow, "lastChecked" | "findings" | "withdraw
   week: string;
   findings: WatchFinding[];
   withdrawn: number;
+  /** The check's own picture and the picture of the check it was compared with, when they may be shown. */
+  shot?: WatchShot | null;
+  beforeShot?: WatchShot | null;
 };
 
 /** The most weeks one history shows. */
@@ -100,12 +109,14 @@ export function historyWeeks(checks: HistoryCheck[], current: string, profile: C
     const lastGood = goodBefore(week);
     if (!c) {
       const state: WatchState = week === current ? (profile === "paused" ? "paused" : "waiting") : profile === "paused" ? "paused" : "missed";
-      const w = { week, state, lastGood, gap: state === "missed", restart: false, findings: [], withdrawn: 0, checkedAt: null };
+      const w = { week, state, lastGood, gap: state === "missed", restart: false, findings: [], withdrawn: 0, checkedAt: null, shot: null, beforeShot: null };
       return { ...w, note: historyNote(w, null) };
     }
     const state = watchState({ ...c, lastChecked: lastGood, findings: c.findings.length, withdrawn: c.withdrawn });
     const checked = state === "baseline" || state === "changed" || state === "quiet" || state === "unsure" || state === "pending";
-    const w = { week, state, lastGood, gap: false, restart: state === "unsure" && isRestart(c), findings: state === "changed" ? c.findings : [], withdrawn: c.withdrawn, checkedAt: checked ? c.checkedAt : null };
+    const w = { week, state, lastGood, gap: false, restart: state === "unsure" && isRestart(c), findings: state === "changed" ? c.findings : [], withdrawn: c.withdrawn, checkedAt: checked ? c.checkedAt : null,
+      // Whatever the caller passed: only an approved check shows a picture, and only a changed week its "before".
+      shot: c.state === "approved" ? c.shot ?? null : null, beforeShot: state === "changed" ? c.beforeShot ?? null : null };
     return { ...w, note: historyNote(w, c.problem) };
   });
 }

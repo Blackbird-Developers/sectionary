@@ -9,6 +9,7 @@ checked once and reviewed once.
 | Switch | Where | What it turns on |
 |---|---|---|
 | `WATCH_UI=on` | web | `/watch`, `/watch/[id]` and `/api/watch/*`; otherwise all 404 |
+| `WATCH_SHOTS_DIR=<folder>` | web | The weekly pictures are served from this folder; unset, none is served or named |
 | `WATCH_REVIEW=on` | web | `/review/watch` and `/api/reviews/watch/*`, for staff; otherwise all 404 |
 | `WATCH_SAMPLES=on` | web | made-up examples and tests beside each change, and `/watch/samples`; never in a production build |
 | `WATCH_SCHEDULE=on` | platform | `npm run watch-run`, which also refuses a database that is not on this computer, and the schedule's runs (below) |
@@ -519,7 +520,7 @@ changed."), and the one at 14 December 00:00 made 2 issues, each with that one c
 ## The weekly picture
 
 Decided 26 December 2026: Watch keeps one picture of the page with each weekly check, so the history can show before
-and after as pages. Built so far is taking and keeping it; nothing shows a picture yet.
+and after as pages. Built so far is taking, keeping and serving it; no page shows a picture yet.
 
 - **Taken by the look** (`src/watch-look.ts`, `WatchAsk.shot`), last, and only when the look is complete: one JPEG of
   the whole page from its top, as the library takes its own (floating things hidden, people blurred, moving parts
@@ -536,9 +537,17 @@ and after as pages. Built so far is taking and keeping it; nothing shows a pictu
   key (`watch_shot_removals`) and the weekly job removes the file, then the row (`platform/src/watch-shots.ts`); a file
   that could not be removed stays listed and is tried again.
 
-Not built: a private bucket (the only store is a folder on this computer, `npm run watch-run -- --shots FOLDER`, as
-the weekly job only reads made-up pages), the app route that hands a picture to an account that watches the store, and
-the page that shows it. Still to decide: whether 26 weeks is the right time to keep them.
+- **Handed out by the app only** (`GET /api/watch/[profileId]/shots/[checkId]`, `web/src/server/watch-shots.ts`): to
+  an account that watches the store, while the store may be shown, for a check a person approved. Anything else is the
+  same 404. The answer is never kept by a browser or a CDN, so a store taken down stops showing before any clean-up
+  runs. The app reads the folder `WATCH_SHOTS_DIR`; unset, it serves no picture and the history names none.
+- **Named in the history** (`readHistory`): an approved week has `shot`, a changed week also `beforeShot` (the check it
+  was compared with), and each change `beforeBox` and `afterBox`, its place on the two. All are paths of the app and
+  pixel boxes: no storage key ever leaves the server.
+
+Not built: a private bucket (the only store is a folder on one computer, written by `npm run watch-run -- --shots
+FOLDER` and read through `WATCH_SHOTS_DIR`, as the weekly job only reads made-up pages), and the page that shows the
+pictures. Still to decide: whether 26 weeks is the right time to keep them.
 
 ## Going live needs migrations 0060 to 0072 first
 

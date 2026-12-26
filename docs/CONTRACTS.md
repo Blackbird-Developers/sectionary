@@ -834,6 +834,7 @@ pilot (`users.watch_pilot`, migration 0062), and `private, no-store` whatever it
 | `GET /api/watch` | `WatchList` |
 | `PUT /api/watch/[profileId]` with `WatchChange` | `WatchList`; 409 `WATCH_FULL` when every place is taken; 404 when the store cannot be watched (paused, not paid for, taken off), and then a swap leaves the old store watched |
 | `DELETE /api/watch/[profileId]` | `WatchList` |
+| `GET /api/watch/[profileId]/shots/[checkId]` | The picture of the page that weekly check saw (`WatchShot.url`), `image/jpeg`, `private, no-store`. Only for an account that watches the store, a store that may still be shown, and a check a person approved that has a picture. Everything else is one 404: nothing tells a check waiting for review from one that does not exist. Also 404 while `WATCH_SHOTS_DIR` is unset. |
 | `GET /api/watch/coverage?store=` | `WatchCoverage`. Status `unavailable` (migration 0067) for a store that may not be asked for or watched: blocked, removed by a Blimp admin, or hidden by the library. It never says which |
 | `GET /api/watch/issues` | `WatchIssues` |
 | `GET /api/watch/issues/[id]` | `WatchIssue`; 404 for another account's |

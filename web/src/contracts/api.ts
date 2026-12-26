@@ -417,7 +417,25 @@ export type WatchFinding = {
   afterAt: string;
   /** A reviewer changed its words after approving it. */
   corrected: boolean;
+  /**
+   * Where the change is on the two pictures of a store's history: the section it is about on the earlier page's
+   * picture (the week's `beforeShot`) and on this week's (`shot`), in that picture's own pixels. Null where that page
+   * has no such section (a section added has no "before") or that picture is not shown. Only the history gives them.
+   */
+  beforeBox?: WatchBox | null;
+  afterBox?: WatchBox | null;
 };
+
+/** A place on a picture, in the picture's own pixels from its top. Outlines are drawn across its whole width. */
+export type WatchBox = { top: number; height: number };
+
+/**
+ * The picture Watch took of a store's page for one weekly check: a JPEG, `width` by `height` pixels. `url` is a path
+ * of this app (GET /api/watch/[profileId]/shots/[checkId]), never an address in storage: the route answers only an
+ * account that watches the store, only for a check a person approved, and 404 otherwise. Its answer is private and
+ * never kept by a browser or a CDN.
+ */
+export type WatchShot = { url: string; width: number; height: number };
 
 /** A store the account watches. */
 export type WatchedStore = {
