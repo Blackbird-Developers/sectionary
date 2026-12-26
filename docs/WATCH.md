@@ -520,7 +520,7 @@ changed."), and the one at 14 December 00:00 made 2 issues, each with that one c
 ## The weekly picture
 
 Decided 26 December 2026: Watch keeps one picture of the page with each weekly check, so the history can show before
-and after as pages. Built so far is taking, keeping and serving it; no page shows a picture yet.
+and after as pages. Built so far is taking, keeping, serving and showing it to the account; the reviewer does not see it yet.
 
 - **Taken by the look** (`src/watch-look.ts`, `WatchAsk.shot`), last, and only when the look is complete: one JPEG of
   the whole page from its top, as the library takes its own (floating things hidden, people blurred, moving parts
@@ -545,9 +545,15 @@ and after as pages. Built so far is taking, keeping and serving it; no page show
   was compared with), and each change `beforeBox` and `afterBox`, its place on the two. All are paths of the app and
   pixel boxes: no storage key ever leaves the server.
 
+- **Shown in the store's history** (`/watch/stores/[profileId]`, `web/src/components/watch-shots.tsx`): a changed week
+  puts the earlier page beside this week's, each change outlined with its number from the list ("Whole page"), or cuts
+  each change's own section out of the two ("Changes only"). Outlines and cut-outs are CSS over the one picture. A week
+  with no picture, or one whose picture does not load, reads in words alone. `/watch/samples` shows it on two made-up
+  drawings (`web/public/watch-samples/`).
+
 Not built: a private bucket (the only store is a folder on one computer, written by `npm run watch-run -- --shots
-FOLDER` and read through `WATCH_SHOTS_DIR`, as the weekly job only reads made-up pages), and the page that shows the
-pictures. Still to decide: whether 26 weeks is the right time to keep them.
+FOLDER` and read through `WATCH_SHOTS_DIR`, as the weekly job only reads made-up pages), the reviewer's view of the pictures, small
+pictures on the week strip, and the slider and page-over-time views. Still to decide: whether 26 weeks is the right time to keep them.
 
 ## Going live needs migrations 0060 to 0072 first
 

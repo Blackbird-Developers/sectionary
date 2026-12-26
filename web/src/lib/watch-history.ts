@@ -143,3 +143,43 @@ export function missedRun(weeks: Pick<WatchHistoryWeek, "state">[]): number {
 /** The week the next check falls in, after the newest week of a history. */
 export const retryWeek = (weeks: Pick<WatchHistoryWeek, "week" | "state">[]) =>
   weeks[0] ? (weeks[0].state === "waiting" ? weeks[0].week : nextWeek(weeks[0].week)) : null;
+
+/** The week whose check is the last one the reader can rely on, when the history still goes back to it. */
+export const lastGoodWeek = (h: Pick<WatchHistory, "lastGood" | "weeks">) =>
+  (h.lastGood && h.weeks.find((w) => w.checkedAt === h.lastGood)?.week) || null;
+
+/** The week a history opens on: the last check that worked, since that is what can be relied on; failing that, the newest. */
+export const openingWeek = (h: Pick<WatchHistory, "lastGood" | "weeks">) => lastGoodWeek(h) ?? h.weeks[0]?.week ?? null;
+
+export type HistoryStatus = {
+  /** "behind": the newest checks did not work. "current": the newest week is the last good check. "plain": neither. */
+  tone: "behind" | "current" | "plain";
+  /** What can be relied on, in one sentence. */
+  lead: string;
+  /** What is not known, or what happens next. Empty when there is nothing to add. */
+  rest: string;
+};
+
+/** What a history leads with, in two sentences: what can be relied on, then what is not known. Null for one with no weeks. */
+export function historyStatus(h: Pick<WatchHistory, "lastGood" | "weeks" | "status">): HistoryStatus | null {
+  const newest = h.weeks[0];
+  if (!newest) return null;
+  const missed = missedRun(h.weeks);
+  const retry = retryWeek(h.weeks);
+  const rely = h.lastGood ? `You can rely on the check from ${watchDay(h.lastGood)}.` : "No check of this store has worked yet, so there is nothing to rely on.";
+  if (missed > 0) {
+    return {
+      tone: "behind", lead: rely,
+      rest: `${missed === 1 ? "The newest check did not work" : `The last ${missed} checks did not work`}, so we don't know what changed since.${
+        retry && h.status === "checked-weekly" ? ` We try again in the week of ${watchDay(retry)}.` : ""} A missed week is never a quiet one.`,
+    };
+  }
+  const NEXT: Partial<Record<WatchState, string>> = {
+    waiting: "This week has not been checked yet.",
+    pending: "A newer check is waiting for a person to review it.",
+    unsure: "The newest check could not be compared fairly with the one before.",
+    paused: "The weekly check is paused.",
+  };
+  if (h.lastGood && newest.checkedAt === h.lastGood) return { tone: "current", lead: `Up to date. The newest check is from ${watchDay(h.lastGood)}.`, rest: "" };
+  return { tone: "plain", lead: rely, rest: NEXT[newest.state] ?? "" };
+}

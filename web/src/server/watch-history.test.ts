@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { WatchFinding } from "../contracts/api.ts";
-import { historyNote, historyWeeks, lastGoodOf, missedRun, retryWeek, type HistoryCheck } from "../lib/watch-history.ts";
+import { historyNote, historyStatus, historyWeeks, lastGoodOf, lastGoodWeek, missedRun, openingWeek, retryWeek, type HistoryCheck, type WatchHistory } from "../lib/watch-history.ts";
 import { SAMPLE_HISTORY, sampleIdea, sampleIdeas, watchSamplesOn } from "../lib/watch-samples.ts";
 
 const finding = (id: string): WatchFinding => ({
@@ -137,4 +137,51 @@ test("the demo's offer idea is Art's sample: Pawplan on 8 Dec, a taste test with
   assert.match(experiment?.keep ?? "", /discount/);
   assert.equal(experiment?.metric, "Paid subscriptions per 100 visitors.");
   assert.match(experiment?.skipIf ?? "", /match coffee to taste/);
+});
+
+// What the page leads with and the week it opens on (the layout of 26 Dec 2026).
+const historyOf = (checks: HistoryCheck[], current: string, status: WatchHistory["status"] = "checked-weekly") =>
+  ({ status, lastGood: lastGoodOf(checks), weeks: historyWeeks(checks, current, status === "paused" ? "paused" : "active") });
+
+test("a history opens on the last check that worked, not on a newer week that did not", () => {
+  const h = historyOf([check("2026-11-30", { outcome: "baseline" }), check("2026-12-07", { outcome: "changed", findings: [finding("f1")] }), check("2026-12-14", { state: "missed", checkedAt: null })], "2026-12-21");
+  assert.deepEqual(h.weeks.map((w) => w.state), ["waiting", "missed", "changed", "baseline"]);
+  assert.equal(lastGoodWeek(h), "2026-12-07");
+  assert.equal(openingWeek(h), "2026-12-07");
+  const s = historyStatus(h)!;
+  assert.equal(s.tone, "behind");
+  assert.equal(s.lead, "You can rely on the check from 8 Dec 2026.");
+  assert.match(s.rest, /^The newest check did not work, so we don't know what changed since\. We try again in the week of 21 Dec 2026\. A missed week is never a quiet one\.$/);
+});
+
+test("several missed weeks are counted, and a paused store is not promised another try", () => {
+  const checks = [check("2026-11-30", { outcome: "baseline" }), check("2026-12-07", { state: "missed", checkedAt: null }), check("2026-12-14", { state: "missed", checkedAt: null })];
+  assert.match(historyStatus(historyOf(checks, "2026-12-14"))!.rest, /^The last 2 checks did not work/);
+  assert.doesNotMatch(historyStatus({ ...historyOf(checks, "2026-12-14"), status: "paused" })!.rest, /try again/);
+});
+
+test("a history whose newest week worked says it is up to date and opens there", () => {
+  const h = historyOf([check("2026-12-07", { outcome: "baseline" }), check("2026-12-14")], "2026-12-14");
+  assert.deepEqual(historyStatus(h), { tone: "current", lead: "Up to date. The newest check is from 15 Dec 2026.", rest: "" });
+  assert.equal(openingWeek(h), "2026-12-14");
+});
+
+test("a week not checked yet is said plainly, and is never called missed", () => {
+  const h = historyOf([check("2026-12-07", { outcome: "baseline" }), check("2026-12-14")], "2026-12-21");
+  assert.deepEqual(historyStatus(h), { tone: "plain", lead: "You can rely on the check from 15 Dec 2026.", rest: "This week has not been checked yet." });
+  assert.equal(openingWeek(h), "2026-12-14");
+});
+
+test("with no check that worked, nothing is offered to rely on and the history opens on its newest week", () => {
+  const h = historyOf([check("2026-12-14", { state: "missed", checkedAt: null })], "2026-12-14");
+  assert.equal(lastGoodWeek(h), null);
+  assert.equal(openingWeek(h), "2026-12-14");
+  assert.equal(historyStatus(h)!.lead, "No check of this store has worked yet, so there is nothing to rely on.");
+  assert.equal(historyStatus({ status: "checked-weekly", lastGood: null, weeks: [] }), null);
+  assert.equal(openingWeek({ lastGood: null, weeks: [] }), null);
+});
+
+test("the sample history leads with its last good check and opens on it", () => {
+  assert.equal(openingWeek(SAMPLE_HISTORY), "2026-12-07");
+  assert.equal(historyStatus(SAMPLE_HISTORY)!.rest, "The newest check could not be compared fairly with the one before.");
 });

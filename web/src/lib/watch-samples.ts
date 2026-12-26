@@ -109,6 +109,9 @@ export const sampleIdeas = (findings: Pick<WatchFinding, "id" | "kind">[]): Reco
 // starting point (another view) and one that never is (an empty page), so the last good check stays on 8 Dec.
 const at = (day: string) => `${day}T09:10:00.000Z`;
 const view = { url: "https://larkbox.example/", market: "IE", viewport: "desktop" as const };
+// Two made-up pictures of the made-up page (public/watch-samples), drawn for these samples: static files, not checks.
+const BEFORE_SHOT = { url: "/watch-samples/larkbox-before.svg", width: 1440, height: 2400 };
+const AFTER_SHOT = { url: "/watch-samples/larkbox-after.svg", width: 1440, height: 2400 };
 const finding = (id: string, over: Partial<WatchFinding>): WatchFinding => ({
   id, kind: "headline", before: null, after: null, fact: "", interpretation: null, source: view.url, beforeAt: null, afterAt: at("2026-11-02"), corrected: false, ...over,
 });
@@ -124,17 +127,22 @@ export const SAMPLE_HISTORY: WatchHistory = {
       note: "Checked, and a person approved it as the new starting point. The page was looked at in another way than last time. Later weeks are compared with this one." },
     { week: "2026-11-30", state: "missed", shot: null, beforeShot: null, checkedAt: null, lastGood: at("2026-11-24"), gap: false, restart: false, findings: [], withdrawn: 0,
       note: "The check did not work. The store did not let us open the page. The last check that worked was on 24 Nov 2026." },
-    { week: "2026-11-23", state: "quiet", shot: null, beforeShot: null, checkedAt: at("2026-11-24"), lastGood: at("2026-11-10"), gap: false, restart: false, findings: [], withdrawn: 1,
+    { week: "2026-11-23", state: "quiet", shot: AFTER_SHOT, beforeShot: null, checkedAt: at("2026-11-24"), lastGood: at("2026-11-10"), gap: false, restart: false, findings: [], withdrawn: 1,
       note: "Checked. A change shown here before was withdrawn after review, and nothing else material changed." },
     { week: "2026-11-16", state: "missed", shot: null, beforeShot: null, checkedAt: null, lastGood: at("2026-11-10"), gap: true, restart: false, findings: [], withdrawn: 0,
       note: "No check was made this week. The last check that worked was on 10 Nov 2026." },
-    { week: "2026-11-09", state: "changed", shot: null, beforeShot: null, checkedAt: at("2026-11-10"), lastGood: at("2026-11-03"), gap: false, restart: false, withdrawn: 0,
-      note: "One change a person checked.",
+    { week: "2026-11-09", state: "changed", shot: AFTER_SHOT, beforeShot: BEFORE_SHOT, checkedAt: at("2026-11-10"), lastGood: at("2026-11-03"), gap: false, restart: false, withdrawn: 0,
+      note: "2 changes a person checked.",
       findings: [finding("sample-larkbox-headline", {
         before: "Birdseed, delivered", after: "Birdseed every month, skip any time", fact: "The main headline changed.",
         interpretation: "Naming the skip may make a monthly plan feel easier to start.", beforeAt: at("2026-11-03"), afterAt: at("2026-11-10"),
+        beforeBox: { top: 80, height: 600 }, afterBox: { top: 80, height: 600 },
+      }), finding("sample-larkbox-skip", {
+        kind: "section-added", before: null, after: "Going away? Skip a month in two taps. No fees.", fact: "A new band about skipping a month appeared above the plans.",
+        interpretation: "It answers a worry right before the price is shown.", beforeAt: at("2026-11-03"), afterAt: at("2026-11-10"),
+        beforeBox: null, afterBox: { top: 1280, height: 130 },
       })] },
-    { week: "2026-11-02", state: "baseline", shot: null, beforeShot: null, checkedAt: at("2026-11-03"), lastGood: null, gap: false, restart: false, findings: [], withdrawn: 0,
+    { week: "2026-11-02", state: "baseline", shot: BEFORE_SHOT, beforeShot: null, checkedAt: at("2026-11-03"), lastGood: null, gap: false, restart: false, findings: [], withdrawn: 0,
       note: "First check. Later weeks are compared with this one." },
   ],
 };
