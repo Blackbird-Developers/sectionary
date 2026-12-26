@@ -1,4 +1,4 @@
-// The Watch capture samples (fixtures/watch/capture/, contract watch-capture/1) as the weekly job would take them: each
+// The Watch capture samples (fixtures/watch/capture/, contract watch-capture/2) as the weekly job would take them: each
 // is checked against the contract, turned into an observation or skipped (and tried again this week or not, by the
 // weekly job's own TRIES), and an observation is compared with the
 // same store's last approved week by the real rules (web/src/server/watch-compare.ts). Made-up stores only: no
@@ -84,7 +84,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const rows = sampleRows();
   if (process.argv.includes("--json")) console.log(JSON.stringify(rows, null, 2));
   else {
-    console.log("Watch capture samples (made-up stores, contract watch-capture/1)\n");
+    console.log("Watch capture samples (made-up stores, contract watch-capture/2)\n");
     for (const r of rows) {
       console.log(`${r.sample}  ${r.store}  ${r.outcome}  [${r.data}]`);
       console.log(`  market   ${r.market}`);

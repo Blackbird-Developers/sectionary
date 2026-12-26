@@ -1,5 +1,5 @@
 {
-  "contract": "watch-capture/1",
+  "contract": "watch-capture/2",
   "simulated": true,
   "host": "leafclub.example",
   "requestedUrl": "https://leafclub.example/",
