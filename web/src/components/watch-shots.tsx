@@ -7,7 +7,7 @@
 // A picture is asked for at a path of this app (WatchShot.url), which answers only an account that watches the store.
 // One that does not load says so through onError, and the history falls back to its words.
 
-import type { Ref } from "react";
+import { useEffect, useRef, type Ref } from "react";
 import type { WatchBox, WatchShot } from "@/contracts/api";
 import { cn } from "@/lib/utils";
 
@@ -15,6 +15,18 @@ import { cn } from "@/lib/utils";
 export type ShotMark = { n: number; label: string; box: WatchBox };
 
 const pct = (part: number, whole: number) => `${(Math.max(0, part) / Math.max(1, whole)) * 100}%`;
+
+/**
+ * A picture drawn by the server can fail before this page's code is listening, and then says nothing. So look once it
+ * is: one that has finished with nothing to show did not load.
+ */
+function useFailed(onError: () => void) {
+  const img = useRef<HTMLImageElement>(null);
+  const failed = useRef(onError);
+  useEffect(() => { failed.current = onError; });
+  useEffect(() => { if (img.current?.complete && img.current.naturalWidth === 0) failed.current(); }, []);
+  return img;
+}
 
 /** Scroll a picture's frame so a box is near its top. The frame's content is the picture alone, so heights map straight. */
 export function scrollToBox(frame: HTMLElement | null, shot: WatchShot, box: WatchBox) {
@@ -36,6 +48,7 @@ export function ShotPane({ shot, title, when, alt, marks, active, onPick, onErro
   frameRef?: Ref<HTMLDivElement>;
   chip?: string | null;
 }) {
+  const img = useFailed(onError);
   return (
     <figure className="flex min-w-0 flex-col gap-1.5">
       <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
@@ -47,7 +60,7 @@ export function ShotPane({ shot, title, when, alt, marks, active, onPick, onErro
         className="max-h-[70vh] overflow-y-auto overscroll-contain rounded-lg border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring sm:max-h-[34rem]">
         <div className="relative">
           {/* eslint-disable-next-line @next/next/no-img-element -- served by this app to signed-in accounts only, never through the image optimiser */}
-          <img src={shot.url} alt={alt} width={shot.width} height={shot.height} decoding="async" onError={onError} className="block h-auto w-full" />
+          <img ref={img} src={shot.url} alt={alt} width={shot.width} height={shot.height} decoding="async" onError={onError} className="block h-auto w-full" />
           {marks.map((m) => (
             <button key={m.n} type="button" onClick={() => onPick(m.n)} aria-pressed={active === m.n} aria-label={`Change ${m.n}: ${m.label}`}
               style={{ top: pct(m.box.top, shot.height), height: pct(m.box.height, shot.height) }}
@@ -67,10 +80,11 @@ export function ShotPane({ shot, title, when, alt, marks, active, onPick, onErro
 /** One section of a picture, cut out with CSS. A section taller than `tallest` times the page's width shows its top. */
 export function ShotCrop({ shot, box, alt, onError, tallest = 0.75 }: { shot: WatchShot; box: WatchBox; alt: string; onError: () => void; tallest?: number }) {
   const height = Math.min(box.height, Math.round(shot.width * tallest));
+  const img = useFailed(onError);
   return (
     <div className="relative w-full overflow-hidden rounded-md border bg-muted" style={{ aspectRatio: `${shot.width} / ${Math.max(1, height)}` }}>
       {/* eslint-disable-next-line @next/next/no-img-element -- as above */}
-      <img src={shot.url} alt={alt} width={shot.width} height={shot.height} loading="lazy" decoding="async" onError={onError}
+      <img ref={img} src={shot.url} alt={alt} width={shot.width} height={shot.height} loading="lazy" decoding="async" onError={onError}
         className="absolute top-0 left-0 block h-auto w-full max-w-none" style={{ transform: `translateY(-${pct(box.top, shot.height)})` }} />
     </div>
   );

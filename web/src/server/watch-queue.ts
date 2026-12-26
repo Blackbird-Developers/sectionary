@@ -1,4 +1,4 @@
-// What staff see of Competitor Watch: the checks that wait for a person, with both pages as they were read, and the
+// What staff see of Competitor Watch: the checks that wait for a person, with both pages as they were read and pictured, and the
 // changes already approved. Nothing here says who watches a store, or how many.
 import type { WatchReviewItem, WatchReviewQueue, WatchSeen } from "@/contracts/api";
 import type { SessionUser } from "@/server/accounts";
@@ -7,6 +7,7 @@ import { fromAnotherSite, notStaff, staffFor } from "@/server/staff";
 import { findingOf } from "@/server/watch-issues";
 import { readLibrary, reviewsOf, topicNow } from "@/server/watch-recommend";
 import { WatchReviewError } from "@/server/watch-review";
+import { reviewShots } from "@/server/watch-shots";
 import { problemNote } from "@/lib/watch";
 import { WATCH_QUESTIONS } from "@/lib/watch-questions";
 
@@ -54,6 +55,7 @@ export async function reviewQueue(): Promise<WatchReviewQueue> {
     LEFT JOIN watch_checks b ON b.id = c.previous_id
     WHERE f.state = 'approved' AND c.state = 'approved' AND watch_allowed(s.id) ORDER BY c.week DESC, s.host, f.created_at, f.id LIMIT 50`;
   const reviews = await reviewsOf(sql, approved.map((f) => f.id as string));
+  const shots = await reviewShots(sql, checks.map((c) => c.id as string));
   const brandOf = (r: Record<string, unknown>) => (r.brand as string | null)?.trim() || String(r.host);
   return {
     waiting: checks.map((c): WatchReviewItem => ({
@@ -61,9 +63,11 @@ export async function reviewQueue(): Promise<WatchReviewQueue> {
       view: { url: c.page_url as string, market: c.market as string, viewport: c.viewport as "desktop" | "mobile" },
       outcome: c.outcome as WatchReviewItem["outcome"], problem: c.outcome === "not-comparable" ? problemNote(c.problem as string | null) : null,
       seenAt: iso(c.observed_at)!, previousAt: iso(c.previous_at), before: sections(c.previous), after: sections(c.observation), behind: Boolean(c.behind),
+      shot: shots.get(c.id as string)?.shot ?? null, beforeShot: shots.get(c.id as string)?.beforeShot ?? null,
       findings: drafts.filter((f) => f.check_id === c.id).map((f) => ({
         id: f.id as string, kind: f.kind as WatchReviewItem["findings"][number]["kind"], before: f.before_text as string | null, after: f.after_text as string | null,
         fact: f.fact as string, interpretation: f.interpretation as string | null,
+        beforeBox: shots.get(c.id as string)?.boxes.get(f.id as string)?.beforeBox ?? null, afterBox: shots.get(c.id as string)?.boxes.get(f.id as string)?.afterBox ?? null,
       })),
     })),
     approved: approved.map((f) => ({ ...findingOf(f), host: String(f.host), brand: brandOf(f), topic: topicNow(reviews.get(f.id as string)) })),

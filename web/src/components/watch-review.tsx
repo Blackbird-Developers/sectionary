@@ -1,18 +1,20 @@
 "use client";
 
 // Staff review of Competitor Watch's weekly checks (/review/watch, migration 61). Each check shows both pages as they
-// were read; each change is approved, corrected or dismissed, and then the check itself is approved or rejected.
+// were read and, where the check took one, as they were pictured (migration 72), so a cookie notice or a half-loaded
+// page is caught before a customer sees it; each change is approved, corrected or dismissed, and then the check itself is approved or rejected.
 // Every decision needs a reason: the common ones are a click, and any can be written.
 //
 // Each check is a guide read from top to bottom (components/review-step-guide.tsx, as the other review panels):
 // 1 compare the pages, 2 decide on each change, 3 say whether the check is sound, 4 approve or reject. Every step says
 // whether it is still needed, and the button stays grey until it can go, saying what is missing.
 
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { Check, ExternalLink, PencilLine, X } from "lucide-react";
 import type { WatchCheckDecision, WatchFindingChange, WatchFindingDecision, WatchReviewItem, WatchReviewQueue, WatchSeen } from "@/contracts/api";
 import { StoreIcon } from "@/components/store-icon";
 import { Button } from "@/components/ui/button";
+import { scrollToBox, ShotCrop, ShotPane, type ShotMark } from "@/components/watch-shots";
 import { ChoiceCard, StepGuide, SubmitStep, type GuideStep } from "@/components/review-step-guide";
 import { viewLabel, watchDay } from "@/lib/watch";
 import { CONNECTION_LENGTH } from "@/lib/watch-questions";
@@ -24,7 +26,7 @@ const WHY: Record<WatchFindingDecision["decision"], string[]> = {
   correct: ["The words were unclear", "The fact was wrong", "The reading said too much"],
   dismiss: ["Rotating content", "Read wrongly from the page", "Too small to matter", "Looks personalised"],
 };
-const WHY_CHECK = ["Both pages loaded in full", "Part of the page is missing", "Not the store's normal page"];
+const WHY_CHECK = ["Both pages loaded in full", "Part of the page is missing", "A notice covers the page", "Not the store's normal page"];
 const DECISIONS: { value: WatchFindingDecision["decision"]; label: string; about: string; icon: ReactNode }[] = [
   { value: "approve", label: "Approve", about: "It is on the page, and these words say it right.", icon: <Check /> },
   { value: "correct", label: "Correct", about: "It is real, but the words need fixing first.", icon: <PencilLine /> },
@@ -77,6 +79,21 @@ function CheckCard({ check: c, questions, onQueue }: { check: WatchReviewItem; q
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A picture that does not load takes every picture of this check away: the words are still all there.
+  const [broken, setBroken] = useState(false);
+  const [active, setActive] = useState<number | null>(null);
+  const beforeFrame = useRef<HTMLDivElement>(null), afterFrame = useRef<HTMLDivElement>(null), pictures = useRef<HTMLDivElement>(null);
+  const shot = broken ? null : c.shot ?? null, beforeShot = broken ? null : c.beforeShot ?? null;
+  const fail = () => setBroken(true);
+  const marks = (side: "beforeBox" | "afterBox"): ShotMark[] => c.findings.flatMap((f, i) => (f[side] ? [{ n: i + 1, label: f.fact, box: f[side]! }] : []));
+  const show = (n: number, from: "change" | "picture") => {
+    const f = c.findings[n - 1];
+    setActive(n);
+    // The page first, then the frames: moving the page afterwards would cut a frame's own scroll short.
+    if (from === "change") pictures.current?.scrollIntoView({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    if (beforeShot && f?.beforeBox) scrollToBox(beforeFrame.current, beforeShot, f.beforeBox);
+    if (shot && f?.afterBox) scrollToBox(afterFrame.current, shot, f.afterBox);
+  };
   const left = c.findings.filter((f) => !decided(drafts[f.id])).length;
 
   const decide = async (approve: boolean) => {
@@ -97,13 +114,24 @@ function CheckCard({ check: c, questions, onQueue }: { check: WatchReviewItem; q
   const differ = c.previousAt ? c.after.filter((x) => !c.before.some((y) => y.text === x.text)).length : 0;
   const pages: GuideStep = {
     key: "pages", title: "Compare the two pages", state: waiting ? "waiting" : "optional",
-    hint: c.previousAt
+    hint: `${c.previousAt
       ? "Read both pages side by side. A blue block reads differently. Products in a grid, menus and cookie notices are left out of the comparison on purpose."
-      : "The first check of this store: there is no earlier page to compare with.",
+      : "The first check of this store: there is no earlier page to compare with."}${shot ? " Look at the picture too: a notice over the page, or a page that only half loaded, is a reason to reject." : ""}`,
     body: (
+      <div className="flex flex-col gap-3">
+      {shot && (
+        <div ref={pictures} className={cn("grid scroll-mt-4 gap-3", beforeShot && "sm:grid-cols-2")}>
+          {beforeShot && (
+            <ShotPane shot={beforeShot} title="Before" when={c.previousAt && watchDay(c.previousAt)} frameRef={beforeFrame} marks={marks("beforeBox")} active={active} onPick={(n) => show(n, "picture")} onError={fail}
+              alt={`${c.brand}'s page as it was pictured${c.previousAt ? ` on ${watchDay(c.previousAt)}` : " before"}`} />
+          )}
+          <ShotPane shot={shot} title={beforeShot ? "Now" : "The page this week"} when={watchDay(c.seenAt)} frameRef={afterFrame} marks={marks("afterBox")} active={active} onPick={(n) => show(n, "picture")} onError={fail}
+            chip="Not shown to customers yet" alt={`${c.brand}'s page as it was pictured on ${watchDay(c.seenAt)}`} />
+        </div>
+      )}
       <details className="group rounded-lg border">
         <summary className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <span>Show both pages{c.previousAt && <span className="font-normal text-muted-foreground"> · {differ === 0 ? "no block reads differently" : differ === 1 ? "1 block reads differently" : `${differ} blocks read differently`}</span>}</span>
+          <span>{shot ? "Show both pages as words" : "Show both pages"}{c.previousAt && <span className="font-normal text-muted-foreground"> · {differ === 0 ? "no block reads differently" : differ === 1 ? "1 block reads differently" : `${differ} blocks read differently`}</span>}</span>
           <span aria-hidden className="text-muted-foreground group-open:rotate-90">›</span>
         </summary>
         <div className={cn("grid gap-4 border-t p-3", c.previousAt && "sm:grid-cols-2")}>
@@ -111,6 +139,7 @@ function CheckCard({ check: c, questions, onQueue }: { check: WatchReviewItem; q
           <Page title={`Now, ${watchDay(c.seenAt)}`} sections={c.after} other={c.previousAt ? c.before : null} />
         </div>
       </details>
+      </div>
     ),
   };
   const changeSteps: GuideStep[] = c.findings.length === 0
@@ -119,6 +148,7 @@ function CheckCard({ check: c, questions, onQueue }: { check: WatchReviewItem; q
       const d = drafts[f.id];
       const set = (over: Partial<Draft>) => setDrafts((all) => ({ ...all, [f.id]: { ...all[f.id], ...over } }));
       const done = decided(d);
+      const onBefore = beforeShot && f.beforeBox ? { shot: beforeShot, box: f.beforeBox } : null, onAfter = shot && f.afterBox ? { shot, box: f.afterBox } : null;
       return {
         key: f.id,
         title: c.findings.length === 1 ? "Decide on the change" : `Decide on change ${i + 1} of ${c.findings.length}`,
@@ -129,6 +159,25 @@ function CheckCard({ check: c, questions, onQueue }: { check: WatchReviewItem; q
             <div className="rounded-lg border bg-muted/40 p-3 text-[13px]">
               <p className="text-[14px] font-medium text-pretty">{f.fact}</p>
               {f.interpretation && <p className="mt-1 text-pretty text-muted-foreground"><span className="font-medium text-foreground">Why it may matter: </span>{f.interpretation}</p>}
+              {(onBefore || onAfter) && (
+                <>
+                  <div className={cn("mt-3 grid gap-3", onBefore && onAfter && "sm:grid-cols-2")}>
+                    {onBefore && (
+                      <figure className="flex min-w-0 flex-col gap-1">
+                        <figcaption className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">Before</figcaption>
+                        <ShotCrop {...onBefore} onError={fail} alt={`The section before the change${c.previousAt ? `, on ${watchDay(c.previousAt)}` : ""}`} />
+                      </figure>
+                    )}
+                    {onAfter && (
+                      <figure className="flex min-w-0 flex-col gap-1">
+                        <figcaption className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">Now</figcaption>
+                        <ShotCrop {...onAfter} onError={fail} alt={`The section now, on ${watchDay(c.seenAt)}`} />
+                      </figure>
+                    )}
+                  </div>
+                  <Button size="sm" variant="outline" className="mt-2" aria-pressed={active === i + 1} onClick={() => show(i + 1, "change")}>Show on the page</Button>
+                </>
+              )}
             </div>
             <div role="radiogroup" aria-label="Decision" className="grid gap-1.5 sm:grid-cols-3">
               {DECISIONS.map((o) => (

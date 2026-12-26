@@ -844,7 +844,10 @@ pilot (`users.watch_pilot`, migration 0062), and `private, no-store` whatever it
 
 Staff review of the weekly checks: `GET /api/reviews/watch`, `POST /api/reviews/watch/[checkId]` and
 `POST /api/reviews/watch/findings/[id]` all answer `WatchReviewQueue`. They are a 404 to anyone who is not staff, and
-until `WATCH_REVIEW` is `on`. Being staff gives no place in the pilot, and the pilot gives no say over a check.
+until `WATCH_REVIEW` is `on`. Being staff gives no place in the pilot, and the pilot gives no say over a check. Where a
+waiting check took a picture, its `WatchReviewItem` names it (`shot`, and `beforeShot` for the check it is compared
+with) and each draft change its place on the two (`beforeBox`, `afterBox`). Those paths are
+`GET /api/reviews/watch/[checkId]/shot`: a JPEG for staff only, and a 404 once the check is decided.
 
 Staff's view of the stores that were asked for (migration 0066): `GET /api/reviews/watch/requests` and
 `POST /api/reviews/watch/requests/[id]` with `WatchRequestDecision` (the final decline with the reason written for the

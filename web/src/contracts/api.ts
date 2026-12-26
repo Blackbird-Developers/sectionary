@@ -433,7 +433,7 @@ export type WatchBox = { top: number; height: number };
  * The picture Watch took of a store's page for one weekly check: a JPEG, `width` by `height` pixels. `url` is a path
  * of this app (GET /api/watch/[profileId]/shots/[checkId]), never an address in storage: the route answers only an
  * account that watches the store, only for a check a person approved, and 404 otherwise. Its answer is private and
- * never kept by a browser or a CDN.
+ * never kept by a browser or a CDN. In the staff review queue the path is another one, for staff only.
  */
 export type WatchShot = { url: string; width: number; height: number };
 
@@ -599,6 +599,7 @@ export type WatchRequestDecision = { decline: true; customerReason: string; note
 // GET  /api/reviews/watch                  WatchReviewQueue
 // POST /api/reviews/watch/[checkId]        WatchCheckDecision   answers WatchReviewQueue; 409 when it was already decided
 // POST /api/reviews/watch/findings/[id]    WatchFindingChange   answers WatchReviewQueue
+// GET  /api/reviews/watch/[checkId]/shot   a JPEG: the picture of a check that waits for review, or of the one it is compared with
 
 /** One section of the page as a check read it, top to bottom. */
 export type WatchSeen = { type: string; headline: string | null; text: string; button: string | null };
@@ -617,7 +618,15 @@ export type WatchReviewItem = {
   previousAt: string | null;
   before: WatchSeen[];
   after: WatchSeen[];
-  findings: Pick<WatchFinding, "id" | "kind" | "before" | "after" | "fact" | "interpretation">[];
+  /** Where each change is on the two pictures below, as in a store's history. */
+  findings: Pick<WatchFinding, "id" | "kind" | "before" | "after" | "fact" | "interpretation" | "beforeBox" | "afterBox">[];
+  /**
+   * The picture this check took and the one of the check it is compared with (additive). Their `url` is a staff path,
+   * GET /api/reviews/watch/[checkId]/shot, which answers only while this check waits for review. Null where a check
+   * took none or none can be served.
+   */
+  shot?: WatchShot | null;
+  beforeShot?: WatchShot | null;
   /** An earlier week of this store waits too, and is decided first. */
   behind: boolean;
 };

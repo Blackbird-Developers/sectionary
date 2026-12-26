@@ -9,7 +9,7 @@ import path from "node:path";
 import { claim, fail, finish, fixtureLook, LookError, queueWeek, refusal, runWeek, settle, TRIES, type Look } from "./watch-run.js";
 import { folderStore, shotKey, sweepShots } from "./watch-shots.js";
 import { readHistory } from "../../web/src/server/watch-history.ts";
-import { openShot, shotFor, shotsDir } from "../../web/src/server/watch-shots.ts";
+import { openShot, reviewShots, shotFor, shotForReview, shotsDir } from "../../web/src/server/watch-shots.ts";
 import type { Observation, SeenSection } from "../../web/src/server/watch-compare.ts";
 import { amendFinding, decideCheck, WatchReviewError } from "../../web/src/server/watch-review.ts";
 
@@ -608,6 +608,53 @@ test("the history names a picture only for an approved week, and says where each
     await sql`UPDATE watch_checks SET shot_key = NULL, shot_width = NULL, shot_height = NULL WHERE id = ${one.id}`;
     const later = (await readHistory(sql, watcher, tea, now, p.dir))!.weeks[1];
     assert.deepEqual([later.beforeShot, later.findings[0].beforeBox, later.findings[0].afterBox], [null, null, { top: 0, height: 1000 }]);
+  } finally { p.done(); }
+});
+
+test("a reviewer gets the pictures of a check that waits and of the one it is compared with, and no others", async () => {
+  const p = pictures();
+  try {
+    const tea = await profile("tea.example"), other = await profile("other.example");
+    const go = (week: string, headline?: string) => runWeek(sql, { week, look: p.pictured(headline), cap: 10, waitMinutes: 0, shots: p.store });
+    await go(W1); await approve(W1);
+    await go(W2, "Tea on your terms"); await approve(W2);
+    await go(W3, "Tea, your way");
+    const one = await checkOf(tea, W1), two = await checkOf(tea, W2), three = await checkOf(tea, W3), theirs = await checkOf(other, W3);
+
+    assert.equal(await shotForReview(sql, three.id), three.shot_key, "the check that waits");
+    assert.equal(await shotForReview(sql, two.id), two.shot_key, "the check it is compared with");
+    assert.equal(await shotForReview(sql, one.id), null, "an older approved check, which nothing waiting is compared with");
+    assert.equal(await shotForReview(sql, crypto.randomUUID()), null, "no such check");
+
+    const all = await reviewShots(sql, [one.id, two.id, three.id, theirs.id], p.dir);
+    assert.deepEqual([...all.keys()].sort(), [three.id, theirs.id].sort(), "only checks that wait");
+    const mine = all.get(three.id)!;
+    assert.deepEqual(mine.shot, { url: `/api/reviews/watch/${three.id}/shot`, width: 2880, height: 4000 });
+    assert.deepEqual(mine.beforeShot, { url: `/api/reviews/watch/${two.id}/shot`, width: 2880, height: 4000 });
+    assert.deepEqual([...mine.boxes.values()], [{ beforeBox: { top: 0, height: 1000 }, afterBox: { top: 0, height: 1000 } }]);
+    assert.deepEqual([all.get(theirs.id)!.shot?.url, all.get(theirs.id)!.beforeShot], [`/api/reviews/watch/${theirs.id}/shot`, `/api/reviews/watch/${(await checkOf(other, W2)).id}/shot`].map((u, i) => (i ? { url: u, width: 2880, height: 4000 } : u)));
+    for (const key of [two.shot_key!, three.shot_key!, ".jpg"]) assert.ok(!JSON.stringify([...all.values()].map((v) => [v.shot, v.beforeShot])).includes(key), "no storage key in what is named");
+    assert.equal((await reviewShots(sql, [three.id], null)).size, 0, "nowhere to serve pictures from");
+
+    // The earlier check lost its picture: the change is still placed on this week's alone.
+    await sql`UPDATE watch_checks SET shot_key = NULL, shot_width = NULL, shot_height = NULL WHERE id = ${two.id}`;
+    const alone = (await reviewShots(sql, [three.id], p.dir)).get(three.id)!;
+    assert.deepEqual([alone.beforeShot, ...alone.boxes.values()], [null, { beforeBox: null, afterBox: { top: 0, height: 1000 } }]);
+    assert.equal(await shotForReview(sql, two.id), null);
+
+    // Once decided, the review path gives nothing more: the approved week is the watcher's route's to serve.
+    await approve(W3);
+    assert.equal(await shotForReview(sql, three.id), null, "approved, and nothing waits after it");
+    assert.equal((await reviewShots(sql, [three.id], p.dir)).size, 0);
+
+    // A store taken down is not pictured for anyone.
+    await go("2026-12-21", "Tea for one");
+    const four = await checkOf(tea, "2026-12-21");
+    assert.equal(await shotForReview(sql, four.id), four.shot_key);
+    await sql`INSERT INTO takedown_requests (email, host, reason, status) VALUES ('owner@tea.example', 'tea.example', 'please', 'approved')`;
+    assert.equal(await shotForReview(sql, four.id), null);
+    assert.equal(await shotForReview(sql, three.id), null);
+    assert.equal((await reviewShots(sql, [four.id], p.dir)).size, 0);
   } finally { p.done(); }
 });
 
