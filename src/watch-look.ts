@@ -19,14 +19,18 @@
 //   ... --shot page.jpg   also writes the page's picture to that file
 
 import { chromium, type APIResponse, type Browser, type BrowserContext, type Page } from 'playwright';
-import { rm, stat } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { captureBrowser } from './capture-browser.js';
 import { captureContext, DEFAULT_CAPTURE, openAndSettle, VIEWPORTS, type CaptureOptions, type ViewportName } from './capture-page.js';
+import { SETTLE, waitUntilLoaded } from './block-settle.js';
 import { takePagePicture } from './page-picture.js';
+import { repairPictures, type RepairBlock } from './picture-repair.js';
 import { collectBlocks, hidePinned } from './page-script.js';
-import { blurPeople } from './people-blur.js';
+import { blurPeople, blurPeopleIn } from './people-blur.js';
 import { hostOf, Politeness } from './polite.js';
 import { hostIsPrivate, privateAllowed } from './private-address.js';
 import { measureWorker } from './watch-worker.js';
@@ -213,22 +217,57 @@ const ONE_COUNTRY_CODES = new Set([...Object.values(ONE_COUNTRY), 'UK', ...EURO]
  * Taken as the library takes its own (src/page-picture.ts): what floats over the page is hidden, people are blurred
  * when the library blurs them, moving parts stand still. A look that was cut stops the picture where its last kept
  * block ends. Null when it could not be taken, with nothing left at `path`.
+ *
+ * The page is pictured without scrolling, so what only draws while it is on screen (an embedded post, a video player)
+ * would be an empty stretch on it. So each block is first scrolled to, waited for and pictured on its own, as the
+ * library does, and the page's picture is then filled from those where it is the emptier one (src/picture-repair.ts).
+ * The blocks' own pictures are only for that: they are thrown away with their folder, and a block that could not be
+ * pictured, or all of them, leaves the page's picture as it was taken.
  */
 async function takeShot(
   page: Page, want: { key: string; path: string }, viewport: ViewportName, blocks: { ref: string; top: number; height: number }[], cut: boolean,
 ): Promise<{ shot: WatchCaptureShot; boxes: (WatchCaptureBox | undefined)[] } | null> {
   const { width, height, deviceScaleFactor: scale } = VIEWPORTS[viewport];
+  let own: string | null = null;
   try {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.waitForTimeout(400);
     await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
     if (DEFAULT_CAPTURE.blurPeople) await blurPeople(page).catch(() => null);
+    own = await mkdtemp(path.join(tmpdir(), 'watch-blocks-')).catch(() => null);
+    const files = new Map<string, string>();
+    let budget: number = SETTLE.viewportMs;
+    for (const [i, b] of (own ? blocks : []).entries()) {
+      const file = path.join(own!, `${i}.jpg`);
+      try {
+        const loc = page.locator(`[data-secref="${b.ref}"]`).first();
+        await page.evaluate(hidePinned, { ref: b.ref, rescan: i === 0 }).catch(() => 0);
+        await loc.scrollIntoViewIfNeeded({ timeout: 5000 });
+        const settled = await waitUntilLoaded(page, b.ref, Math.max(SETTLE.minMs, Math.min(SETTLE.blockMs, budget)));
+        budget = Math.max(0, budget - settled.ms);
+        // What only loaded now that the block is on screen: its people are blurred before either picture.
+        if (DEFAULT_CAPTURE.blurPeople) await blurPeopleIn(page, b.ref).catch(() => null);
+        await loc.screenshot({ path: file, type: 'jpeg', quality: DEFAULT_CAPTURE.quality, animations: 'disabled', timeout: 15_000 });
+        files.set(b.ref, file);
+      } catch { /* this block's place stays as the page's picture has it */ }
+    }
+    if (files.size) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(400);
+      await page.evaluate(hidePinned, { ref: null, rescan: true }).catch(() => 0);
+      if (DEFAULT_CAPTURE.blurPeople) await blurPeople(page).catch(() => null);
+    }
     const limit = Math.floor(WATCH_SHOT_MAX_HEIGHT / scale);
     const end = Math.max(height, ...blocks.map((b) => b.top + b.height));
     const picture = await takePagePicture(page, {
       path: want.path, width, scale, least: height, most: cut ? Math.min(limit, end) : limit, quality: DEFAULT_CAPTURE.quality, refs: blocks.map((b) => b.ref),
     });
     if (!(await stat(want.path)).size) throw new Error('empty picture');
+    const pictured: RepairBlock[] = blocks.flatMap((b) => {
+      const file = files.get(b.ref), at = picture.places[b.ref], side = picture.sides[b.ref];
+      return file && at && side ? [{ ref: b.ref, path: file, ...at, ...side }] : [];
+    });
+    await repairPictures({ pagePath: want.path, scale, quality: DEFAULT_CAPTURE.quality, blocks: pictured });
     const tall = Math.round(picture.height * scale);
     const boxes = blocks.map((b) => {
       const at = picture.places[b.ref];
@@ -241,6 +280,8 @@ async function takeShot(
   } catch {
     await rm(want.path, { force: true }).catch(() => {});
     return null;
+  } finally {
+    if (own) await rm(own, { recursive: true, force: true }).catch(() => {});
   }
 }
 

@@ -525,6 +525,10 @@ and after as pages. Built so far is taking and keeping it; nothing shows a pictu
   the whole page from its top, as the library takes its own (floating things hidden, people blurred, moving parts
   still). The capture names it (`shot`) and says where each section sits on it (`sections[].box`). A look that did
   not work leaves no picture, and a picture that could not be taken does not fail the look.
+  The page is pictured without scrolling, so what only draws while it is on screen (an embedded post, a video player)
+  would be an empty stretch: each section is first scrolled to, waited for and pictured on its own, and the page's
+  picture is filled from those where it is the emptier one (`src/picture-repair.ts`). The sections' own pictures are
+  thrown away. This adds up to about 30 seconds of waiting to a look that takes a picture.
 - **Kept beside the check** (migration 0072): `watch_checks.shot_key`, `shot_width`, `shot_height`. Only a check
   waiting for review or approved can have one. The key is `watch/<profile>/<week>/<check>-<attempt>.jpg`, written once
   and never reused. It is a place in Watch's private storage, never an address, and never the library's public bucket.
