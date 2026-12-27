@@ -17,6 +17,7 @@ import type { CaptureRecipe, ManifestClip, MomentKind, MotionKind } from '../web
 import { hideRules, IMAGE_WAIT_TOTAL_MS, isEmpty, recipeExtraMs, SLOW_SCROLL_MS } from './recipe.js';
 import { SETTLE, waitUntilLoaded, watchRequests } from './block-settle.js';
 import { takePagePicture } from './page-picture.js';
+import { repairNote, repairPictures } from './picture-repair.js';
 import { CLIP_THRESHOLDS, SLIDER_THRESHOLDS, clipAction, recordClips, recordSliderClips, type RawClip } from './clips.js';
 import { encodeClip } from './clip-encode.js';
 import { TIME_WARP_SCRIPT, setPageRate } from './time-warp.js';
@@ -238,7 +239,7 @@ export function fitStyleMetadata(page: PageStylesC, blocks: CapturedBlock[], bud
 }
 
 type ViewportResult =
-  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; placedLinks: PlacedLink[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
+  | { ok: true; status: number | null; site: SiteInfo; meta: PageMeta; strategy: string; fullFile: string; fullHeight: number; blocks: CapturedBlock[]; links: string[]; placedLinks: PlacedLink[]; finalUrl: string; emptyText: string | null; moments: CrawlerMoment[]; momentNotes: string[]; pictureNote?: string | null; ms: number; pageStyles: PageStylesC | null; stylesError: string | null; clips?: RawClip[]; productNotes?: string[]; playNotes?: string[]; interactNotes?: string[]; recipeNotes?: string[]; abVersions?: CrawlerAbVersion[]; abNotes?: string[]; abScripts?: TestScript[]; abLooks?: Record<string, BlockLook> | null; abBars?: string[] | null; abTargets?: Record<string, TargetCheck>; people?: BlurCount | null }
   // `detail`: the browser's own words, when `error` puts them in Blimp's (a page that moved by itself: page-left).
   | { ok: false; status: number | null; error: string; detail?: string; ms: number };
 
@@ -716,6 +717,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
     // Once more, for what only loaded while the blocks were taken.
     if (people) counted(await blurPeople(page).catch(() => null));
     let fullHeight = VIEWPORTS[vp].height;
+    let pictureNote: string | null = null;
     try {
       const { width, height, deviceScaleFactor: scale } = VIEWPORTS[vp];
       // A JPEG cannot be taller than 65,535 pixels. An endless listing at phone sharpness (2x) gets there at about
@@ -725,6 +727,10 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       fullHeight = picture.height;
       // Where the blocks sit on this picture: what loaded late moved those under it down since they were cut.
       for (const b of blocks) Object.assign(b, picture.places[b.ref]);
+      // The two kinds of picture are made to agree (src/picture-repair.ts): what only draws while it is on screen is
+      // missing from the page's picture, and a block pictured too early is whole on it.
+      const pictured = blocks.flatMap((b) => (b.file && picture.places[b.ref] && picture.sides[b.ref] ? [{ ref: b.ref, path: path.join(pageDir, b.file), ...picture.places[b.ref], ...picture.sides[b.ref] }] : []));
+      pictureNote = repairNote(await repairPictures({ pagePath: fullPath, scale, quality: opts.quality, blocks: pictured }));
     } catch {
       await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
     }
@@ -835,7 +841,7 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       await dismissOverlays(page, false);
       placedLinks.push(...(await openedMenuLinks(page, placedLinks, capturedAt)));
     }
-    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl, emptyText, moments, momentNotes, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
+    return { ok: true, status, site, meta, strategy: collected.strategy, fullFile, fullHeight, blocks, links, placedLinks, finalUrl, emptyText, moments, momentNotes, pictureNote, ms: Date.now() - t0, pageStyles: styled?.page ?? null, stylesError, clips: rawClips, productNotes, playNotes, interactNotes, recipeNotes, abVersions, abNotes, people, ...(opts.abPin ? { abScripts, abLooks, abBars, abTargets } : {}) };
   } catch (e) {
     return { ok: false, status, ...failed((e as Error).message.split('\n')[0]), ms: Date.now() - t0 };
   }
@@ -1089,6 +1095,7 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     // Present only when a test's versions were pictured: a page without one has no abVersions key, as before.
     if (r.abVersions?.length) (manifest.abVersions ||= []).push(...r.abVersions);
     if (r.abNotes?.length) result.lines.push(`  ${vp} A/B versions: ${r.abNotes.join('; ')}`);
+    if (r.pictureNote) result.lines.push(`  ${vp} pictures: ${r.pictureNote}`);
     if (r.people && r.people.names + r.people.photos + r.people.frames > 0) result.lines.push(`  ${vp} people: ${blurLine(r.people)}`);
     // Pinned versions (AB-09, src/ab-pin-visit.ts), only when ab-capture asks for them: now that this width's capture is
     // done and its browser closed, the page is opened once per version of the test, each in a fresh browser.

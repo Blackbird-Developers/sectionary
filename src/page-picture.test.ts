@@ -127,7 +127,7 @@ test('a page that stopped its own frames is still taken', async (t) => {
   const page = await open(Array.from({ length: 3 }, (_, i) => `<div class="s" data-secref="b${i}"></div>`).join(''));
   await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
   const got = await takePagePicture(page, ask('still.jpg', ['b2']));
-  assert.deepEqual(got, { height: 1500, places: { b2: { top: 1000, height: 500 } } });
+  assert.deepEqual(got, { height: 1500, places: { b2: { top: 1000, height: 500 } }, sides: { b2: { left: 0, width: 1440 } } });
   assert.equal(await flat(path.join(dir, 'still.jpg')), 0);
   await page.close();
 });
