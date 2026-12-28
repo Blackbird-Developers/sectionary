@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/select";
+import { CaptureDatePicker } from "@/components/capture-date-picker";
 import { cn } from "@/lib/utils";
 import { API_MODE, assetUrl } from "@/lib/data-source";
 import type { BlockHistory } from "@/contracts/api";
@@ -177,7 +177,8 @@ export function TimeMachineStage({ tm, cover }: { tm: TimeMachine; cover?: { src
 /** The side panel: pick two dates, how to compare them, and see what changed on each recapture. */
 export function TimeMachineControls({ tm }: { tm: TimeMachine }) {
   const { status, captures, before, setBefore, after, setAfter, mode, setMode, view, setView, pageOnly } = tm;
-  const options = captures.map((c, i) => ({ value: String(i), label: `${date(c.capturedAt)}${c.withheld ? " (replaced)" : c.block || pageOnly ? "" : " (not on page)"}` }));
+  // Each date field is a calendar with the days we have a capture of marked (capture-date-picker.tsx).
+  const dates = captures.map((c) => ({ capturedAt: c.capturedAt, note: c.withheld ? "replaced" : c.block || pageOnly ? undefined : "not on page" }));
 
   return (
     <div className="flex flex-col gap-3 overflow-auto px-4 py-3 text-[13px]">
@@ -189,9 +190,9 @@ export function TimeMachineControls({ tm }: { tm: TimeMachine }) {
       {status === "ready" && captures.length >= 2 && (
         <>
           <div className="flex items-center gap-1.5">
-            <Select label="Before" value={String(before)} onChange={(v) => setBefore(Number(v))} options={options} className="flex-1" />
+            <CaptureDatePicker label="Before" captures={dates} value={before} onChange={setBefore} className="flex-1" />
             <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            <Select label="After" value={String(after)} onChange={(v) => setAfter(Number(v))} options={options} className="flex-1" />
+            <CaptureDatePicker label="After" captures={dates} value={after} onChange={setAfter} className="flex-1" />
           </div>
           <div className="flex flex-wrap gap-1">
             <div className="flex gap-1" role="group" aria-label="Compare as">
