@@ -54,3 +54,8 @@ test("the commit is read once and comes from CRAWLER_COMMIT when it is set", () 
   process.env.CRAWLER_COMMIT = "fedcba9";
   assert.equal(crawlerCommit(), "1a2b3c4");
 });
+
+test("picture repair (src/picture-repair.ts) is off unless a run asks for it, and the manifest is the same either way", () => {
+  assert.equal(DEFAULT_CAPTURE.pictureRepair, false, "off until a real capture in AWS shows it right: crawl --picture-repair");
+  assert.deepEqual(captureSettings({ ...DEFAULT_CAPTURE, pictureRepair: true }), captureSettings(DEFAULT_CAPTURE));
+});

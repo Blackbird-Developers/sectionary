@@ -73,6 +73,11 @@ export type CaptureOptions = {
   /** Measure design metadata (SEC-31): pageStyles per viewport, style and outline per block. Off by default while it is proven. */
   styles?: boolean;
   /**
+   * Make the page's picture and the blocks' own agree once both are taken (src/picture-repair.ts). Off by default until
+   * a capture of a real store in AWS has shown it right (Art, 28 Dec 2026): `crawl --picture-repair` turns it on for a run.
+   */
+  pictureRepair?: boolean;
+  /**
    * Record short silent clips of blocks that move by themselves (video-sections brief; src/clips.ts): motion stays on
    * until they are recorded, then the stills are taken exactly as without clips. Off by default.
    */
@@ -128,7 +133,7 @@ export type CaptureOptions = {
   blurPeople?: boolean;
 };
 
-export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, abPin: false, blurPeople: true };
+export const DEFAULT_CAPTURE: CaptureOptions = { out: 'data', only: null, maxBlocks: 40, minHeight: 80, quality: 88, viewportTimeoutMs: 150_000, wantLinks: false, moments: [], momentsCartScope: 'own', styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, abPin: false, blurPeople: true, pictureRepair: false };
 
 /** How a page was captured, as the manifest records it (contract: ManifestCapture in web/src/contracts/manifest.ts). */
 export type CaptureSettings = { crawler: string; commit: string | null; options: Record<string, string | number | boolean | string[] | null>; recipe?: CaptureRecipe };
@@ -728,9 +733,11 @@ async function captureViewportInner(context: BrowserContext, url: string, vp: Vi
       // Where the blocks sit on this picture: what loaded late moved those under it down since they were cut.
       for (const b of blocks) Object.assign(b, picture.places[b.ref]);
       // The two kinds of picture are made to agree (src/picture-repair.ts): what only draws while it is on screen is
-      // missing from the page's picture, and a block pictured too early is whole on it.
-      const pictured = blocks.flatMap((b) => (b.file && picture.places[b.ref] && picture.sides[b.ref] ? [{ ref: b.ref, path: path.join(pageDir, b.file), ...picture.places[b.ref], ...picture.sides[b.ref] }] : []));
-      pictureNote = repairNote(await repairPictures({ pagePath: fullPath, scale, quality: opts.quality, blocks: pictured }));
+      // missing from the page's picture, and a block pictured too early is whole on it. Only when asked, for now.
+      if (opts.pictureRepair) {
+        const pictured = blocks.flatMap((b) => (b.file && picture.places[b.ref] && picture.sides[b.ref] ? [{ ref: b.ref, path: path.join(pageDir, b.file), ...picture.places[b.ref], ...picture.sides[b.ref] }] : []));
+        pictureNote = repairNote(await repairPictures({ pagePath: fullPath, scale, quality: opts.quality, blocks: pictured }));
+      }
     } catch {
       await page.screenshot({ path: fullPath, type: 'jpeg', quality: opts.quality }).catch(() => {});
     }

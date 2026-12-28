@@ -97,6 +97,8 @@ type Options = {
   abVersions: boolean;
   /** Blur the people on each page before it is pictured (src/people-blur.ts); --no-blur-people turns it off. */
   blurPeople: boolean;
+  /** Make the page's picture and the blocks' own agree (src/picture-repair.ts). Off until proven in AWS; --picture-repair turns it on. */
+  pictureRepair: boolean;
   out: string;
   db: string;
   moments: MomentKind[];
@@ -108,7 +110,7 @@ type Options = {
 };
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, emptyQueueOk: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, blurPeople: true, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
+  const o: Options = { seed: null, hosts: [], limit: Infinity, parallel: 3, maxAttempts: 2, retryDelayMs: 300_000, perType: 2, stopAfter: Infinity, enqueueOnly: false, emptyQueueOk: false, retryFailed: false, recapture: false, report: false, stop: false, force: false, headed: false, styles: false, clips: false, sliders: false, product: false, play: false, interact: false, abVersions: true, blurPeople: true, pictureRepair: false, out: 'data', db: '', moments: [], momentsCartScope: 'own', retakes: null, recipes: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--seed') o.seed = argv[++i];
@@ -135,6 +137,7 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--interact') o.interact = true;
     else if (a === '--no-ab-versions') o.abVersions = false;
     else if (a === '--no-blur-people') o.blurPeople = false;
+    else if (a === '--picture-repair') o.pictureRepair = true;
     else if (a === '--moments-cart-scope') {
       const v = argv[++i];
       if (v !== 'own' && v !== 'optin' && v !== 'all') {
@@ -544,6 +547,7 @@ async function main(): Promise<void> {
   }
   const recipes = opts.recipes ? await readBook(opts.recipes) : null;
   if (recipes) console.log(`Recipes for ${recipes.size} store(s) from ${opts.recipes}.`);
+  if (opts.pictureRepair) console.log('Picture repair is on for this run (src/picture-repair.ts): each page says what it repaired.');
 
   // In AWS, a first --seed waits for the computer's queue (src/queue.ts, emptyQueueSeed).
   const emptySeed = emptyQueueSeed(opts, Object.values(q.counts()).reduce((a, b) => a + b, 0));
@@ -657,7 +661,7 @@ async function main(): Promise<void> {
   process.on('SIGINT', onStop);
   process.on('SIGTERM', onStop);
 
-  const ctx: Ctx = { q, polite, opts, capture: { ...DEFAULT_CAPTURE, out: opts.out, styles: opts.styles, clips: opts.clips, sliders: opts.sliders, product: opts.product, play: opts.play, interact: opts.interact, abVersions: opts.abVersions, blurPeople: opts.blurPeople, moments: opts.moments, momentsCartScope: opts.momentsCartScope }, browser: getBrowser, log, stopping: isStopping, recipes };
+  const ctx: Ctx = { q, polite, opts, capture: { ...DEFAULT_CAPTURE, out: opts.out, styles: opts.styles, clips: opts.clips, sliders: opts.sliders, product: opts.product, play: opts.play, interact: opts.interact, abVersions: opts.abVersions, blurPeople: opts.blurPeople, pictureRepair: opts.pictureRepair, moments: opts.moments, momentsCartScope: opts.momentsCartScope }, browser: getBrowser, log, stopping: isStopping, recipes };
   // Retakes: the plan's stores side by side, a store's pages one by one, as in a crawl.
   const planStores: { host: string; pages: RetakePlanPage[] }[] = [];
   for (const p of plan?.pages ?? []) {

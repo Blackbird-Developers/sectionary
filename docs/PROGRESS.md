@@ -23,7 +23,12 @@ video player only draw while they are on screen, and the page is pictured withou
   be what Nike's white block pictures need (16 Dec, not looked into): only a test crawl will say.
 - Not done: the Watch look (`src/watch-look.ts`) takes its weekly picture the same way and has no blocks' own
   pictures to repair it from.
-- To go live: the merge alone, which builds the crawler. No migration.
+- Off by default (Ben, 28 Dec, at Art's ask for a real capture first): the crawler in AWS runs only main's code, so a
+  store cannot be captured with this before the merge. `crawl --picture-repair` turns it on for one run, and the run's
+  log says so; every other capture, instant retakes included, is as before. The manifest is the same either way.
+- To go live: the merge (no migration), then one store captured in AWS with `--picture-repair` (Nike), its pictures
+  looked at in Incoming, then a one-line change turns it on by default (`pictureRepair` in `DEFAULT_CAPTURE` and in
+  the crawl's options).
 
 ## 2026-12-21 · Ben (with Claude): a page that reloads itself is opened once more
 
