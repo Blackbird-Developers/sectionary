@@ -41,6 +41,7 @@ export function WatchHistoryView({ history: h, back = true }: { history: WatchHi
   const oldestFirst = [...h.weeks].reverse();
 
   // The strip scrolls sideways once it has more weeks than fit: bring the chosen week into it, without moving the page.
+  // The strip is `relative`, so a tile's offsetLeft is measured from the strip and not from the page.
   const strip = useRef<HTMLOListElement>(null);
   useEffect(() => {
     const box = strip.current, tile = box?.querySelector<HTMLElement>('[aria-pressed="true"]');
@@ -83,7 +84,7 @@ export function WatchHistoryView({ history: h, back = true }: { history: WatchHi
       ) : (
         <>
           <nav aria-label="Weeks, the oldest first">
-            <ol ref={strip} className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pt-1 pb-2">
+            <ol ref={strip} className="relative -mx-1 flex gap-1.5 overflow-x-auto px-1 pt-1 pb-2">
               {oldestFirst.map((w) => (
                 <li key={w.week} className="shrink-0">
                   <button
