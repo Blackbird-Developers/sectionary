@@ -149,6 +149,8 @@ export function CaptureDatePicker({
     else if (e.key === "Tab") return hide(false);
     else return;
     e.preventDefault();
+    // The block viewer steps blocks on Left and Right (a window listener): these keys are the calendar's.
+    e.stopPropagation();
   }
 
   return (
