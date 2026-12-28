@@ -10,8 +10,9 @@ import { NAMED, rowName } from "@/server/page-named";
 import { isIssue, takedownChecks, type CaptureKey, type ReviewCheck } from "@/lib/review-rules";
 import { widthMissing } from "@/lib/capture-failure";
 import { BULK_PAGES } from "@/lib/incoming";
+import { versionShot } from "@/lib/ab-tests";
 import type {
-  BulkOutcome, CaptureStatus, IncomingCut, IncomingDetail, IncomingFinding, IncomingOutcome, IncomingPage, IncomingPile, IncomingRun, IncomingStore, IncomingSummary, IncomingView,
+  BulkOutcome, CaptureStatus, IncomingAbPicture, IncomingCut, IncomingDetail, IncomingFinding, IncomingOutcome, IncomingPage, IncomingPile, IncomingRun, IncomingStore, IncomingSummary, IncomingView,
 } from "@/lib/incoming";
 
 // Incoming approval (block-review brief section 8, migration 0026). The importer writes every new
@@ -188,7 +189,7 @@ export async function incomingDetail(id: string): Promise<IncomingDetail | null>
   const [page] = await pagesOf(sql, [id]);
   if (!page) return null;
   const ids = [id, ...(page.live ? [page.live.id] : [])];
-  const [captures, cuts, [site]] = await Promise.all([
+  const [captures, cuts, [site], shots] = await Promise.all([
     sql`SELECT c.id, c.desktop, c.mobile, c.page_id, p.site_id, p.type, p.live_capture_id, s.host FROM captures c JOIN pages p ON p.id=c.page_id JOIN sites s ON s.id=p.site_id
       WHERE c.id=ANY(${pgArray(ids)}::uuid[])`,
     // Each cut with its block as the app shows it (picture, thumbnail, clip), for the block by block compare.
@@ -197,7 +198,20 @@ export async function incomingDetail(id: string): Promise<IncomingDetail | null>
         EXISTS (SELECT 1 FROM block_reviews r WHERE r.block_id=b.id AND r.status IN ('open', 'needs_person') AND r.action<>'retake') AS flagged
       FROM ${anyBlockJoins(sql)} WHERE b.capture_id=ANY(${pgArray(ids)}::uuid[]) ORDER BY b.viewport, b.block_index`,
     sql`SELECT s.brand, NOT EXISTS (SELECT 1 FROM pages o WHERE o.site_id=s.id AND o.live_capture_id IS NOT NULL) AS new_store FROM sites s WHERE s.host=${page.host}`,
+    // The crawler's pictures of A/B test versions made in this capture: the view does not ask for an approved capture.
+    sql`SELECT x.block_id, b.block_index, b.viewport, x.test_id, x.variation_id, x.captured, x.image_key, x.thumbnail_key, x.image_width, x.image_height, t.variations
+      FROM ab_version_shots_shown x JOIN blocks b ON b.id=x.block_id JOIN ab_tests_shown t ON t.id=x.test_id
+      WHERE b.capture_id=${id} ORDER BY b.viewport, x.test_id, b.block_index`,
   ]);
+  const abPictures: IncomingAbPicture[] = shots.flatMap((r) => {
+    const shot = versionShot(r);
+    if (!shot?.viewport) return [];
+    const named = (Array.isArray(r.variations) ? r.variations : []).find((v: unknown) => typeof v === "object" && v !== null && (v as { id?: unknown }).id === shot.variationId) as { name?: unknown; control?: unknown } | undefined;
+    return [{
+      testId: shot.testId, variationId: shot.variationId, version: typeof named?.name === "string" ? named.name : "", control: named?.control === true, captured: shot.captured,
+      viewport: shot.viewport, blockId: shot.blockId, blockIndex: shot.blockIndex, src: shot.src, thumb: shot.thumb, w: shot.width, h: shot.height,
+    }];
+  });
   const view = (captureId: string, viewport: "desktop" | "mobile"): IncomingView => {
     const c = captures.find((x) => x.id === captureId);
     const stored = (c?.[viewport] ?? null) as (StoredViewport & { fullHeight?: number; error?: string }) | null;
@@ -214,7 +228,7 @@ export async function incomingDetail(id: string): Promise<IncomingDetail | null>
   const mine = captures.find((x) => x.id === id)!;
   return {
     page, brand: (site?.brand as string | null) ?? page.host, newStore: site?.new_store === true,
-    desktop: view(id, "desktop"), mobile: view(id, "mobile"),
+    desktop: view(id, "desktop"), mobile: view(id, "mobile"), abPictures,
     liveViews: page.live ? { desktop: view(page.live.id, "desktop"), mobile: view(page.live.id, "mobile") } : null,
     takedown: await takedownOf(sql, { id, page_id: mine.page_id as string, site_id: mine.site_id as string, host: mine.host as string, type: mine.type as string, live_capture_id: (mine.live_capture_id as string | null) ?? null }),
   };
