@@ -26,7 +26,7 @@
     "follow-emails": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/server-alias.mjs scripts/follow-emails.mts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.127.0",
+    "@anthropic-ai/sdk": "^1.20.0",
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-sesv2": "^3.1187.0",
     "@modelcontextprotocol/server": "^2.4.0",
