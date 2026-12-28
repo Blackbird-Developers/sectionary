@@ -127,7 +127,7 @@ export const SAMPLE_HISTORY: WatchHistory = {
     { week: "2026-11-23", state: "quiet", checkedAt: at("2026-11-24"), lastGood: at("2026-11-10"), gap: false, restart: false, findings: [], withdrawn: 1,
       note: "Checked. A change shown here before was withdrawn after review, and nothing else material changed." },
     { week: "2026-11-16", state: "missed", checkedAt: null, lastGood: at("2026-11-10"), gap: true, restart: false, findings: [], withdrawn: 0,
-      note: "No check was made this week. The last check that worked was on 10 Nov 2026." },
+      note: "No check was run this week. The last check that worked was on 10 Nov 2026." },
     { week: "2026-11-09", state: "changed", checkedAt: at("2026-11-10"), lastGood: at("2026-11-03"), gap: false, restart: false, withdrawn: 0,
       note: "One change a person checked.",
       findings: [finding("sample-larkbox-headline", {

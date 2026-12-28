@@ -2,8 +2,9 @@
 // loads it (src/server/watch-history.test.ts). The shapes here are W04's proposal for the history response W18 serves;
 // until that contract is agreed they live here, not in contracts/api.ts.
 //
-// A week is never left blank: a week with no check at all is a gap and reads as missed, the current week before its
-// check reads as not checked yet, and every week says which check is the last one that worked.
+// A week is never left blank: a week with no check at all is a gap, the current week before its check reads as not
+// checked yet, and every week says which check is the last one that worked. A gap says no check was run that week,
+// never that a check did not work: with the weekly checks off, the job makes no check at all (Art, 28 Dec 2026).
 //
 // The starting point (agreed 22 Dec, Ben on BLIMP-63, Buna's rule from BLIMP-62): a week a person approved as
 // can't-compare because the store itself changed (another address, another view, or too different to compare) is the
@@ -72,7 +73,7 @@ export function historyNote(w: Pick<WatchHistoryWeek, "state" | "gap" | "lastGoo
     case "quiet": return w.withdrawn > 0 ? "Checked. A change shown here before was withdrawn after review, and nothing else material changed." : "Checked. Nothing material changed.";
     case "pending": return `Checked, and waiting for a person to review it.${last}`;
     case "waiting": return `Not checked yet this week.${last}`;
-    case "missed": return `${w.gap ? "No check was made this week." : `The check did not work. ${problemNote(problem)}`}${last}`;
+    case "missed": return `${w.gap ? "No check was run this week." : `The check did not work. ${problemNote(problem)}`}${last}`;
     case "unsure": return w.restart
       ? `Checked, and a person approved it as the new starting point. ${problemNote(problem)} Later weeks are compared with this one.`
       : `Checked, but we can't compare it fairly with the week before. ${problemNote(problem)} ${w.lastGood ? `The last good check stays on ${watchDay(w.lastGood)}.` : "No earlier check has worked yet."}`;
@@ -129,6 +130,69 @@ export function missedRun(weeks: Pick<WatchHistoryWeek, "state">[]): number {
   return n;
 }
 
+/** The newest weeks in a row with no result, told apart: weeks no check was run in (gaps) and checks that did not work. */
+export function missedSplit(weeks: Pick<WatchHistoryWeek, "state" | "gap">[]): { notRun: number; failed: number } {
+  let notRun = 0, failed = 0;
+  for (const w of weeks) {
+    if (w.state === "waiting") continue;
+    if (w.state !== "missed") break;
+    if (w.gap) notRun++;
+    else failed++;
+  }
+  return { notRun, failed };
+}
+
 /** The week the next check falls in, after the newest week of a history. */
 export const retryWeek = (weeks: Pick<WatchHistoryWeek, "week" | "state">[]) =>
   weeks[0] ? (weeks[0].state === "waiting" ? weeks[0].week : nextWeek(weeks[0].week)) : null;
+
+/** The week whose check is the last one the reader can rely on, when the history still goes back to it. */
+export const lastGoodWeek = (h: Pick<WatchHistory, "lastGood" | "weeks">) =>
+  (h.lastGood && h.weeks.find((w) => w.checkedAt === h.lastGood)?.week) || null;
+
+/** The week a history opens on: the last check that worked, since that is what can be relied on; failing that, the newest. */
+export const openingWeek = (h: Pick<WatchHistory, "lastGood" | "weeks">) => lastGoodWeek(h) ?? h.weeks[0]?.week ?? null;
+
+export type HistoryStatus = {
+  /** "behind": a newest check did not work. "current": the newest week is the last good check. "plain": neither. */
+  tone: "behind" | "current" | "plain";
+  /** What can be relied on, in one sentence. */
+  lead: string;
+  /** What is not known, or what happens next. Empty when there is nothing to add. */
+  rest: string;
+};
+
+/** What a history leads with, in two sentences: what can be relied on, then what is not known. Null for one with no weeks. */
+export function historyStatus(h: Pick<WatchHistory, "lastGood" | "weeks" | "status">): HistoryStatus | null {
+  const newest = h.weeks[0];
+  if (!newest) return null;
+  const { notRun, failed } = missedSplit(h.weeks);
+  const missed = notRun + failed;
+  const retry = retryWeek(h.weeks);
+  const rely = h.lastGood ? `You can rely on the check from ${watchDay(h.lastGood)}.` : "No check of this store has worked yet, so there is nothing to rely on.";
+  // Weeks no check was run in say so, and promise no next try: when the checks start again is not the history's to say.
+  if (missed > 0 && !failed) {
+    return { tone: "plain", lead: rely, rest: `No check was run ${notRun === 1 ? "in the newest week" : `in the last ${notRun} weeks`}, so we don't know what changed since. A week without a check is never a quiet one.` };
+  }
+  if (missed > 0 && notRun) {
+    return {
+      tone: "behind", lead: rely,
+      rest: `The last ${missed} weeks have no result: no check was run in ${notRun === 1 ? "one" : notRun} and ${failed === 1 ? "one check" : `${failed} checks`} did not work, so we don't know what changed since. A week without a result is never a quiet one.`,
+    };
+  }
+  if (missed > 0) {
+    return {
+      tone: "behind", lead: rely,
+      rest: `${missed === 1 ? "The newest check did not work" : `The last ${missed} checks did not work`}, so we don't know what changed since.${
+        retry && h.status === "checked-weekly" ? ` We try again in the week of ${watchDay(retry)}.` : ""} A missed week is never a quiet one.`,
+    };
+  }
+  const NEXT: Partial<Record<WatchState, string>> = {
+    waiting: "This week has not been checked yet.",
+    pending: "A newer check is waiting for a person to review it.",
+    unsure: "The newest check could not be compared fairly with the one before.",
+    paused: "The weekly check is paused.",
+  };
+  if (h.lastGood && newest.checkedAt === h.lastGood) return { tone: "current", lead: `Up to date. The newest check is from ${watchDay(h.lastGood)}.`, rest: "" };
+  return { tone: "plain", lead: rely, rest: NEXT[newest.state] ?? "" };
+}

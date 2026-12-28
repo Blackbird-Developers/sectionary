@@ -64,9 +64,20 @@ export type IncomingView = {
   /** Why nothing was captured at this width, in words (lib/capture-failure.ts widthMissing): null when it was, or the crawler did not say. */
   missing?: string | null;
 };
+/**
+ * A picture the crawler made of one version of an A/B test in this capture (the view ab_version_shots_shown), of one
+ * of its blocks. Read for a waiting capture too, so the pictures can be checked before the page is approved.
+ */
+export type IncomingAbPicture = {
+  testId: string; variationId: string; /** The version's name as the store's testing tool has it. */ version: string; control: boolean;
+  /** The version the capture's own screenshots show. */ captured: boolean;
+  viewport: "desktop" | "mobile"; blockId: string; blockIndex: number; src: string; thumb: string | null; w: number | null; h: number | null;
+};
 export type IncomingDetail = {
   page: IncomingPage; brand: string; newStore: boolean;
   desktop: IncomingView; mobile: IncomingView;
+  /** The pictures of A/B test versions made in this capture, at both widths; empty when it pictured none. */
+  abPictures: IncomingAbPicture[];
   /** The live capture of the same page, for the side by side; null for a new page or when this capture is the live one. */
   liveViews: { desktop: IncomingView; mobile: IncomingView } | null;
   /** What taking this capture down would warn about; empty unless it is the live one with nothing to fall back to. */

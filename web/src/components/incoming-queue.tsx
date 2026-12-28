@@ -22,7 +22,7 @@ import { issueLabel } from "@/lib/review-rules";
 import { asPage, isPageName, PAGE_NAMES, pageLabel, UNNAMED_TYPES, type PageName } from "@/lib/page-names";
 import {
   against, count, dateOf as date, pathOf, incomingApi, IncomingApiError, INCOMING_PILES, PILE_LABEL, STATUS_WORD,
-  type CaptureStatus, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView, type NamedPage,
+  type CaptureStatus, type IncomingAbPicture, type IncomingCut, type IncomingDetail, type IncomingOutcome, type IncomingPage, type IncomingPile, type IncomingStore, type IncomingSummary, type IncomingView, type NamedPage,
 } from "@/lib/incoming";
 
 /**
@@ -54,6 +54,9 @@ const PILE_CARDS: Record<PileKey, Pile<PileKey>> = {
 };
 const BACK_ABOUT = "Pages the crawler captured again after a retake. Approve one if the retake fixed the page. Retake it again if not: after 2 tries it waits for a person in Retakes.";
 const STORES = 12;
+/** The run picker's value for every run: a run's own name can be empty. */
+const ALL_RUNS = "\u0000all";
+const PILE_ORDER: PileKey[] = ["back", "problems", "unsure", "clean"];
 const daysSince = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
 
 export function IncomingQueue() {
@@ -128,6 +131,16 @@ export function IncomingQueue() {
 
   const runs = summary?.runs ?? [];
   const shown = run == null ? summary : runs.find((r) => r.run === run) ?? null;
+  // The summary lists runs oldest first; the picker lists them newest first.
+  const runOptions = [{ value: ALL_RUNS, label: "All runs", count: summary?.waiting }, ...runs.toReversed().map((r) => ({ value: r.run, label: r.run || "No run", count: r.pages }))];
+  /** A run picked: when it has nothing in the open pile, its first pile with pages opens, so the run never looks empty. */
+  const pickRun = (value: string) => {
+    const next = value === ALL_RUNS ? null : value;
+    setRun(next);
+    const of = next == null ? summary : runs.find((r) => r.run === next);
+    const n = (key: PileKey) => (of ? (key === "back" ? of.retaken : of[key]) : 0);
+    if (of && n(pile) === 0) { const first = PILE_ORDER.find((key) => n(key) > 0); if (first) setPile(first); }
+  };
   const cleanHere = shown ? shown.clean : 0;
 
   return (
@@ -150,10 +163,10 @@ export function IncomingQueue() {
       {view === "pending" ? (
         <>
           {runs.length > 1 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="mr-1 text-[12px] text-muted-foreground">Harvest run</span>
-              <Pill on={run == null} onClick={() => setRun(null)} label="All runs" n={summary?.waiting} />
-              {runs.map((r) => <Pill key={r.run} on={run === r.run} onClick={() => setRun(r.run)} label={r.run || "No run"} n={r.pages} />)}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[12px] text-muted-foreground">Harvest run</span>
+              <Select label="Harvest run" value={run ?? ALL_RUNS} onChange={pickRun} options={runOptions} active={run != null} triggerClassName="min-w-56" />
+              <span className="text-[12px] text-muted-foreground">Newest first</span>
             </div>
           )}
           <PileCards
@@ -253,14 +266,47 @@ function Waiting({ summary }: { summary: IncomingSummary }) {
   );
 }
 
-function Pill({ on, onClick, label, n }: { on: boolean; onClick: () => void; label: string; n?: number }) {
+/**
+ * The crawler's pictures of A/B test versions made in this capture, at the width shown: one row a test and block, the
+ * original first. A test can change up to two blocks, each pictured in every version (src/ab-versions.ts). They are the
+ * only place to check them before the page is approved; after that the A/B pages show them.
+ */
+function AbPictures({ pictures, vp, onVp, onBlock }: { pictures: IncomingAbPicture[]; vp: "desktop" | "mobile"; onVp: (vp: "desktop" | "mobile") => void; onBlock: (blockId: string) => void }) {
+  if (!pictures.length) return null;
+  const here = pictures.filter((p) => p.viewport === vp);
+  const other = vp === "desktop" ? "mobile" : "desktop";
+  const testIds = [...new Set(here.map((p) => p.testId))];
+  const row = (p: IncomingAbPicture) => `${p.testId}/${p.blockId}`;
+  const tests = [...new Set(here.map(row))].map((key) => here.filter((p) => row(p) === key).sort((a, b) => Number(b.control) - Number(a.control)));
   return (
-    <button type="button" aria-pressed={on} onClick={onClick}
-      className={cn("inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-        on ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:text-foreground")}>
-      {label}
-      {n != null && <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{n.toLocaleString("en-GB")}</span>}
-    </button>
+    <section aria-label="A/B test versions" className="mb-4 flex flex-col gap-3 rounded-xl border bg-card p-3 text-[13px]">
+      <div className="flex flex-col gap-0.5">
+        <h3 className="font-medium">A/B test versions pictured in this capture</h3>
+        <p className="text-pretty text-muted-foreground">The crawler opened each version of the test and pictured the block it changes. Check that the pictures show the change before you approve.</p>
+      </div>
+      {!here.length && (
+        <p className="text-muted-foreground">None at {vp === "desktop" ? "web" : "mobile"} width. <button type="button" className="text-link underline-offset-4 hover:underline" onClick={() => onVp(other)}>Show the {count(pictures.length, "picture")} at {other === "desktop" ? "web" : "mobile"} width</button></p>
+      )}
+      {tests.map((versions) => (
+        <div key={row(versions[0])} className="flex flex-col gap-2">
+          <p className="text-muted-foreground">
+            {testIds.length > 1 ? `Test ${testIds.indexOf(versions[0].testId) + 1} · ` : ""}{count(versions.length, "version")} · pictured on{" "}
+            <button type="button" className="text-link underline-offset-4 hover:underline" onClick={() => onBlock(versions[0].blockId)}>block {versions[0].blockIndex + 1}</button>
+          </p>
+          <ul className="grid gap-3 sm:grid-cols-2">
+            {versions.map((p) => (
+              <li key={`${p.variationId}/${p.blockId}`} className="flex min-w-0 flex-col gap-1.5">
+                <p className="flex flex-wrap items-center gap-1.5"><span className="min-w-0 truncate font-medium">{p.version || "Unnamed version"}</span>{p.control && <Chip tone="quiet">Original</Chip>}{p.captured && <Chip tone="quiet">In the page below</Chip>}</p>
+                <a href={assetUrl(p.src)} target="_blank" rel="noreferrer" aria-label={`Open the picture of ${p.version || "this version"} at full size`} className="block max-h-80 overflow-hidden rounded-lg border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={assetUrl(p.thumb ?? p.src)} alt={`${p.version || "A version"} of the test`} width={p.w ?? undefined} height={p.h ?? undefined} loading="lazy" className="block h-auto w-full" />
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </section>
   );
 }
 
@@ -557,6 +603,8 @@ function Decide({ page, result, position, ends, onMove, onDecided, onNamed }: {
             liveLabel={page.live ? `Live now · ${date(page.live.capturedAt)}` : "Live now"}
             onAt={(at) => compareAt(at)} onLiveAt={(liveAt) => compareAt(compare.at, liveAt)} onClose={() => setCompare(null)} />
         ) : (
+          <>
+          <AbPictures pictures={detail.abPictures} vp={vp} onVp={setVp} onBlock={(id) => { const cut = detail[vp].cuts.find((c) => c.id === id); if (cut) pick(cut); }} />
           <div className={cn("grid gap-4", live && "md:grid-cols-2")}>
             {live && (
               <figure className="flex min-w-0 flex-col gap-2">
@@ -571,6 +619,7 @@ function Decide({ page, result, position, ends, onMove, onDecided, onNamed }: {
               <Cuts view={detail[vp]} width={vp === "mobile" ? 390 : 1440} picked={picked?.cut.id ?? null} onPick={pick} />
             </figure>
           </div>
+          </>
         )}
       </div>
 
