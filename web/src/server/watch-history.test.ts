@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { WatchFinding } from "../contracts/api.ts";
-import { historyNote, historyStatus, historyWeeks, lastGoodOf, lastGoodWeek, missedRun, openingWeek, retryWeek, type HistoryCheck, type WatchHistory } from "../lib/watch-history.ts";
+import { historyNote, historyStatus, historyWeeks, lastGoodOf, lastGoodWeek, missedRun, missedSplit, openingWeek, retryWeek, type HistoryCheck, type WatchHistory } from "../lib/watch-history.ts";
 import { SAMPLE_HISTORY, sampleIdea, sampleIdeas, watchSamplesOn } from "../lib/watch-samples.ts";
 
 const finding = (id: string): WatchFinding => ({
@@ -32,7 +32,8 @@ test("a week with no check is a gap that reads as missed, never as quiet", () =>
   const gap = weeks.find((w) => w.week === "2026-11-09")!;
   assert.equal(gap.state, "missed");
   assert.equal(gap.gap, true);
-  assert.match(gap.note, /No check was made this week\. The last check that worked was on 3 Nov 2026\./);
+  assert.match(gap.note, /^No check was run this week\. The last check that worked was on 3 Nov 2026\.$/);
+  assert.doesNotMatch(gap.note, /did not work/, "a week no check was run in never says a check did not work");
 });
 
 test("this week before its check is not checked yet, not missed", () => {
@@ -158,6 +159,29 @@ test("several missed weeks are counted, and a paused store is not promised anoth
   const checks = [check("2026-11-30", { outcome: "baseline" }), check("2026-12-07", { state: "missed", checkedAt: null }), check("2026-12-14", { state: "missed", checkedAt: null })];
   assert.match(historyStatus(historyOf(checks, "2026-12-14"))!.rest, /^The last 2 checks did not work/);
   assert.doesNotMatch(historyStatus({ ...historyOf(checks, "2026-12-14"), status: "paused" })!.rest, /try again/);
+});
+
+// The weekly checks off (over the break): the job makes no check at all, so those weeks are gaps (Art, 28 Dec 2026).
+test("weeks no check was run in say so, and never that a check did not work or when the next try is", () => {
+  const h = historyOf([check("2026-11-30", { outcome: "baseline" }), check("2026-12-07")], "2026-12-28");
+  assert.deepEqual(h.weeks.map((w) => [w.state, w.gap]), [["waiting", false], ["missed", true], ["missed", true], ["quiet", false], ["baseline", false]]);
+  assert.deepEqual(missedSplit(h.weeks), { notRun: 2, failed: 0 });
+  assert.deepEqual(historyStatus(h), {
+    tone: "plain", lead: "You can rely on the check from 8 Dec 2026.",
+    rest: "No check was run in the last 2 weeks, so we don't know what changed since. A week without a check is never a quiet one.",
+  });
+  const one = historyOf([check("2026-12-07", { outcome: "baseline" }), check("2026-12-14")], "2026-12-28");
+  assert.equal(historyStatus(one)!.rest, "No check was run in the newest week, so we don't know what changed since. A week without a check is never a quiet one.");
+  for (const w of h.weeks.filter((x) => x.gap)) assert.doesNotMatch(w.note, /did not work/);
+});
+
+test("weeks with no check run and checks that did not work are counted apart", () => {
+  const h = historyOf([check("2026-11-30", { outcome: "baseline" }), check("2026-12-07", { state: "missed", checkedAt: null })], "2026-12-28");
+  assert.deepEqual(missedSplit(h.weeks), { notRun: 2, failed: 1 });
+  const s = historyStatus(h)!;
+  assert.equal(s.tone, "behind");
+  assert.equal(s.rest, "The last 3 weeks have no result: no check was run in 2 and one check did not work, so we don't know what changed since. A week without a result is never a quiet one.");
+  assert.doesNotMatch(s.rest, /try again/);
 });
 
 test("a history whose newest week worked says it is up to date and opens there", () => {

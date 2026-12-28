@@ -23,20 +23,24 @@ const KIND: Record<WatchFindingKind, string> = {
 const short = (v: string) => new Date(v).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 const changes = (n: number) => (n === 1 ? "1 change" : `${n} changes`);
 /** What a week's tile says under its date: how many changes for a changed week, the state's own words for the rest. */
-const tileLabel = (w: WatchHistoryWeek) => (w.state === "changed" && w.findings.length ? changes(w.findings.length) : weekLabel(w.state, w.restart));
+const tileLabel = (w: WatchHistoryWeek) => (w.state === "changed" && w.findings.length ? changes(w.findings.length) : weekLabel(w.state, w.restart, w.gap));
 
 /** One mark for each week, the oldest first: how much of the history worked, at a glance. The words are in the strip. */
 const MARK: Partial<Record<WatchHistoryWeek["state"], string>> = {
   changed: "bg-primary", missed: "bg-destructive/70", pending: "bg-amber-500/70", unsure: "bg-violet-500/70",
   waiting: "border border-dashed border-muted-foreground/60", paused: "border border-muted-foreground/40",
 };
+/** A week no check was run in: grey, never the colour of a check that did not work. */
+const markOf = (w: WatchHistoryWeek) => (w.gap && w.state === "missed" ? "bg-muted-foreground/25" : MARK[w.state] ?? "bg-foreground/45");
 
 export function WatchHistoryView({ history: h, back = true }: { history: WatchHistory; back?: boolean }) {
   const [chosen, setChosen] = useState(() => openingWeek(h));
   const week = h.weeks.find((w) => w.week === chosen) ?? null;
   const status = historyStatus(h);
   const good = lastGoodWeek(h);
-  const missed = h.weeks.filter((w) => w.state === "missed").length;
+  const failed = h.weeks.filter((w) => w.state === "missed" && !w.gap).length;
+  const notRun = h.weeks.filter((w) => w.state === "missed" && w.gap).length;
+  const missedLine = failed + notRun === 0 ? "none missed" : [failed && `${failed} missed`, notRun && `${notRun} with no check run`].filter(Boolean).join(", ");
   // Left to right, the oldest first. The history itself keeps the newest first.
   const oldestFirst = [...h.weeks].reverse();
 
@@ -68,9 +72,9 @@ export function WatchHistoryView({ history: h, back = true }: { history: WatchHi
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <p className="text-pretty"><span className="font-semibold">{status.lead}</span>{status.rest && ` ${status.rest}`}</p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-muted-foreground">
-              <span className="tabular-nums">{h.weeks.length === 1 ? "1 week shown" : `${h.weeks.length} weeks shown`} · {missed === 0 ? "none missed" : `${missed} missed`}</span>
+              <span className="tabular-nums">{h.weeks.length === 1 ? "1 week shown" : `${h.weeks.length} weeks shown`} · {missedLine}</span>
               <span aria-hidden className="flex items-center gap-0.5">
-                {oldestFirst.map((w) => <span key={w.week} className={cn("h-2 w-2.5 rounded-[3px]", MARK[w.state] ?? "bg-foreground/45")} />)}
+                {oldestFirst.map((w) => <span key={w.week} className={cn("h-2 w-2.5 rounded-[3px]", markOf(w))} />)}
               </span>
             </div>
           </div>
@@ -101,7 +105,7 @@ export function WatchHistoryView({ history: h, back = true }: { history: WatchHi
                     <span className="flex h-4 items-center">
                       {w.week === good && <span className="rounded-full bg-foreground px-1.5 text-[10px] leading-4 font-medium whitespace-nowrap text-background">Last good</span>}
                     </span>
-                    <WatchStateDot state={w.state} restart={w.restart} />
+                    <WatchStateDot state={w.state} restart={w.restart} gap={w.gap} />
                     <span className="text-[12px] font-semibold tabular-nums">{short(w.week)}</span>
                     <span className="text-center leading-tight text-muted-foreground">{tileLabel(w)}</span>
                   </button>
@@ -128,7 +132,7 @@ function WeekDetail({ week: w, history: h, onOpen }: { week: WatchHistoryWeek; h
       <div className="flex flex-col gap-1.5 rounded-xl border bg-card p-4">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[15px] font-semibold">Week of {watchDay(w.week)}</h2>
-          <WatchStateBadge state={w.state} restart={w.restart} />
+          <WatchStateBadge state={w.state} restart={w.restart} gap={w.gap} />
         </div>
         <p className="text-[12px] text-muted-foreground">
           {viewLabel(h.view)}{w.checkedAt && ` · Checked ${watchDay(w.checkedAt)}`}
