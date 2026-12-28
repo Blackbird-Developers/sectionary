@@ -267,14 +267,17 @@ function Waiting({ summary }: { summary: IncomingSummary }) {
 }
 
 /**
- * The crawler's pictures of A/B test versions made in this capture, at the width shown: one row a test, the original
- * first. They are the only place to check them before the page is approved; after that the A/B pages show them.
+ * The crawler's pictures of A/B test versions made in this capture, at the width shown: one row a test and block, the
+ * original first. A test can change up to two blocks, each pictured in every version (src/ab-versions.ts). They are the
+ * only place to check them before the page is approved; after that the A/B pages show them.
  */
 function AbPictures({ pictures, vp, onVp, onBlock }: { pictures: IncomingAbPicture[]; vp: "desktop" | "mobile"; onVp: (vp: "desktop" | "mobile") => void; onBlock: (blockId: string) => void }) {
   if (!pictures.length) return null;
   const here = pictures.filter((p) => p.viewport === vp);
   const other = vp === "desktop" ? "mobile" : "desktop";
-  const tests = [...new Set(here.map((p) => p.testId))].map((id) => here.filter((p) => p.testId === id).sort((a, b) => Number(b.control) - Number(a.control)));
+  const testIds = [...new Set(here.map((p) => p.testId))];
+  const row = (p: IncomingAbPicture) => `${p.testId}/${p.blockId}`;
+  const tests = [...new Set(here.map(row))].map((key) => here.filter((p) => row(p) === key).sort((a, b) => Number(b.control) - Number(a.control)));
   return (
     <section aria-label="A/B test versions" className="mb-4 flex flex-col gap-3 rounded-xl border bg-card p-3 text-[13px]">
       <div className="flex flex-col gap-0.5">
@@ -284,10 +287,10 @@ function AbPictures({ pictures, vp, onVp, onBlock }: { pictures: IncomingAbPictu
       {!here.length && (
         <p className="text-muted-foreground">None at {vp === "desktop" ? "web" : "mobile"} width. <button type="button" className="text-link underline-offset-4 hover:underline" onClick={() => onVp(other)}>Show the {count(pictures.length, "picture")} at {other === "desktop" ? "web" : "mobile"} width</button></p>
       )}
-      {tests.map((versions, n) => (
-        <div key={versions[0].testId} className="flex flex-col gap-2">
+      {tests.map((versions) => (
+        <div key={row(versions[0])} className="flex flex-col gap-2">
           <p className="text-muted-foreground">
-            {tests.length > 1 ? `Test ${n + 1} · ` : ""}{count(versions.length, "version")} · pictured on{" "}
+            {testIds.length > 1 ? `Test ${testIds.indexOf(versions[0].testId) + 1} · ` : ""}{count(versions.length, "version")} · pictured on{" "}
             <button type="button" className="text-link underline-offset-4 hover:underline" onClick={() => onBlock(versions[0].blockId)}>block {versions[0].blockIndex + 1}</button>
           </p>
           <ul className="grid gap-3 sm:grid-cols-2">
