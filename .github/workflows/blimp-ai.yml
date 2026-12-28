@@ -9,8 +9,8 @@ run-name: npm run ai -- ${{ github.event_name == 'schedule' && (github.event.sch
 # It builds this commit's image (platform/Dockerfile) unless ECR has it already, registers
 # ops/aws/blimp-ai-task.json with that image and the databases' secret's ARN, runs the task once, prints its log as
 # it comes, and fails when the command does. Cancelling the run stops the task too. Only main's code runs: the
-# deploy role it signs in as trusts main and nothing else. No AWS keys are stored in GitHub, it signs in through
-# OIDC. Off until the repository variable AI_SUBNETS is set (docs/AI.md, What Ben sets up in AWS).
+# deploy role it signs in as trusts the production environment, which only main may use. No AWS keys are stored in
+# GitHub, it signs in through OIDC. Off until the repository variable AI_SUBNETS is set (docs/AI.md, What Ben sets up in AWS).
 #
 # It also runs by itself, on main, once the repository variable AI_SCHEDULE is "on": the weekly round (`round`) every
 # Monday at 04:00 UTC, and the daily check (`check`) every day at 06:30 UTC (docs/AI.md). Those runs go one at a time,
@@ -37,6 +37,8 @@ permissions:
 jobs:
   run:
     name: npm run ai -- ${{ github.event_name == 'schedule' && (github.event.schedule == '0 4 * * 1' && 'round' || 'check') || inputs.command }}
+    # Only main may use this environment, and the deploy role trusts nothing else (docs/AWS.md, GitHub environments).
+    environment: production
     if: vars.AI_SUBNETS != '' && (github.event_name != 'schedule' || vars.AI_SCHEDULE == 'on')
     runs-on: ubuntu-latest
     timeout-minutes: 360

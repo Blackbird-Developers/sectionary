@@ -30,7 +30,7 @@ nothing changes for users while AWS is tested.
 | Thing | Name | Notes |
 |---|---|---|
 | ECR repository | `sectionary-web` | scan on push, keep the last 20 images |
-| GitHub deploy role | `sectionary-github-deploy` | OIDC, `main` of Benjovii/sectionary only. Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
+| GitHub deploy role | `sectionary-github-deploy` | OIDC, the `production` and `crawler` environments of Blackbird-Developers/sectionary only ([ops/aws/github-deploy-trust-policy.json](../ops/aws/github-deploy-trust-policy.json), GitHub environments below). Inline policies: push to `sectionary-web` in ECR; `deploy-sectionary-web` ([ops/aws/deploy-sectionary-web-policy.json](../ops/aws/deploy-sectionary-web-policy.json)), `ecs:UpdateService`/`DescribeServices` on this one service |
 | Secret | `sectionary/web` | the server secrets, below |
 | Task execution role | `sectionary-web-execution` | trusts `ecs-tasks`; `AmazonECSTaskExecutionRolePolicy` plus `secretsmanager:GetSecretValue` on `sectionary/web` only |
 | Task role | `sectionary-web-task` | what the running app may do itself: `ses:SendEmail` as `@getblimp.ai` only ([ops/aws/sectionary-web-task-policy.json](../ops/aws/sectionary-web-task-policy.json), trust in [sectionary-web-task-trust.json](../ops/aws/sectionary-web-task-trust.json)). For the delete-account emails; with it attached, the service sets `EMAIL_SENDING=ses` ([ACCOUNT-DELETION.md](ACCOUNT-DELETION.md#sending-our-own-emails)). Also `sectionary-web-ab-pictures`: put and read reviewers' pictures in `sectionary-ab-pictures-944851228389/ab-review/` ([ops/aws/ab-pictures-setup.sh](../ops/aws/ab-pictures-setup.sh), [AB-PINNING.md](AB-PINNING.md)) |
@@ -102,6 +102,35 @@ the site runs without them, but **must be set before the switch**):
 To add them, write the full container settings (include `TRUSTED_PROXY_HOPS`
 and the secrets again, so nothing is lost) and run
 `aws ecs update-express-gateway-service --cli-input-json file://...`.
+
+### GitHub environments
+
+Three workflows sign in to AWS as the deploy role. Each job that does names a
+GitHub environment, and the role trusts those environments and nothing else
+([ops/aws/github-deploy-trust-policy.json](../ops/aws/github-deploy-trust-policy.json)):
+
+| Environment | Used by | Settings (Settings → Environments) |
+|---|---|---|
+| `production` | Deploy to AWS (`deploy`), Blimp AI | Deployment branches: `main` only |
+| `crawler` | Crawler (`run`) | Deployment branches: `main` only |
+
+Neither has required reviewers: a merge into `main` deploys by itself, and the
+scheduled AI runs and the crawler's image build start with nobody there to
+approve them.
+
+A job naming an environment gets an OIDC subject ending in
+`:environment:<name>` instead of `:ref:refs/heads/main`. GitHub names the
+repository with its owner and repository IDs
+(`repo:Blackbird-Developers@135847721/sectionary@1375576457:...`), so a new
+repository with the same name never matches; copy the subjects exactly. So the
+order matters:
+
+1. A GitHub admin creates both environments as above.
+2. In IAM, the trust policy of `sectionary-github-deploy` gets both
+   environment subjects. Keep the old `ref:refs/heads/main` subject in the list
+   for now, so deploys keep working until step 3 is on `main`.
+3. Merge the workflow change; check one deploy and one crawler run.
+4. Drop the `ref:refs/heads/main` subject, leaving exactly the file above.
 
 ### GitHub repository variables
 
