@@ -209,7 +209,7 @@ const CONTROL =
 function ShareControl({ block, kind, className }: { block: Block; kind: string; className?: string }) {
   const [copied, setCopied] = useState(false);
   const share = async () => {
-    const url = `${window.location.origin}/?open=${encodeURIComponent(block.id)}`;
+    const url = `${window.location.origin}/blocks?open=${encodeURIComponent(block.id)}`;
     try {
       if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
         await navigator.share({ title: `${kind} from ${block.host}`, url });

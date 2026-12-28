@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import { WALL_KEYS } from "./src/lib/wall-keys";
 
 const dev = process.env.NODE_ENV === "development";
 
@@ -71,7 +72,16 @@ const nextConfig: NextConfig = {
   // The "Pages" tab became Flows (SEC-20). A real redirect, so old links and
   // bookmarks move for good rather than bouncing through a meta refresh.
   async redirects() {
-    return [{ source: "/pages", destination: "/flows", permanent: true }];
+    return [
+      { source: "/pages", destination: "/flows", permanent: true },
+      // The home address (22 Dec 2026): Sites is where Blimp starts, and the wall of blocks that lived here is at
+      // /blocks. An old link to the wall is known by what it carries (lib/wall-keys.ts) and is sent on with it; every
+      // other visit, tracking tags and all, goes to Sites. Here and not in the page: a page's redirect() runs after
+      // (app)/loading.tsx has gone out, so it reached browsers as a 200 with a meta refresh (Leke's review of PR 218).
+      // Not permanent: what the home address opens may change again, and browsers keep a 308 for good.
+      ...WALL_KEYS.map((key) => ({ source: "/", has: [{ type: "query" as const, key }], destination: "/blocks", permanent: false })),
+      { source: "/", destination: "/sites", permanent: false },
+    ];
   },
 
   // Security headers on every response. No other site may frame ours (so the

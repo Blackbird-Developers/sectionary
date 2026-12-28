@@ -8,7 +8,7 @@
 // than shown as a control that cannot work.
 
 import { PAGE_TYPE_LABEL, labelFor } from "@/lib/blocks";
-import { platformLabel, industryLabel } from "@/lib/stores";
+import { platformChoice, industryLabel } from "@/lib/stores";
 import { COLOUR_BUCKETS, COLOUR_LABEL, COLOUR_SWATCH } from "@/lib/colour";
 import { API_MODE } from "@/lib/data-source";
 import type { WallQuery } from "@/lib/block-source";
@@ -55,7 +55,7 @@ export const FILTERS: FilterSpec[] = [
   { key: "block", label: "Block", format: labelFor, byCount: true, searchable: true },
   // The Web / Mobile switch above the wall (components/viewport-switch.tsx).
   { key: "vp", label: "Viewport", format: (v) => (v === "mobile" ? "Mobile" : "Desktop"), ownControl: true },
-  { key: "platform", label: "Platform", format: platformLabel, byCount: true },
+  { key: "platform", label: "Platform", format: platformChoice, byCount: true },
   { key: "theme", label: "Theme", format: (v) => v, byCount: true, searchable: true },
   { key: "app", label: "Apps", format: (v) => v, byCount: true, searchable: true },
   { key: "industry", label: "Industry", format: industryLabel, byCount: true },

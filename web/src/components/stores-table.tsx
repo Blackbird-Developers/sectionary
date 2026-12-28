@@ -6,7 +6,7 @@ import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { STORES_SRC } from "@/lib/data-source";
-import { industryLabel, platformLabel, rankLabel, type Store, type StoreSet } from "@/lib/stores";
+import { industryLabel, platformChoice, platformLabel, rankLabel, type Store, type StoreSet } from "@/lib/stores";
 import { Select as UiSelect } from "@/components/ui/select";
 
 type Sort = "rank" | "brand" | "platform" | "industry";
@@ -75,7 +75,7 @@ export function StoresTable({ src = STORES_SRC }: { src?: string }) {
     }
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   };
-  const platforms = useMemo(() => count((s) => s.platform).map(([v, n]) => [v, platformLabel(v), n] as [string, string, number]), [stores]);
+  const platforms = useMemo(() => count((s) => s.platform).map(([v, n]) => [v, platformChoice(v), n] as [string, string, number]), [stores]);
   const industries = useMemo(() => count((s) => s.industry).map(([v, n]) => [v, industryLabel(v), n] as [string, string, number]), [stores]);
   const countries = useMemo(() => count((s) => s.country).map(([v, n]) => [v, v, n] as [string, string, number]), [stores]);
 

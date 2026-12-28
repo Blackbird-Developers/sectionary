@@ -5,7 +5,7 @@ import { LEGAL_PAGES } from "@/lib/site";
 // Marketing words (brand voice): Blocks are "sections", Flows are "journeys".
 // Same routes as the app's own nav.
 const NAV = [
-  { href: "/", label: "Sections" },
+  { href: "/blocks", label: "Sections" },
   { href: "/flows", label: "Journeys" },
   { href: "/sites", label: "Sites" },
   { href: "/design-ratings", label: "How we rate design" },

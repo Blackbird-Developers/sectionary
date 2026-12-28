@@ -17,7 +17,7 @@ const TICKER = ["Search hero sections", "Search a store, like nike.com", "Search
 const PER_GROUP = 6;
 
 const PAGES = [
-  { href: "/", label: "Blocks", hint: "Every page section" },
+  { href: "/blocks", label: "Blocks", hint: "Every page section" },
   { href: "/flows", label: "Flows", hint: "Home page to cart" },
   { href: "/sites", label: "Sites", hint: "Every store" },
   { href: "/tests", label: "A/B tests", hint: "What stores are testing" },
@@ -135,7 +135,7 @@ export function CommandPalette() {
         group: "Search",
         label: `Search blocks for “${typed}”`,
         hint: "Headlines and copy",
-        href: `/?${SEARCH_KEY}=${encodeURIComponent(typed)}`,
+        href: `/blocks?${SEARCH_KEY}=${encodeURIComponent(typed)}`,
         icon: "search",
       });
     }
@@ -146,7 +146,7 @@ export function CommandPalette() {
         group: "Block types",
         label: labelFor(b.value),
         hint: `${b.count.toLocaleString("en-US")} blocks`,
-        href: `/?block=${encodeURIComponent(b.value)}`,
+        href: `/blocks?block=${encodeURIComponent(b.value)}`,
         icon: "block",
       });
     }

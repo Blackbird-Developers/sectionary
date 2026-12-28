@@ -52,3 +52,53 @@ export function isGenericSubdomain(label: string): boolean {
 
 /** Subdomains that say what part of a store it is, never whose: shop, store-usa, us, en-gb, intl ... */
 const GENERIC = /^(?:(?:shop|store|shops|stores|merch|online|buy|m|mobile|intl|int|eur|global|world|international)(?:[-_]?[a-z]{2,3})?|[a-z]{2}(?:[-_][a-z]{2})?)$/;
+
+/** What follows a name in a title without being part of it: "Noble\u00ae", "Nike.", "J.Crew:". */
+const AFTER_NAME = /[\u00ae\u2122\u00a9.,:;!?|)\]"'\u201d\u2019]+$/;
+/** A name written as its address: "Wayfair.com", "FirstCry.com". */
+const AS_ADDRESS = /\.(?:com|net|org|co|io|shop|store)(?:\.[a-z]{2})?$/i;
+const nameWord = (word: string) => word.replace(AFTER_NAME, "").replace(AS_ADDRESS, "");
+
+/**
+ * The store's name as the store writes it (Art, 22 Dec 2026: the Sites grid read "charlottetilbury", "barnesandnoble").
+ * `brand` is the lower-case label of the domain (brandOf, above), which has lost the capitals, the spaces and the
+ * "&": the home page's title still has them, so the name is the run of whole words in the title that spells the
+ * label ("Charlotte Tilbury", "Barnes & Noble", "JB Hi-Fi", "reMarkable"). A title that never spells it (onepeloton:
+ * "Peloton: Innovative exercise equipment") leaves the label, with a capital: "Onepeloton". Nothing is guessed from
+ * part of a label, since "aloyoga" would become "Yoga", nor across a colon: patchplants is "Patchplants", not "Patch: Plants".
+ *
+ * The closing half of a bracket or quote is not part of a name ("(Nike)" is "Nike"), and neither is a spelling with
+ * no capital letter: "on" and "allbirds" come out "On" and "Allbirds" (Buna's review of PR 218).
+ *
+ * A name that is already written with a capital, or is a host ("nike.com"), is left as it is.
+ */
+export function brandName(brand: string, title?: string | null): string {
+  const label = brand.trim();
+  if (!label || /[A-Z.]/.test(label)) return label;
+  const needle = squash(label);
+  const words = needle.length >= 2 && title ? title.trim().split(/\s+/) : [];
+  // "&" is "and" in some addresses (barnesandnoble) and nothing in others (bang-olufsen).
+  for (const and of ["and", ""]) {
+    const spelt = (word: string) => squash(nameWord(word).replace(/&/g, and));
+    for (let from = 0; from < words.length; from++) {
+      if (!spelt(words[from])) continue;
+      let run = "";
+      for (let to = from; to < words.length; to++) {
+        // "ALO | Yoga leggings": a name does not run across a divider.
+        if (!spelt(words[to]) && words[to] !== "&") break;
+        run += spelt(words[to]);
+        if (!needle.startsWith(run)) break;
+        if (run === needle) {
+          const name = [...words.slice(from, to), nameWord(words[to])].join(" ").replace(/^[(\["'\u201c\u2018]+/, "");
+          // A spelling with no capital is the word in passing ("built on Swiss engineering") or the address
+          // ("allbirds.com"), not the name as written: look further, and fall back to the label with a capital.
+          if (/\p{Lu}/u.test(name)) return name;
+          break;
+        }
+        // "Patch: Plants Made Easy": what follows a colon is what the store says of itself, not its name.
+        if (words[to].endsWith(":")) break;
+      }
+    }
+  }
+  return label.split(/[-_\s]+/).filter(Boolean).map((part) => part[0].toUpperCase() + part.slice(1)).join(" ");
+}

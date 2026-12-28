@@ -2,7 +2,7 @@
 
 import { Layers } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { platformLabel } from "@/lib/stores";
+import { platformChoice } from "@/lib/stores";
 import type { FilterKey, Selected } from "@/lib/filters";
 import { TECH_LABEL, type Facets, type TechKey } from "@/lib/tech";
 
@@ -48,7 +48,7 @@ export function TechFilters({
             const on = selected[key]?.includes(value) ?? false;
             return (
               <Button key={value} variant="outline" size="sm" active={on} aria-pressed={on} onClick={() => onToggle(key, value)}>
-                {key === "platform" ? platformLabel(value) : value} <Count n={count} />
+                {key === "platform" ? platformChoice(value) : value} <Count n={count} />
               </Button>
             );
           })}

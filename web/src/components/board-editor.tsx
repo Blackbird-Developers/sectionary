@@ -205,7 +205,7 @@ export function BoardEditor({ id }: { id: string }) {
           <p>Nothing in this folder yet.</p>
           <p className="mt-1 text-[12px]">
             Open any block on the{" "}
-            <Link href="/" className="text-primary underline-offset-4 hover:underline">
+            <Link href="/blocks" className="text-primary underline-offset-4 hover:underline">
               wall
             </Link>
             , press Save and tick this folder.
@@ -429,7 +429,7 @@ function ItemList({
               {b ? (
                 // Opens the block in the viewer on the wall; closing it comes back here.
                 <Link
-                  href={`/?open=${encodeURIComponent(b.id)}`}
+                  href={`/blocks?open=${encodeURIComponent(b.id)}`}
                   onClick={() => markReturn(b.id)}
                   aria-label={`Open ${labelFor(typeOf(b))} from ${b.host}`}
                   className="w-24 shrink-0 cursor-zoom-in overflow-hidden rounded-md border outline-none transition-colors duration-150 hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring sm:w-44"

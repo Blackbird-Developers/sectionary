@@ -238,13 +238,13 @@ const EMPTY: Record<SavedTab, { title: string; body: string; href: string; cta: 
   web: {
     title: "No web blocks saved yet",
     body: "Press Save on any desktop block and it lands here, in its browser window.",
-    href: "/?vp=desktop",
+    href: "/blocks?vp=desktop",
     cta: "Browse web blocks",
   },
   mobile: {
     title: "No mobile blocks saved yet",
     body: "Press Save on any mobile block and it lands here, on its phone.",
-    href: "/?vp=mobile",
+    href: "/blocks?vp=mobile",
     cta: "Browse mobile blocks",
   },
   sites: {

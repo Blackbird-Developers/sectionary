@@ -49,7 +49,8 @@ const isDetail = (pathname: string) => /^\/sites\/[^/]+/.test(pathname);
 
 /** The section a page belongs to on its own, ignoring how the person got there. */
 function ownSection(pathname: string): Section | null {
-  if (pathname === "/") return "/";
+  // The wall of blocks, at /blocks since 22 Dec 2026: its section keeps the name it had.
+  if (pathname === "/" || pathname === "/blocks") return "/";
   for (const s of ["/flows", "/sites", "/tests", "/boards", "/watch", "/review"] as const) if (pathname === s || pathname.startsWith(`${s}/`)) return s;
   return null;
 }
@@ -83,7 +84,7 @@ export function subscribeVisits(listener: () => void): () => void {
 
 /** A short name for an in-app page, for "← Flows" style links. */
 export function pageLabel(pathname: string): string {
-  if (pathname === "/") return "Blocks";
+  if (pathname === "/" || pathname === "/blocks") return "Blocks";
   if (pathname === "/flows") return "Flows";
   if (pathname === "/sites") return "Sites";
   if (pathname === "/watch") return "Watch";
