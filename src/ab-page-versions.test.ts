@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AbChange, AbExperiment } from '../web/src/contracts/ab-tests.js';
 import { templateView } from './ab-intelligems.js';
-import { addressOf, movedTo, pagePlan, planAt, samePageAddress } from './ab-page-versions.js';
+import { addressOf, movedTo, pagePlan, planAt, samePageAddress, templateFits } from './ab-page-versions.js';
 
 const experiment = (versions: AbChange[][], over: Partial<AbExperiment> = {}): AbExperiment => ({
   id: 'e1', name: 'Test', type: 'redirect', toolType: 'redirect', preview: false, pages: [],
@@ -109,4 +109,38 @@ test("a theme: the home page, and Shopify's theme preview for the version that i
   });
   assert.equal((pagePlan(experiment([[], [{ kind: 'theme', theme: '1' }, redirect('/a', '/b')]]), 'x.test') as { note: string }).note, 'a test that changes the address and the template or theme at once is left alone');
   assert.equal((pagePlan(experiment([[], [{ kind: 'script' }]]), 'x.test') as { note: string }).note, 'not a test of other pages');
+});
+
+test('a template test that names no page: planned on the page a person answered with, where its template can show', () => {
+  // Art, 30 Dec 2026: ten open tests of a template on every page of a kind had no links, and no page to picture.
+  const pdp = experiment([[{ kind: 'template', template: 'product', view: null }], [{ kind: 'template', template: 'product', view: 'pdp-v2' }]], { type: 'theme' });
+  assert.match((pagePlan(pdp, 'x.test') as { note: string }).note, /names none of them/);
+  assert.deepEqual(pagePlan(pdp, 'x.test', [], undefined, 'https://x.test/products/serum'), {
+    kind: 'template', page: 'https://x.test/products/serum',
+    versions: [{ id: 'v1', url: 'https://x.test/products/serum', original: true }, { id: 'v2', url: 'https://x.test/products/serum?view=pdp-v2', original: false }],
+  });
+  for (const no of ['https://x.test/', 'https://x.test/collections/all', 'https://x.test/products/', 'https://x.test/cart', 'https://elsewhere.test/products/serum', 'rmktest']) {
+    assert.ok('note' in pagePlan(pdp, 'x.test', [], undefined, no), no);
+  }
+  assert.equal(templateFits('product', 'https://x.test/products/serum'), true);
+  assert.equal(templateFits('page', 'https://x.test/products/serum'), false);
+  // Each kind on its own pages only, and a kind with no page of its own on none (a wrong page costs real visits).
+  const fits: [string, string, boolean][] = [
+    ['product', '/products/serum', true], ['product', '/products/', false], ['product', '/collections/all/products/serum', false],
+    ['collection', '/collections/all', true], ['collection', '/collections/all/vegan', true], ['collection', '/collections/all/products/serum', false],
+    ['page', '/pages/about', true], ['page', '/pages/', false],
+    ['blog', '/blogs/news', true], ['blog', '/blogs/news/tagged/tea', true], ['blog', '/blogs/news/hello', false],
+    ['article', '/blogs/news/hello', true], ['article', '/blogs/news', false], ['article', '/blogs/news/tagged', false],
+    ['gift_card', '/pages/gift', false], ['404', '/products/serum', false], ['list-collections', '/products/serum', false], ['gift_card', '/', false],
+  ];
+  for (const [type, path, yes] of fits) assert.equal(templateFits(type, `https://x.test${path}`), yes, `${type} on ${path}`);
+  assert.ok('note' in pagePlan(experiment([[{ kind: 'template', template: 'gift_card', view: null }], [{ kind: 'template', template: 'gift_card', view: 'v2' }]], { type: 'theme' }), 'x.test', [], undefined, 'https://x.test/pages/gift'), 'a gift card template is planned on no page');
+  // A test that names its page stays there, whatever page the answer gave.
+  const named = experiment([[{ kind: 'template', template: 'product', view: null }], [{ kind: 'template', template: 'product', view: 'pdp-v2' }]], {
+    type: 'theme', pages: [{ on: 'path', match: 'equals', value: '/products/mint' }],
+  });
+  assert.equal((pagePlan(named, 'x.test', [], undefined, 'https://x.test/products/serum') as { page: string }).page, 'https://x.test/products/mint');
+  // And the home page's template on the home page.
+  const index = experiment([[{ kind: 'template', template: 'index', view: null }], [{ kind: 'template', template: 'index', view: 'video' }]], { type: 'theme' });
+  assert.equal((pagePlan(index, 'x.test', [], undefined, 'https://x.test/products/serum') as { page: string }).page, 'https://x.test/');
 });

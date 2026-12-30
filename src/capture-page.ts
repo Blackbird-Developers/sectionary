@@ -1120,7 +1120,8 @@ export async function capturePage(browser: Browser, url: string, opts: CaptureOp
     for (const test of opts.abPin ? pin?.pages ?? [] : []) {
       // On the page as asked for: its own site (www or not, the host the store's home page lands on), or the site the
       // store has moved to, where this width's capture of the same page has just landed.
-      const read = pagePlan(test, host, [u.hostname], u.origin);
+      // A template test whose rules name no page is here because a person answered with this page (planAsked).
+      const read = pagePlan(test, host, [u.hostname], u.origin, url);
       const site = movedTo(url, r.finalUrl);
       const plan = site && !('note' in read) ? planAt(read, u.hostname, site) : read;
       if (!pinViewports(test).includes(vp)) continue;

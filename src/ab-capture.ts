@@ -355,7 +355,9 @@ async function main(): Promise<void> {
   const askedFile = o.asked ? JSON.parse(await readFile(o.asked, 'utf8')) : null;
   const asked = askedFile ? readAsked(askedFile) : null;
   if (asked) observations = observations.filter((x) => asked.some((a) => a.host === plainHost(x.host)));
-  const hosts = [...new Set(observations.filter((x) => picturableTests(x).length || (o.pin && (pinnableTests(x).length || pageTests(x).length))).map((x) => plainHost(x.host)))];
+  // With --asked every store left is one an answer is about: a template test that names no page is pictured on the
+  // answer's page (planAsked), so its store counts though pageTests finds nothing there.
+  const hosts = [...new Set(observations.filter((x) => asked || picturableTests(x).length || (o.pin && (pinnableTests(x).length || pageTests(x).length))).map((x) => plainHost(x.host)))];
   const known = await knownPages(o.out, hosts);
   if (path.resolve(beside) !== path.resolve(o.out)) known.push(...await knownPages(beside, hosts));
   // Each store's tests as the pass read them, for the pages of a test whose versions are other pages.

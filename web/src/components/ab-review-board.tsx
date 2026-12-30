@@ -12,7 +12,7 @@ import { siteReviewApi, type SiteBlock } from "@/lib/reviews";
 import { cn } from "@/lib/utils";
 import {
   AB_FILTER_LABELS, AB_FILTERS, AB_LOOK_LABELS, AB_PICTURE_LIMITS, AB_REASONS, AB_REVIEW_LIMITS, abReviewApi, countsOf, inPile, isLater, isOnItsWay,
-  missedWords, pageChoices, samePlace, statusOf, waitWords,
+  fitsTemplate, linksOn, missedWords, pageChoices, samePlace, statusOf, templatePages, waitWords,
   type AbFilter, type AbPageChoice, type AbPicture, type AbReason, type AbReviewAnswer, type AbReviewList, type AbReviewTest, type AbWhen,
 } from "@/lib/ab-review";
 
@@ -244,6 +244,7 @@ function TestCard({ test, now, onAnswered }: { test: AbReviewTest; now: number; 
 
 function Versions({ test }: { test: AbReviewTest }) {
   if (isWhole(test) && !test.never) return <WholePages test={test} />;
+  if (test.template && test.live && !test.never) return <TemplateVersions test={test} />;
   return (
     <div className="flex flex-col gap-1.5">
       {test.page && (
@@ -262,25 +263,91 @@ function Versions({ test }: { test: AbReviewTest }) {
           )}
         </p>
       )}
-      <ul className="flex flex-col gap-1">
-        {test.versions.map((v) => (
-          <li key={v.id} className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
-            {v.link ? <OutLink href={v.link}>{v.name}</OutLink> : <span className="font-medium">{v.name}</span>}
-            <span className="text-muted-foreground">
-              {v.control ? "original" : "version"}
-              {v.share !== null ? ` · ${v.share}%` : ""}
-            </span>
-            {v.pictured && (
-              <span className="inline-flex items-center gap-0.5 text-[12px] text-emerald-700 dark:text-emerald-400">
-                <Check className="size-3" aria-hidden /> pictured
-              </span>
-            )}
-            {v.idea && !v.control && v.idea !== test.idea && <span className="basis-full text-[12px] text-pretty text-muted-foreground">{v.idea}</span>}
-          </li>
-        ))}
-      </ul>
+      <VersionList test={test} links={test.versions.map((v) => v.link)} />
       {test.linkNote && <p className="text-[12px] text-pretty text-muted-foreground">{test.linkNote}</p>}
     </div>
+  );
+}
+
+function VersionList({ test, links }: { test: AbReviewTest; links: (string | null)[] }) {
+  return (
+    <ul className="flex flex-col gap-1">
+      {test.versions.map((v, i) => (
+        <li key={v.id} className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
+          {links[i] ? <OutLink href={links[i]!}>{v.name}</OutLink> : <span className="font-medium">{v.name}</span>}
+          <span className="text-muted-foreground">
+            {v.control ? "original" : "version"}
+            {v.share !== null ? ` · ${v.share}%` : ""}
+          </span>
+          {v.pictured && (
+            <span className="inline-flex items-center gap-0.5 text-[12px] text-emerald-700 dark:text-emerald-400">
+              <Check className="size-3" aria-hidden /> pictured
+            </span>
+          )}
+          {v.idea && !v.control && v.idea !== test.idea && <span className="basis-full text-[12px] text-pretty text-muted-foreground">{v.idea}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * A template test that names no page (Art, 30 Dec 2026): its links open on the first of Blimp's pages of the store
+ * that the template can show on, a product page for a product template. No such page: the reviewer gives one under
+ * "Can picture", and the links are made there (PickedLinks).
+ */
+function TemplateVersions({ test }: { test: AbReviewTest }) {
+  const pages = useStorePages(test.host);
+  const kind = templatePages(test.template!.type);
+  const at = pageChoices(pages ?? [], test, 50).find((c) => fitsTemplate(test.template!.type, c.url))?.url ?? null;
+  const links = at ? linksOn(test, at) : null;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-[13px] text-pretty">
+        {pages === null ? (
+          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+            <LoaderCircle className="size-3.5 animate-spin" aria-hidden /> Finding one of the store’s {kind}…
+          </span>
+        ) : at && links ? (
+          <>
+            <span className="text-muted-foreground">The test swaps the template of the store’s {kind}. The links open on </span>
+            <OutLink href={at}>{pathOf(at)}</OutLink>
+            <span className="text-muted-foreground">, one of them.</span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">
+            The test swaps the template of the store’s {kind}, and Blimp has none of them. Choose Can picture and give one’s address: the links are made there.
+          </span>
+        )}
+      </p>
+      <VersionList test={test} links={links ?? test.versions.map(() => null)} />
+      {test.linkNote && <p className="text-[12px] text-pretty text-muted-foreground">{test.linkNote}</p>}
+    </div>
+  );
+}
+
+/**
+ * Under the page picked for "Can picture": each version's link on that page, where the card's own links open on
+ * another (a template test, or a page change whose links open on the home page). For a template test on a page its
+ * template cannot show on, why that page will not do.
+ */
+function PickedLinks({ test, page }: { test: AbReviewTest; page: string }) {
+  const links = linksOn(test, page);
+  if (!links) {
+    if (!test.template || !/^https?:\/\/[^/]+\//i.test(page)) return null;
+    return (
+      <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-[12px] text-pretty" role="status">
+        This test swaps the template of the store’s {templatePages(test.template.type)}, so it can only be pictured on one of them. Pick one.
+      </p>
+    );
+  }
+  return (
+    <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[12px]">
+      <span className="text-muted-foreground">Each version on this page:</span>
+      {test.versions.map((v, i) => (
+        <OutLink key={v.id} href={links[i]}>{v.name}</OutLink>
+      ))}
+    </p>
   );
 }
 
@@ -510,6 +577,7 @@ function Answer({ test, now, onAnswered }: { test: AbReviewTest; now: number; on
           onSubmit={(e) => {
             e.preventDefault();
             if (!page.trim()) return setError("Pick the page where you saw the change.");
+            if (test.template && !fitsTemplate(test.template.type, page.trim())) return setError(`Pick one of the store’s ${templatePages(test.template.type)}: the template shows only there.`);
             if (uploading) return setError("Wait for your pictures to finish.");
             if (!when) return setError("Pick when to picture it: now or later.");
             run(() => abReviewApi.answer({
@@ -518,6 +586,7 @@ function Answer({ test, now, onAnswered }: { test: AbReviewTest; now: number; on
           }}
         >
           <PagePicker test={test} value={page} onChange={(url) => { setPage(url); setPartId(null); }} />
+          {page.trim() && <PickedLinks test={test} page={page.trim()} />}
           {page.trim() && <PartPicker host={test.host} page={page.trim()} value={partId} onChange={setPartId} />}
           <PicturesField test={test} pictures={pictures} onChange={setPictures} onUploading={(n) => setUploading((u) => u + n)} />
           <label className="flex flex-col gap-1 text-[12px] font-medium">
@@ -613,6 +682,19 @@ const storePages = (host: string) =>
     for (const b of blocks) if (!by.has(b.pageUrl)) by.set(b.pageUrl, { url: b.pageUrl, type: b.pageType });
     return [...by.values()];
   });
+
+/** Blimp's pages of a store, or null while they load. */
+function useStorePages(host: string): { url: string; type: string }[] | null {
+  const [pages, setPages] = useState<{ host: string; pages: { url: string; type: string }[] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    storePages(host).then((p) => live && setPages({ host, pages: p }), () => live && setPages({ host, pages: [] }));
+    return () => {
+      live = false;
+    };
+  }, [host]);
+  return pages?.host === host ? pages.pages : null;
+}
 
 function useStoreBlocks(host: string): SiteBlock[] | null {
   const [blocks, setBlocks] = useState<{ host: string; blocks: SiteBlock[] } | null>(null);
@@ -849,7 +931,9 @@ function PagePicker({ test, value, onChange }: { test: AbReviewTest; value: stri
       <legend className="mb-1 text-[12px] font-medium">The page where you saw the change</legend>
       {!test.pageGiven && (
         <p className="text-[12px] text-pretty text-muted-foreground">
-          {test.productFirst ? "Its description points at product pages: pick one where you saw it." : "The test does not name a page: pick the one where you saw it."}
+          {test.template
+            ? `Its template shows on the store’s ${templatePages(test.template.type)}: pick the one where you saw it.`
+            : test.productFirst ? "Its description points at product pages: pick one where you saw it." : "The test does not name a page: pick the one where you saw it."}
         </p>
       )}
       {pages === null && !test.pageGiven ? (

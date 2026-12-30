@@ -149,6 +149,8 @@ export type AbReviewTest = {
   page: string | null;
   /** Why there are no version links, when there are none. */
   linkNote: string | null;
+  /** A template test that names no page: the links are made on a page of the template's kind (templateOf, linksOn). */
+  template: AbTemplate | null;
   versions: AbReviewVersion[];
   firstLiveAt: string | null;
   /** The newest read of the store that found it live: the board lists only tests that read found. */
@@ -412,6 +414,92 @@ export function linksOf(t: { tool: string; toolId: string; versions: Version[]; 
   return { page: url, links: t.versions.map((v) => previewLink(url, t.toolId, v.id)), note };
 }
 
+/**
+ * A template test whose rules name no page (Art, 30 Dec 2026: ten open tests had no version links). The kind of page
+ * its template shows on, and what a version's link is made of, so the card can make the links on one of Blimp's pages
+ * of that kind, or on the page the reviewer picks (linksOn). `views` in the order of the test's versions.
+ */
+export type AbTemplate = { type: string; toolId: string; views: (string | null)[] };
+
+/** The pages a kind of template shows on, in words: "product pages". */
+export const templatePages = (type: string) => ({ product: "product pages", collection: "collection pages", page: "pages under /pages/", blog: "blog pages", article: "blog posts" })[type] ?? "pages that use it";
+
+/** The kinds of template that show on pages of their own, which fitsTemplate knows. */
+const TEMPLATE_KINDS = new Set(["product", "collection", "page", "blog", "article"]);
+
+/**
+ * Whether a template of this kind can show on the page, by Shopify's addresses, as the crawler has it
+ * (src/ab-page-versions.ts templateFits): a product template on /products/<handle>, a collection's on
+ * /collections/<handle> (not a product reached through it), a blog's on /blogs/<blog> (not one of its posts), a post's
+ * on /blogs/<blog>/<post>, a page's on /pages/<handle>. Any other kind on no page.
+ */
+export function fitsTemplate(type: string, page: string): boolean {
+  try {
+    const path = new URL(page).pathname.toLowerCase();
+    if (NOT_A_CHOICE.test(path)) return false;
+    const [first, ...rest] = path.split("/").filter(Boolean);
+    switch (type) {
+      case "product": return first === "products" && rest.length === 1;
+      case "collection": return first === "collections" && rest.length > 0 && !rest.includes("products");
+      case "page": return first === "pages" && rest.length > 0;
+      case "blog": return first === "blogs" && (rest.length === 1 || rest[1] === "tagged");
+      case "article": return first === "blogs" && rest.length === 2 && rest[1] !== "tagged";
+      default: return false;
+    }
+  } catch {
+    return false;
+  }
+}
+
+/** The test as a template test that names no page, or null: one kind of template, not the home page's, no page of its own. */
+export function templateOf(t: { toolId: string; versions: Version[]; rules: AbPageRule[]; home: string }): AbTemplate | null {
+  const all = t.versions.flatMap((v) => v.changes);
+  if (all.some((c) => NEVER_KINDS.has(c.kind) || c.kind === "redirect" || c.kind === "theme") || !all.some((c) => c.kind === "template")) return null;
+  const shows = (v: Version) => v.changes.find((c): c is Extract<AbChange, { kind: "template" }> => c.kind === "template");
+  const types = new Set(t.versions.map((v) => shows(v)?.template).filter((x): x is string => !!x));
+  const type = [...types][0];
+  // The home page's template is on the home page; a kind with no page of its own (a gift card's, the 404 page's) has no links.
+  if (types.size !== 1 || type === "index" || !TEMPLATE_KINDS.has(type)) return null;
+  if (namesPage(t.rules, t.home) && pageOf(t.rules, t.home).url !== t.home) return null;
+  return { type, toolId: t.toolId, views: t.versions.map((v) => shows(v)?.view ?? null) };
+}
+
+/**
+ * Each version's link on a page the test does not name: a template test's on a page of its kind (the tool's preview
+ * link, or Shopify's ?view= where the tool has none), and a page change's preview link carried over to another page.
+ * Null where no link can be made there: a page the template cannot show on, a test without links, or its own page.
+ */
+export function linksOn(t: Pick<AbReviewTest, "tool" | "template" | "versions" | "page" | "live" | "never">, page: string): string[] | null {
+  if (!t.live || t.never) return null;
+  let at: URL;
+  try {
+    at = new URL(page);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(at.protocol)) return null;
+  if (t.template) {
+    if (!fitsTemplate(t.template.type, at.href)) return null;
+    const { toolId, views } = t.template;
+    return t.versions.map((v, i) => (t.tool === "intelligems" ? previewLink(at.href, toolId, v.id) : withView(at.href, views[i] ?? null)));
+  }
+  // A page change: the tool's own preview marks, on the page picked. Only where every version has them.
+  if (t.page && samePlace(t.page, at.href)) return null;
+  const out: string[] = [];
+  for (const v of t.versions) {
+    try {
+      const from = new URL(v.link ?? "");
+      const test = from.searchParams.get(PREVIEW);
+      const version = from.searchParams.get(VERSION);
+      if (!test || !version) return null;
+      out.push(previewLink(at.href, test, version));
+    } catch {
+      return null;
+    }
+  }
+  return out.length ? out : null;
+}
+
 // ---- What a test is to the reviewer (Ben, 14 Dec 2026) ----
 
 /** A description that says the version looks like the original: only where a link goes, or what is tracked, changes. */
@@ -572,6 +660,7 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
   const live = row.live !== false;
   const never = NEVER_KINDS.has(type) || all.some((c) => NEVER_KINDS.has(c.kind)) ? "Price, shipping and offer tests are never pictured." : null;
   const links = linksOf({ tool, toolId: String(row.tool_id ?? ""), versions, rules, home });
+  const template = never || !live ? null : templateOf({ toolId: String(row.tool_id ?? ""), versions, rules, home });
   const look = lookOf({ versions, links: links.links, page: links.page, home });
   return {
     id: String(row.id),
@@ -581,15 +670,17 @@ export function reviewTest(row: Record<string, unknown>): AbReviewTest {
     type,
     kind: KINDS[type] ?? "Unknown",
     look: look.look,
-    lookNote: look.note,
+    lookNote: template ? `Each version is one of the store’s ${templatePages(template.type)} in another template: say which page you saw it on, and where.` : look.note,
     pageGiven: look.look === "redirect" || look.look === "pages" || namesPage(rules, home),
-    productFirst: pointsAtProducts(rules, versions, str(row.name)),
+    productFirst: template?.type === "product" || pointsAtProducts(rules, versions, str(row.name)),
     never,
     idea: ideaOf(versions, str(row.name), home),
     where: look.look === "redirect" ? redirectWhere(rules, links.page) : whereOf(rules),
     audience: audienceOf(row.audience),
     page: never || !live ? null : links.page,
-    linkNote: never || !live ? null : [deviceNote(row.audience), links.note].filter(Boolean).join(" ") || null,
+    // A template test that names no page says where its links open itself (the card, from `template`).
+    linkNote: never || !live ? null : [deviceNote(row.audience), template ? null : links.note].filter(Boolean).join(" ") || null,
+    template,
     // A preview link only ever with the id of a live test (docs/AB-PINNING.md): a finished test has none.
     versions: versions.map((v, i) => ({ id: v.id, name: v.name, control: v.control, share: v.share, idea: v.summary, link: never || !live ? null : links.links[i], pictured: pictured.has(v.id) })),
     firstLiveAt: iso(row.first_live_at),
