@@ -421,19 +421,31 @@ export function linksOf(t: { tool: string; toolId: string; versions: Version[]; 
  */
 export type AbTemplate = { type: string; toolId: string; views: (string | null)[] };
 
-/** Where each kind of template lives in a Shopify store's addresses, as the crawler has it (src/ab-page-versions.ts). */
-const TEMPLATE_HOME: Record<string, string> = { product: "products", collection: "collections", page: "pages", blog: "blogs", article: "blogs" };
-
 /** The pages a kind of template shows on, in words: "product pages". */
-export const templatePages = (type: string) => ({ product: "product pages", collection: "collection pages", page: "pages under /pages/", blog: "blog pages", article: "blog pages" })[type] ?? "pages that use it";
+export const templatePages = (type: string) => ({ product: "product pages", collection: "collection pages", page: "pages under /pages/", blog: "blog pages", article: "blog posts" })[type] ?? "pages that use it";
 
-/** Whether a template of this kind can show on the page: a product template on /products/<handle>, never the home page. */
+/** The kinds of template that show on pages of their own, which fitsTemplate knows. */
+const TEMPLATE_KINDS = new Set(["product", "collection", "page", "blog", "article"]);
+
+/**
+ * Whether a template of this kind can show on the page, by Shopify's addresses, as the crawler has it
+ * (src/ab-page-versions.ts templateFits): a product template on /products/<handle>, a collection's on
+ * /collections/<handle> (not a product reached through it), a blog's on /blogs/<blog> (not one of its posts), a post's
+ * on /blogs/<blog>/<post>, a page's on /pages/<handle>. Any other kind on no page.
+ */
 export function fitsTemplate(type: string, page: string): boolean {
   try {
     const path = new URL(page).pathname.toLowerCase();
     if (NOT_A_CHOICE.test(path)) return false;
-    const under = TEMPLATE_HOME[type];
-    return under ? path.startsWith(`/${under}/`) && path.length > under.length + 2 : path !== "/";
+    const [first, ...rest] = path.split("/").filter(Boolean);
+    switch (type) {
+      case "product": return first === "products" && rest.length === 1;
+      case "collection": return first === "collections" && rest.length > 0 && !rest.includes("products");
+      case "page": return first === "pages" && rest.length > 0;
+      case "blog": return first === "blogs" && (rest.length === 1 || rest[1] === "tagged");
+      case "article": return first === "blogs" && rest.length === 2 && rest[1] !== "tagged";
+      default: return false;
+    }
   } catch {
     return false;
   }
@@ -446,7 +458,8 @@ export function templateOf(t: { toolId: string; versions: Version[]; rules: AbPa
   const shows = (v: Version) => v.changes.find((c): c is Extract<AbChange, { kind: "template" }> => c.kind === "template");
   const types = new Set(t.versions.map((v) => shows(v)?.template).filter((x): x is string => !!x));
   const type = [...types][0];
-  if (types.size !== 1 || type === "index") return null;
+  // The home page's template is on the home page; a kind with no page of its own (a gift card's, the 404 page's) has no links.
+  if (types.size !== 1 || type === "index" || !TEMPLATE_KINDS.has(type)) return null;
   if (namesPage(t.rules, t.home) && pageOf(t.rules, t.home).url !== t.home) return null;
   return { type, toolId: t.toolId, views: t.versions.map((v) => shows(v)?.view ?? null) };
 }

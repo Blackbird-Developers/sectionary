@@ -310,9 +310,13 @@ test("a template test that names no page: its links are made on a page its templ
   assert.equal(fitsTemplate("product", `${home}products/serum`), true);
   for (const no of [home, `${home}products/`, `${home}products`, `${home}collections/all`, `${home}cart`, "not an address"]) assert.equal(fitsTemplate("product", no), false, no);
   assert.equal(fitsTemplate("collection", `${home}collections/all`), true);
+  assert.equal(fitsTemplate("collection", `${home}collections/all/products/serum`), false, "a product reached through a collection");
+  assert.equal(fitsTemplate("blog", `${home}blogs/news`), true);
+  assert.equal(fitsTemplate("blog", `${home}blogs/news/hello`), false, "a post is not the blog");
   assert.equal(fitsTemplate("article", `${home}blogs/news/hello`), true);
-  assert.equal(fitsTemplate("gift_card", `${home}pages/x`), true, "a kind with no place of its own: any page but the home page");
-  assert.equal(fitsTemplate("gift_card", home), false);
+  assert.equal(fitsTemplate("article", `${home}blogs/news`), false);
+  for (const kind of ["gift_card", "404", "list-collections"]) assert.equal(fitsTemplate(kind, `${home}pages/x`), false, `${kind}: a kind with no page of its own fits none`);
+  assert.equal(templateOf({ toolId: "t", versions: [v("a", [], true), v("b", [{ kind: "template", template: "gift_card", view: "x" }])], rules: [], home }), null, "no links for a kind that fits no page");
 
   const row = (tool: string, more: Record<string, unknown> = {}) => reviewTest({
     id: "1", host: "www.shop.test", origin: "https://www.shop.test", tool, tool_id: "t", name: "PDP layout", type: "theme", pages: [], live: true,

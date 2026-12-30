@@ -124,8 +124,17 @@ test('a template test that names no page: planned on the page a person answered 
   }
   assert.equal(templateFits('product', 'https://x.test/products/serum'), true);
   assert.equal(templateFits('page', 'https://x.test/products/serum'), false);
-  assert.equal(templateFits('gift_card', 'https://x.test/pages/gift'), true);
-  assert.equal(templateFits('gift_card', 'https://x.test/'), false);
+  // Each kind on its own pages only, and a kind with no page of its own on none (a wrong page costs real visits).
+  const fits: [string, string, boolean][] = [
+    ['product', '/products/serum', true], ['product', '/products/', false], ['product', '/collections/all/products/serum', false],
+    ['collection', '/collections/all', true], ['collection', '/collections/all/vegan', true], ['collection', '/collections/all/products/serum', false],
+    ['page', '/pages/about', true], ['page', '/pages/', false],
+    ['blog', '/blogs/news', true], ['blog', '/blogs/news/tagged/tea', true], ['blog', '/blogs/news/hello', false],
+    ['article', '/blogs/news/hello', true], ['article', '/blogs/news', false], ['article', '/blogs/news/tagged', false],
+    ['gift_card', '/pages/gift', false], ['404', '/products/serum', false], ['list-collections', '/products/serum', false], ['gift_card', '/', false],
+  ];
+  for (const [type, path, yes] of fits) assert.equal(templateFits(type, `https://x.test${path}`), yes, `${type} on ${path}`);
+  assert.ok('note' in pagePlan(experiment([[{ kind: 'template', template: 'gift_card', view: null }], [{ kind: 'template', template: 'gift_card', view: 'v2' }]], { type: 'theme' }), 'x.test', [], undefined, 'https://x.test/pages/gift'), 'a gift card template is planned on no page');
   // A test that names its page stays there, whatever page the answer gave.
   const named = experiment([[{ kind: 'template', template: 'product', view: null }], [{ kind: 'template', template: 'product', view: 'pdp-v2' }]], {
     type: 'theme', pages: [{ on: 'path', match: 'equals', value: '/products/mint' }],

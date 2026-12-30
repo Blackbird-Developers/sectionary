@@ -141,13 +141,26 @@ export function templatePage(rules: AbExperiment['pages'], type: string, host: s
   return null;
 }
 
-/** Whether a template of this kind can show on the page: a product template on /products/<handle>, never the home page. */
+/**
+ * Whether a template of this kind can show on the page, by Shopify's addresses: a product template on
+ * /products/<handle>, a collection's on /collections/<handle> (not a product reached through it), a blog's on
+ * /blogs/<blog> (not one of its posts), a post's on /blogs/<blog>/<post>, a page's on /pages/<handle>. Any other kind
+ * (a gift card's, the 404 page's) on no page: a wrong page would cost the store visits that picture versions looking
+ * just like the original. Kept as web/src/lib/ab-review.ts fitsTemplate.
+ */
 export function templateFits(type: string, page: string): boolean {
   try {
     const path = new URL(page).pathname.toLowerCase();
     if (PRIVATE.test(path)) return false;
-    const under = TEMPLATE_HOME[type];
-    return under ? path.startsWith(`/${under}/`) && path.length > under.length + 2 : path !== '/';
+    const [first, ...rest] = path.split('/').filter(Boolean);
+    switch (type) {
+      case 'product': return first === 'products' && rest.length === 1;
+      case 'collection': return first === 'collections' && rest.length > 0 && !rest.includes('products');
+      case 'page': return first === 'pages' && rest.length > 0;
+      case 'blog': return first === 'blogs' && (rest.length === 1 || rest[1] === 'tagged');
+      case 'article': return first === 'blogs' && rest.length === 2 && rest[1] !== 'tagged';
+      default: return false;
+    }
   } catch {
     return false;
   }
