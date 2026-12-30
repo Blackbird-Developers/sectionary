@@ -49,17 +49,21 @@ export function partsOf(height: number, tops: readonly number[] = [], part: numb
 }
 
 /** Runs in the page: how tall it is, and where each block sits from the top of the page. */
-function measure(refs: string[]): { height: number; places: Record<string, { top: number; height: number }> } {
+function measure(refs: string[]): { height: number; places: Record<string, { top: number; height: number }>; sides: Record<string, { left: number; width: number }> } {
   const places: Record<string, { top: number; height: number }> = {};
+  const sides: Record<string, { left: number; width: number }> = {};
   for (const ref of refs) {
     const el = document.querySelector(`[data-secref="${ref}"]`);
     if (!el) continue;
     const r = el.getBoundingClientRect();
     // As in collectBlocks (src/page-script.ts): a pinned element sits where the screen is.
     const top = Math.round(getComputedStyle(el).position === 'fixed' ? r.top : r.top + window.scrollY);
-    if (r.width > 0 && r.height > 0) places[ref] = { top, height: Math.round(r.height) };
+    if (r.width > 0 && r.height > 0) {
+      places[ref] = { top, height: Math.round(r.height) };
+      sides[ref] = { left: Math.round(r.left + window.scrollX), width: Math.round(r.width) };
+    }
   }
-  return { height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0), places };
+  return { height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0), places, sides };
 }
 
 /** Whether the page is laid out differently from a moment ago: another height, or a block somewhere else. */
@@ -78,11 +82,20 @@ async function betweenShots(page: Page): Promise<void> {
 
 let joining: Promise<unknown> = Promise.resolve();
 
+/** Work on a whole page's picture, one page at a time: the tallest (65,000 pixels) takes over 1 GB while it is joined, and stores are captured side by side. */
+export function oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const mine = joining.then(work);
+  joining = mine.catch(() => {});
+  return mine;
+}
+
 export type PagePicture = {
   /** How much of the page the picture shows, in CSS pixels. */
   height: number;
   /** Where each block sits on it, by data-secref. A block that is gone or folded away has none. */
   places: Record<string, Place>;
+  /** Where each of those blocks begins from the left of the page and how wide it is (src/picture-repair.ts). Kept apart from `places`, which the capture writes down as it is. */
+  sides: Record<string, { left: number; width: number }>;
 };
 
 /**
@@ -115,12 +128,7 @@ export async function takePagePicture(
       continue;
     }
     const size = { width: Math.round(o.width * o.scale), height: Math.round(height * o.scale) };
-    // One at a time: the tallest page (65,000 pixels) takes over 1 GB while it is joined, and stores are captured side by side.
-    const mine = joining.then(() =>
-      sharp({ create: { ...size, channels: 3, background: '#ffffff' }, limitInputPixels: false }).composite(shots).jpeg({ quality: o.quality }).toFile(o.path),
-    );
-    joining = mine.catch(() => {});
-    await mine;
-    return { height, places: at.places };
+    await oneAtATime(() => sharp({ create: { ...size, channels: 3, background: '#ffffff' }, limitInputPixels: false }).composite(shots).jpeg({ quality: o.quality }).toFile(o.path));
+    return { height, places: at.places, sides: at.sides };
   }
 }

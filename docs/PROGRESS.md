@@ -7,6 +7,29 @@ PLAN.md changes only when scope does; the board mirrors every work item.
 Earlier sessions are in Ben's vault copy (To Do's/New APP Mobbin Recreate).
 This file starts on 2026-10-01 so every lane can append to it.
 
+## 2026-12-27 · Art (with Claude): the page's picture and the blocks' own are made to agree
+
+Branch `fix/page-picture-repair`. Lane A (`src/picture-repair.ts`, called from `src/capture-page.ts`). Art saw a
+store's reviews block whole in its own picture and as empty cards on the picture of the page: embedded posts and a
+video player only draw while they are on screen, and the page is pictured without scrolling.
+
+- After both are taken, each block's picture is laid beside its place on the page's picture, in small cells. Where the
+  page is empty and the block is not, the block's picture is put on the page's. Where the block is empty and the page
+  is not (a block pictured a moment too early), the block's picture is cut again from the page's. Where they differ but
+  neither is the emptier one (a slider on another slide), both stay.
+- Nothing is repaired when a block is not the size its place on the page has, and a failure leaves the pictures as
+  they were taken. The capture's log says what was repaired (`pictures: ...`). The manifest is unchanged.
+- Tests: `src/picture-repair.test.ts`, on pictures drawn there. Not run on a real capture or in AWS yet. It may also
+  be what Nike's white block pictures need (16 Dec, not looked into): only a test crawl will say.
+- Not done: the Watch look (`src/watch-look.ts`) takes its weekly picture the same way and has no blocks' own
+  pictures to repair it from.
+- Off by default (Ben, 28 Dec, at Art's ask for a real capture first): the crawler in AWS runs only main's code, so a
+  store cannot be captured with this before the merge. `crawl --picture-repair` turns it on for one run, and the run's
+  log says so; every other capture, instant retakes included, is as before. The manifest is the same either way.
+- To go live: the merge (no migration), then one store captured in AWS with `--picture-repair` (Nike), its pictures
+  looked at in Incoming, then a one-line change turns it on by default (`pictureRepair` in `DEFAULT_CAPTURE` and in
+  the crawl's options).
+
 ## 2026-12-21 · Ben (with Claude): a page that reloads itself is opened once more
 
 Branch `fix/self-reload-retry`. Lane A (`src/capture-page.ts`), lane B (`platform/src/retake-run.ts`), lane C (the

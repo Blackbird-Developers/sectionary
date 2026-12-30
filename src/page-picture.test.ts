@@ -127,7 +127,7 @@ test('a page that stopped its own frames is still taken', async (t) => {
   const page = await open(Array.from({ length: 3 }, (_, i) => `<div class="s" data-secref="b${i}"></div>`).join(''));
   await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
   const got = await takePagePicture(page, ask('still.jpg', ['b2']));
-  assert.deepEqual(got, { height: 1500, places: { b2: { top: 1000, height: 500 } } });
+  assert.deepEqual(got, { height: 1500, places: { b2: { top: 1000, height: 500 } }, sides: { b2: { left: 0, width: 1440 } } });
   assert.equal(await flat(path.join(dir, 'still.jpg')), 0);
   await page.close();
 });
@@ -178,5 +178,30 @@ test('a capture: the section that loads late is on the page picture, and the blo
       const { data } = await sharp(picture, { limitInputPixels: false }).extract({ left: 2000, top: edge * 2, width: 8, height: 8 }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
       want.forEach((c, k) => assert.ok(Math.abs(data[k] - c) < 16, `section ${n} at ${edge}px shows ${[...data.subarray(0, 3)]}, not ${want}`));
     }
+  }
+});
+
+// Picture repair (src/picture-repair.ts) is off unless a run asks for it (crawl --picture-repair): a capture with it off
+// is as before, one with it on puts the block's own picture where the page's picture missed it.
+test('a section that only draws while on screen: the page picture gets it from its own picture, only with picture repair on', async (t) => {
+  if (!browser) return t.skip(`no browser could start: ${why}`);
+  const colours = ['#1b5e20', '#0d47a1', '#b71c1c', '#4a148c', '#e65100', '#006064', '#33691e', '#880e4f'];
+  const section = (i: number) => `<section id="shopify-section-template--1__s${i}" class="shopify-section"${i === 6 ? ' data-onscreen' : ''} style="height:700px;background:${i === 6 ? '#faf7f2' : colours[i]};color:#fff"><h2>Section number ${i}</h2><p>Words about this part of the page, enough of them to count.</p></section>`;
+  // The seventh section draws its stripes only while it is on screen, as an embedded post or a video player does.
+  html = `<!doctype html><html><head><title>Shop test</title><style>*{margin:0;box-sizing:border-box}body{position:relative;background:#faf7f2;font:18px sans-serif}</style></head><body>
+<div id="shopify-section-header" class="shopify-section"><header style="height:90px;background:#222;color:#fff">Shop test <a href="/">Home</a></header></div><main>${colours.map((_, i) => section(i)).join('')}</main>
+<div id="shopify-section-footer" class="shopify-section"><footer style="height:260px;background:#333;color:#fff">Footer links</footer></div>
+<script>const s=document.querySelector('[data-onscreen]');new IntersectionObserver(([e])=>{s.style.background=e.isIntersecting?'${STRIPES}':'#faf7f2'}).observe(s)</script></body></html>`;
+  for (const repair of [false, true]) {
+    const out = path.join(dir, repair ? 'repair-on' : 'repair-off');
+    const r = await capturePage(browser, 'http://shop.test/', { ...DEFAULT_CAPTURE, out, only: 'desktop', host: 'shop.test', lane: 'other', pictureRepair: repair }, new Politeness({ ownSites: ['shop.test'] }));
+    assert.equal(r.status, 'captured', r.reason ?? undefined);
+    assert.equal(r.lines.some((l) => /pictures: 1 block place\(s\) on the page picture filled/.test(l)), repair, `the capture's log, with repair ${repair ? 'on' : 'off'}: ${r.lines.join(' | ')}`);
+    const at = path.join(out, 'shop.test', r.slug);
+    const manifest = JSON.parse(await readFile(path.join(at, 'manifest.json'), 'utf8')) as Manifest;
+    const view = manifest.viewports.desktop as { file: string };
+    const block = manifest.blocks.find((b) => b.viewport === 'desktop' && /Section number 6/.test(b.headline ?? ''))!;
+    const empty = await flat(path.join(at, view.file), block.top * 2, (block.top + block.height) * 2);
+    assert.ok(repair ? empty < 0.2 : empty > 0.8, `with repair ${repair ? 'on' : 'off'}, ${Math.round(empty * 100)}% of the section's place on the page picture is flat`);
   }
 });
