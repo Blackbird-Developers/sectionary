@@ -166,6 +166,14 @@ export function pageTests(o: AbObservation): { test: AbExperiment; page: string 
   });
 }
 
+/** A test of other pages that names none of its own, on the page a person answered with: a template test on a page its template shows on. */
+function askedPageTest(o: AbObservation, e: AbExperiment, answered: string): { test: AbExperiment; page: string } | undefined {
+  const at = askedUrl(answered, plainHost(o.host));
+  if (!at) return undefined;
+  const plan = pagePlan(e, plainHost(o.host), landedOn(o), undefined, at);
+  return 'note' in plan ? undefined : { test: e, page: plan.page };
+}
+
 /** With --pin: a store's live tests whose versions need the tool, which a capture could picture by pinning them (src/ab-pin.ts). */
 export function pinnableTests(o: AbObservation): AbExperiment[] {
   if (o.status !== 'ok' || !o.reading) return [];
@@ -603,7 +611,9 @@ export function planAsked(input: {
     // A test whose versions are other pages (a redirect, a template, a theme) is pictured whole, each version's page
     // with the tool kept off (src/ab-page-versions.ts), on the page it runs on, whatever page the answer gave: the
     // answer says it can be pictured, the test says where (Ben, 14 Dec 2026: craftmix's bundle redirect).
-    const paged = pinned || plain ? undefined : pageTests(o).find((p) => p.test.id === e.id);
+    // A template test whose rules name no page has none of its own: the answer's page, where the template can show on
+    // it (Art, 30 Dec 2026: ten open tests of a product template on every product page).
+    const paged = pinned || plain ? undefined : pageTests(o).find((p) => p.test.id === e.id) ?? askedPageTest(o, e, a.url);
     // The page as the pass planned it, on the site the store's home page landed on, as planCaptures asks for it.
     const url = paged ? paged.page : askedUrl(a.url, host);
     if (!url) {

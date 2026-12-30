@@ -15,7 +15,9 @@
 //
 // A template test is pictured only where the page it runs on can be told: the home page for the home page's template;
 // a page or product template on the page its rules name, such as one of the chosen products whose pages the tests pass
-// finds (src/ab-products.ts, cocofloss's product template, 14 Dec 2026).
+// finds (src/ab-products.ts, cocofloss's product template, 14 Dec 2026). Where its rules name none, only on the page a
+// person answered "Can picture" with on /review/ab, and only when that page is one the template can show on (a product
+// page for a product template): the test says what changes, the person says where (Art, 30 Dec 2026).
 import type { BrowserContext, Page } from 'playwright';
 import { mkdir, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -139,6 +141,18 @@ export function templatePage(rules: AbExperiment['pages'], type: string, host: s
   return null;
 }
 
+/** Whether a template of this kind can show on the page: a product template on /products/<handle>, never the home page. */
+export function templateFits(type: string, page: string): boolean {
+  try {
+    const path = new URL(page).pathname.toLowerCase();
+    if (PRIVATE.test(path)) return false;
+    const under = TEMPLATE_HOME[type];
+    return under ? path.startsWith(`/${under}/`) && path.length > under.length + 2 : path !== '/';
+  } catch {
+    return false;
+  }
+}
+
 /** The page with Shopify's ?view=<template>. */
 const withView = (page: string, view: string) => {
   const u = new URL(page);
@@ -149,9 +163,12 @@ const withView = (page: string, view: string) => {
 /**
  * Whether a test's versions are other pages, and which: the page it runs on and each version's address; or a few
  * words on why not. Two to four versions, one kind of page change, none of prices, shipping or an offer (never shown).
+ *
+ * `at` is the page a person answered "Can picture" with: a template test whose rules name no page is planned there,
+ * when the template can show on it. It changes nothing for any other test.
  */
-export function pagePlan(e: AbExperiment, host: string, also: string[] = [], origin = `https://${host}`): PagePlan | { note: string } {
-  const plan = planOf(e, host, origin.replace(/\/+$/, ''));
+export function pagePlan(e: AbExperiment, host: string, also: string[] = [], origin = `https://${host}`, at: string | null = null): PagePlan | { note: string } {
+  const plan = planOf(e, host, origin.replace(/\/+$/, ''), at);
   if ('note' in plan) return plan;
   // The store's own addresses only: its host, its subdomains (a landing-page site, get.<store>), or where its home page
   // landed when the tests pass read it.
@@ -163,7 +180,7 @@ export function pagePlan(e: AbExperiment, host: string, also: string[] = [], ori
   return away ? { note: `an address on another site (${new URL(away).hostname}) is left alone` } : plan;
 }
 
-function planOf(e: AbExperiment, host: string, origin: string): PagePlan | { note: string } {
+function planOf(e: AbExperiment, host: string, origin: string, at: string | null): PagePlan | { note: string } {
   if (e.preview) return { note: 'a test in preview is never pictured' };
   if (e.variations.length < 2 || e.variations.length > AB_PIN_LIMITS.variations) return { note: `a test with ${e.variations.length} version(s) left alone` };
   const all = e.variations.flatMap((v) => v.changes);
@@ -197,7 +214,8 @@ function planOf(e: AbExperiment, host: string, origin: string): PagePlan | { not
     if (types.size !== 1) return { note: `a test of ${[...types].join(' and ') || 'no'} templates at once is left alone` };
     const type = [...types][0] as string;
     // The home page's template shows on the home page; any other on the pages that use it, where the test's rules name one.
-    const page = type === 'index' ? home : templatePage(e.pages, type, host, origin);
+    const asked = at ? addressOf(at, host, origin) : null;
+    const page = type === 'index' ? home : templatePage(e.pages, type, host, origin) ?? (asked && templateFits(type, asked) ? asked : null);
     if (!page) return { note: `a ${type} template runs on the pages that use it, and the test names none of them` };
     return {
       kind,

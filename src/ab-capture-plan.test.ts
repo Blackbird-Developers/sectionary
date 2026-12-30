@@ -513,3 +513,20 @@ test('asked: the answer, the part clicked and the pictures ride with the test, a
   const lines = judgeCapture(p.asks[0], { status: 'captured', reason: null, blocks: 9, notes: [], shots: [], checks: { p1: 'no-match' } }, new Date(`${DAY}T09:00:00Z`));
   assert.deepEqual([lines[0].answer, lines[0].check], [id, 'no-match']);
 });
+
+test('asked: a template test that names no page is pictured page by page on the answer\'s page, where its template shows', () => {
+  // Art, 30 Dec 2026: a product template on every product page had no page to picture, so its answer went nowhere.
+  const pdp = experiment('t1', { type: 'theme', toolType: 'theme' });
+  pdp.variations[0].changes = [{ kind: 'template', template: 'product', view: null }];
+  pdp.variations[1].changes = [{ kind: 'template', template: 'product', view: 'pdp-v2' }];
+  const o = [observation('shop.test', pdp)];
+  const out = planAsk(o, [answer('t1', { url: 'https://www.shop.test/products/serum?ig-preview=x&igTg=y', answerId: 'a1' })]);
+  assert.deepEqual(urls(out.asks), ['https://shop.test/products/serum t1']);
+  assert.equal(out.asks[0].tests[0].pages, true);
+  assert.equal(out.asks[0].tests[0].pinned, undefined);
+  assert.deepEqual(out.answers, [{ answerId: 'a1', state: 'asked', note: null }]);
+  // On a page the template cannot show on, nowhere: the card asks for a product page.
+  const home = planAsk(o, [answer('t1', { url: 'https://shop.test/', answerId: 'a2' })]);
+  assert.equal(home.asks.length, 0);
+  assert.equal(home.counts.nowhere, 1);
+});

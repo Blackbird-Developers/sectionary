@@ -2,7 +2,7 @@
 // like the live ones of 10 Dec 2026 (a redirect, a theme, a text the store fills in, a test with no changes).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AbReviewError, audienceOf, cleanAnswer, cleanPart, countsOf, isLater, isOnItsWay, jobOf, missedWords, pictureType, runWords, statusOf, deviceNote, ideaOf, inPile, linksOf, lookOf, namesPage, pageChoices, pageOf, pointsAtProducts, reviewList, reviewTest, waitWords, whereOf, type AbJob, type AbRun } from "../lib/ab-review.ts";
+import { AbReviewError, audienceOf, cleanAnswer, cleanPart, countsOf, isLater, isOnItsWay, jobOf, missedWords, pictureType, runWords, statusOf, deviceNote, fitsTemplate, ideaOf, inPile, linksOf, linksOn, lookOf, templateOf, namesPage, pageChoices, pageOf, pointsAtProducts, reviewList, reviewTest, waitWords, whereOf, type AbJob, type AbRun } from "../lib/ab-review.ts";
 import { abTile, AREA_ORDER, AREAS } from "../lib/review-steps.ts";
 import type { AbChange } from "../contracts/ab-tests.ts";
 
@@ -293,4 +293,62 @@ test("the pages offered: the test's own first, then Blimp's, product pages first
   assert.equal(given[0].given, true);
   assert.equal(pageChoices(pages, { page: home, pageGiven: false, productFirst: false }, 2).length, 2);
   assert.deepEqual(pageChoices([], { page: home, pageGiven: false, productFirst: false }), []);
+});
+
+// ---- A template test that names no page (Art, 30 Dec 2026): ten open tests had no version links ----
+
+test("a template test that names no page: its links are made on a page its template shows on", () => {
+  const versions = [v("a", [{ kind: "template", template: "product", view: null }], true), v("b", [{ kind: "template", template: "product", view: "pdp-v2" }])];
+  assert.deepEqual(templateOf({ toolId: "t", versions, rules: [], home }), { type: "product", toolId: "t", views: [null, "pdp-v2"] });
+  assert.deepEqual(templateOf({ toolId: "t", versions, rules: [{ on: "path", match: "starts-with", value: "/products/" }], home })?.type, "product", "a section is no page");
+  assert.equal(templateOf({ toolId: "t", versions, rules: [{ on: "path", match: "equals", value: "/products/serum" }], home }), null, "it names its page: the card links there already");
+  assert.equal(templateOf({ toolId: "t", versions: [v("a", [], true), v("b", [{ kind: "template", template: "index", view: "x" }])], rules: [], home }), null, "the home page's template is on the home page");
+  assert.equal(templateOf({ toolId: "t", versions: [v("a", [], true), v("b", [{ kind: "style" }])], rules: [], home }), null, "not a template test");
+  assert.equal(templateOf({ toolId: "t", versions: [v("a", [{ kind: "price" }], true), v("b", [{ kind: "template", template: "product", view: "x" }])], rules: [], home }), null, "never a price test");
+  assert.equal(templateOf({ toolId: "t", versions: [v("a", [{ kind: "template", template: "product", view: null }], true), v("b", [{ kind: "template", template: "page", view: "x" }])], rules: [], home }), null, "two kinds of template at once");
+
+  assert.equal(fitsTemplate("product", `${home}products/serum`), true);
+  for (const no of [home, `${home}products/`, `${home}products`, `${home}collections/all`, `${home}cart`, "not an address"]) assert.equal(fitsTemplate("product", no), false, no);
+  assert.equal(fitsTemplate("collection", `${home}collections/all`), true);
+  assert.equal(fitsTemplate("article", `${home}blogs/news/hello`), true);
+  assert.equal(fitsTemplate("gift_card", `${home}pages/x`), true, "a kind with no place of its own: any page but the home page");
+  assert.equal(fitsTemplate("gift_card", home), false);
+
+  const row = (tool: string, more: Record<string, unknown> = {}) => reviewTest({
+    id: "1", host: "www.shop.test", origin: "https://www.shop.test", tool, tool_id: "t", name: "PDP layout", type: "theme", pages: [], live: true,
+    variations: [{ id: "a", name: "Control", control: true, share: 50, changes: [{ kind: "template", template: "product", view: null }] }, { id: "b", name: "New", control: false, share: 50, changes: [{ kind: "template", template: "product", view: "pdp-v2" }] }],
+    ...more,
+  });
+  const t = row("intelligems");
+  assert.deepEqual(t.versions.map((x) => x.link), [null, null], "no link of its own");
+  assert.equal(t.template?.type, "product");
+  assert.equal(t.productFirst, true, "the card offers product pages first");
+  assert.equal(t.linkNote, null, "the card says where the links open");
+  assert.equal(t.look, "change", "the reviewer picks the page and says where");
+  assert.deepEqual(linksOn(t, `${home}products/serum`), [`${home}products/serum?ig-preview=t&igTg=a`, `${home}products/serum?ig-preview=t&igTg=b`]);
+  assert.equal(linksOn(t, home), null, "not on the home page");
+  assert.equal(linksOn(t, "javascript:alert(1)"), null);
+  // Another tool has no preview link: Shopify's ?view=.
+  assert.deepEqual(linksOn(row("other"), `${home}products/serum`), [`${home}products/serum`, `${home}products/serum?view=pdp-v2`]);
+  // A finished test never gets a link again.
+  const done = row("intelligems", { live: false });
+  assert.equal(done.template, null);
+  assert.equal(linksOn(done, `${home}products/serum`), null);
+});
+
+test("a page change's preview links carry over to the page the reviewer picks", () => {
+  const t = reviewTest({
+    id: "2", host: "www.shop.test", origin: "https://www.shop.test", tool: "intelligems", tool_id: "t2", name: "Badge", type: "content", pages: [], live: true,
+    variations: [{ id: "a", name: "Control", control: true, share: 50, changes: [] }, { id: "b", name: "Badge", control: false, share: 50, changes: [{ kind: "style" }] }],
+  });
+  assert.deepEqual(t.versions.map((x) => x.link), [`${home}?ig-preview=t2&igTg=a`, `${home}?ig-preview=t2&igTg=b`]);
+  assert.equal(t.template, null);
+  assert.deepEqual(linksOn(t, `${home}products/serum?variant=1`), [`${home}products/serum?variant=1&ig-preview=t2&igTg=a`, `${home}products/serum?variant=1&ig-preview=t2&igTg=b`]);
+  assert.equal(linksOn(t, home), null, "the page its own links open on needs no second set");
+  // A tool without a preview link has none to carry.
+  const other = reviewTest({
+    id: "3", host: "www.shop.test", origin: "https://www.shop.test", tool: "other", tool_id: "t3", name: "Badge", type: "content", pages: [], live: true,
+    variations: [{ id: "a", name: "Control", control: true, share: 50, changes: [] }, { id: "b", name: "Badge", control: false, share: 50, changes: [{ kind: "style" }] }],
+  });
+  assert.equal(linksOn(other, `${home}products/serum`), null);
 });
