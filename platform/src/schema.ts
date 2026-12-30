@@ -434,7 +434,7 @@ export const watchChecks = pgTable("watch_checks", {
   week: date("week").notNull(), state: text("state").notNull().default("queued"), attempts: smallint("attempts").notNull().default(0),
   notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(), leaseUntil: timestamp("lease_until", { withTimezone: true }), leaseId: uuid("lease_id"),
   problem: text("problem"), outcome: text("outcome"), observation: jsonb("observation"), observedAt: timestamp("observed_at", { withTimezone: true }),
-  previousId: uuid("previous_id"), ...timestamps,
+  previousId: uuid("previous_id"), shotKey: text("shot_key"), shotWidth: integer("shot_width"), shotHeight: integer("shot_height"), ...timestamps,
 }, (t) => [uniqueIndex("watch_checks_profile_id_week_key").on(t.profileId, t.week), index("watch_checks_open_idx").on(t.notBefore).where(sql`state IN ('queued', 'running')`),
   index("watch_checks_review_idx").on(t.createdAt).where(sql`state = 'in-review'`)]);
 
@@ -442,7 +442,7 @@ export const watchFindings = pgTable("watch_findings", {
   id: uuid("id").primaryKey().defaultRandom(), checkId: uuid("check_id").notNull().references(() => watchChecks.id, { onDelete: "cascade" }),
   eventKey: text("event_key").notNull(), kind: text("kind").notNull(), beforeText: text("before_text"), afterText: text("after_text"), fact: text("fact").notNull(),
   interpretation: text("interpretation"), draftedBy: text("drafted_by").notNull().default("rules"), state: text("state").notNull().default("draft"),
-  correctedAt: timestamp("corrected_at", { withTimezone: true }), ...timestamps,
+  correctedAt: timestamp("corrected_at", { withTimezone: true }), beforeSection: smallint("before_section"), afterSection: smallint("after_section"), ...timestamps,
 }, (t) => [uniqueIndex("watch_findings_check_id_event_key_key").on(t.checkId, t.eventKey)]);
 
 export const watchReviews = pgTable("watch_reviews", {

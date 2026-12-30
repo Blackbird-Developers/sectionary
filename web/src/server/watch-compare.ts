@@ -11,7 +11,11 @@ import { createHash } from "node:crypto";
 import type { WatchFindingKind } from "../contracts/api.ts";
 
 /** One section of the page, top to bottom. */
-export type SeenSection = { type: string; headline: string | null; text: string; button: string | null };
+export type SeenSection = {
+  type: string; headline: string | null; text: string; button: string | null;
+  /** Where the section sits on the check's picture, when it has one (watch-capture/2). Never compared. */
+  box?: { top: number; height: number };
+};
 /** What a check saw. Two are compared only when the address, market, viewport and settings version agree. */
 export type Observation = {
   url: string;
@@ -20,8 +24,18 @@ export type Observation = {
   settingsVersion: number;
   observedAt: string;
   sections: SeenSection[];
+  /** The picture of the page, when one was taken. The weekly job keeps it beside the check, not in the stored observation. */
+  shot?: { key: string; width: number; height: number };
 };
-export type DraftFinding = { key: string; kind: WatchFindingKind; before: string | null; after: string | null; fact: string; interpretation: string };
+/**
+ * `beforeSection` and `afterSection`: which section the change is about on each page, as its place in that
+ * observation's `sections` (from 0), or null where that page has no such section. They say where to look on the two
+ * pictures. They come from the words alone, and are no part of what makes two findings the same one (`key`).
+ */
+export type DraftFinding = {
+  key: string; kind: WatchFindingKind; before: string | null; after: string | null; fact: string; interpretation: string;
+  beforeSection: number | null; afterSection: number | null;
+};
 export type Comparison =
   | { outcome: "baseline"; findings: [] }
   | { outcome: "unchanged"; findings: [] }
@@ -49,11 +63,11 @@ const isGrid = (s: SeenSection) => GRID_TYPE.test(s.type) || (s.text.match(PRICE
 
 /** A public offer in words, from a short strip or a banner. Delivery and returns terms are left out. */
 const OFFER = /[^.!?|•·\n]*\b(?:\d{1,2}\s?% off|save (?:up to )?[£€$]?\d+%?|free (?:gift|box|trial|month|sample)|first (?:box|order|month)[^.!?|•·\n]{0,20} free|buy one get one|half price)\b[^.!?|•·\n]*/i;
-const offerOf = (sections: SeenSection[]) => {
-  for (const s of sections) {
+const offerIn = (sections: SeenSection[]): { words: string; at: number } | null => {
+  for (const [at, s] of sections.entries()) {
     if (isConsent(s) || isGrid(s) || PERSONAL.test(s.text)) continue;
     const found = shown(s.text).match(OFFER)?.[0].trim();
-    if (found && found.length <= 160) return found;
+    if (found && found.length <= 160) return { words: found, at };
   }
   return null;
 };
@@ -67,9 +81,11 @@ function alike(a: string, b: string): number {
   return both / (x.size + y.size - both);
 }
 
-type Row = SeenSection & { said: string; head: string; grid: boolean };
+/** `at`: the section's place in the observation, before anything was left out. */
+type Row = SeenSection & { said: string; head: string; grid: boolean; at: number };
 const contentOf = (o: Observation): Row[] =>
   o.sections
+    .map((s, at) => ({ ...s, at }))
     .filter((s) => !isConsent(s) && !isFurniture(s) && !PERSONAL.test(s.text))
     .map((s) => ({ ...s, said: plain(s.text), head: plain(s.headline), grid: isGrid(s) }))
     .filter((s) => s.said || s.head);
@@ -110,9 +126,9 @@ const WHY: Record<WatchFindingKind, string> = {
   "section-removed": "The page no longer says this on the home page. It may have moved to another page.",
 };
 
-const draft = (kind: WatchFindingKind, before: string | null, after: string | null, fact: string): DraftFinding => ({
+const draft = (kind: WatchFindingKind, before: string | null, after: string | null, fact: string, beforeSection: number | null, afterSection: number | null): DraftFinding => ({
   key: `${kind}:${createHash("sha256").update(JSON.stringify([plain(before), plain(after)])).digest("hex").slice(0, 24)}`,
-  kind, before, after, fact, interpretation: WHY[kind],
+  kind, before, after, fact, interpretation: WHY[kind], beforeSection, afterSection,
 });
 
 const samePage = (a: string, b: string) => {
@@ -152,14 +168,15 @@ export function compareChecks(before: Observation | null, after: Observation): C
     const other = rotated(oldLead, partner);
     if (!other && partner.head && partner.head !== oldLead.head) {
       const a = clip(shown(oldLead.headline)), b = clip(shown(partner.headline));
-      findings.push(draft("headline", a, b, `The main headline changed from “${a}” to “${b}”.`));
+      findings.push(draft("headline", a, b, `The main headline changed from “${a}” to “${b}”.`, oldLead.at, partner.at));
     }
     const a = shown(oldLead.button), b = shown(partner.button);
-    if (!other && a && b && plain(a) !== plain(b)) findings.push(draft("button", a, b, `The main button changed from “${a}” to “${b}”.`));
+    if (!other && a && b && plain(a) !== plain(b)) findings.push(draft("button", a, b, `The main button changed from “${a}” to “${b}”.`, oldLead.at, partner.at));
   }
 
   // The offer, read from the strips at the top and the banners, menus included. The headline may be the offer: told once.
-  const a = offerOf(before.sections), b = offerOf(after.sections);
+  const offerWas = offerIn(before.sections), offerIs = offerIn(after.sections);
+  const a = offerWas?.words ?? null, b = offerIs?.words ?? null;
   const inHeadline = (s: string | null) => Boolean(s) && findings.some((f) => f.kind === "headline" && [f.before, f.after].some((h) => plain(h).includes(plain(s)) || plain(s).includes(plain(h))));
   // Still somewhere on the page: another strip is merely shown first.
   const still = a && after.sections.some((s) => saysApartFrom(plain(s.text), plain(b), plain(a)));
@@ -167,7 +184,8 @@ export function compareChecks(before: Observation | null, after: Observation): C
   if (plain(a) !== plain(b) && !still && !already && !inHeadline(a) && !inHeadline(b)) {
     const x = a && clip(a), y = b && clip(b);
     findings.push(draft("offer", x, y,
-      x && y ? `The offer on the page changed from “${x}” to “${y}”.` : y ? `The page now shows an offer: “${y}”.` : `The offer “${x}” is no longer on the page.`));
+      x && y ? `The offer on the page changed from “${x}” to “${y}”.` : y ? `The page now shows an offer: “${y}”.` : `The offer “${x}” is no longer on the page.`,
+      offerWas?.at ?? null, offerIs?.at ?? null));
   }
 
   const inOffer = (head: string) => findings.some((f) => f.kind === "offer" && plain(f.after).includes(head));
@@ -176,17 +194,17 @@ export function compareChecks(before: Observation | null, after: Observation): C
     if (told.has(was) || was.grid || is.grid || !was.head || !is.head || was.head === is.head || rotated(was, is)) continue;
     const x = clip(shown(was.headline)), y = clip(shown(is.headline));
     if (saysOffer(is) && inOffer(is.head)) continue;
-    findings.push(draft("section-changed", x, y, `The section “${x}” now says “${y}”.`));
+    findings.push(draft("section-changed", x, y, `The section “${x}” now says “${y}”.`, was.at, is.at));
   }
   for (const s of now) {
     if (matched.has(s) || told.has(s) || !worthSaying(s) || saysOffer(s)) continue;
     const h = clip(shown(s.headline));
-    findings.push(draft("section-added", null, h, `A new section appeared: “${h}”.`));
+    findings.push(draft("section-added", null, h, `A new section appeared: “${h}”.`, null, s.at));
   }
   for (const s of then) {
     if (pairs.has(s) || told.has(s) || !worthSaying(s) || saysOffer(s)) continue;
     const h = clip(shown(s.headline));
-    findings.push(draft("section-removed", h, null, `The section “${h}” is no longer on the page.`));
+    findings.push(draft("section-removed", h, null, `The section “${h}” is no longer on the page.`, s.at, null));
   }
 
   if (findings.length > MOST) return no("too-different");

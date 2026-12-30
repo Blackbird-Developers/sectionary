@@ -4,7 +4,9 @@
 process.env.CRAWLER_ALLOW_PRIVATE = '1';
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import sharp from 'sharp';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
@@ -84,7 +86,7 @@ after(async () => {
   await new Promise((r) => other?.close(r));
 });
 
-const look = (p: string, more: { timeoutMs?: number; market?: string } = {}) =>
+const look = (p: string, more: { timeoutMs?: number; market?: string; shot?: { key: string; path: string } } = {}) =>
   watchLook(browser, polite, { url: `${S}${p}`, market: 'IE', viewport: 'desktop', settingsVersion: 1, workerMarket: 'IE', simulated: true, ...more });
 const lead = (c: WatchCaptureComplete) => c.sections.find((s) => s.headline)!;
 const failed = (c: WatchCapture) => (c.outcome === 'failed' ? c : assert.fail(`expected a failure, got ${JSON.stringify(c).slice(0, 300)}`));
@@ -293,4 +295,46 @@ test('helpers: same store, served market, sanitised words', () => {
   assert.deepEqual(servedMarket('IE', 'https://brand.com/', { picker: null, currency: null }), { served: null, servedFrom: 'none' });
   assert.equal(sanitise('Write to anna@example.com or call +353 87 123 4567 for 20% off'), 'Write to [email] or call [phone] for 20% off');
   assert.equal(sanitise('Save EUR 13.50 on 2 bags'), 'Save EUR 13.50 on 2 bags');
+});
+
+test('asked for the picture, a complete look writes one JPEG and says where each section sits on it', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'watch-shot-'));
+  try {
+    homeVersion = 'home.html';
+    const file = path.join(dir, 'desktop.jpg');
+    const c = complete(await look('/', { shot: { key: 'watch/test-profile/2026-12-21/desktop.jpg', path: file } }));
+    assert.equal(c.contract, 'watch-capture/2');
+    assert.ok(c.shot, 'the capture names its picture');
+    assert.equal(c.shot.key, 'watch/test-profile/2026-12-21/desktop.jpg');
+    const meta = await sharp(file).metadata();
+    assert.equal(meta.format, 'jpeg');
+    assert.deepEqual([meta.width, meta.height], [c.shot.width, c.shot.height], 'the size said is the size of the file');
+    assert.equal(c.shot.width, 2880, 'the desktop screen at the sharpness the library uses');
+    const boxes = c.sections.map((s) => s.box);
+    assert.ok(boxes.every(Boolean), 'every section of this page is on the picture');
+    for (const b of boxes) assert.ok(b!.top >= 0 && b!.height > 0 && b!.top + b!.height <= c.shot.height, 'each box lies on the picture');
+    assert.deepEqual(boxes.map((b) => b!.top), boxes.map((b) => b!.top).sort((x, y) => x - y), 'top to bottom, as the sections are');
+    assert.ok(readWatchCapture(c).ok);
+    const seen = watchObservation(c);
+    assert.ok(seen.compare && seen.observation.shot?.key === c.shot.key, 'the picture goes on to the weekly job');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('not asked for the picture, a look takes none', async () => {
+  homeVersion = 'home.html';
+  const c = complete(await look('/'));
+  assert.equal(c.shot, undefined);
+  assert.ok(c.sections.every((s) => s.box === undefined));
+});
+
+test('a look that did not work leaves no picture behind', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'watch-shot-'));
+  try {
+    for (const p of ['/go-blocked', '/password', '/gone', '/no-headings']) {
+      const file = path.join(dir, 'desktop.jpg');
+      const c = failed(await look(p, { shot: { key: 'watch/test-profile/2026-12-21/desktop.jpg', path: file } }));
+      assert.equal('shot' in c, false, `${p}: a failed capture names no picture`);
+      assert.equal(existsSync(file), false, `${p}: no file was written`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

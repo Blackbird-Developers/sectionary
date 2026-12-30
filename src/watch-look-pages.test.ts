@@ -21,7 +21,7 @@ test('ten platforms, each with an edited copy and a no-change copy, are labelled
 });
 
 test('a finding agrees with a label only by kind and by the words it names', () => {
-  const f = (kind: 'headline' | 'offer', before: string | null, after: string | null) => ({ key: kind, kind, before, after, fact: '', interpretation: '' });
+  const f = (kind: 'headline' | 'offer', before: string | null, after: string | null) => ({ key: kind, kind, before, after, fact: '', interpretation: '', beforeSection: null, afterSection: null });
   const truth = [{ kind: 'offer' as const, before: null, after: '25% off' }];
   assert.deepEqual(agree(truth, [f('offer', null, 'Winter sale: 25% OFF all throws')]).missed, []);
   assert.equal(agree(truth, [f('offer', 'Free delivery', '25% off')]).missed.length, 1, 'an offer that replaced one is not a new offer');

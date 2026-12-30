@@ -850,11 +850,14 @@ Staff's view of the stores that were asked for (migration 0066): `GET /api/revie
 customer, or the reopening of a declined store) answer `WatchRequestQueue`: one row a storefront, how many accounts
 wait and never who. A 404 to anyone who is not staff, and until `WATCH_REVIEW` and `WATCH_REQUESTS` are both `on`.
 
-### What the crawler hands to Watch (proposed, contract `watch-capture/1`)
+### What the crawler hands to Watch (proposed, contract `watch-capture/2`)
 
 One weekly look at one store's home page, in `web/src/contracts/watch-capture.ts`. Lane A writes it, Lane B's weekly
 job reads it; Lane C sees only what the job makes of it. The four samples in `fixtures/watch/capture/` are made up and
 marked `"simulated": true`. `npm --prefix platform run watch:samples` prints what the job would do with each.
+
+Version 2 adds the picture and nothing else. A reader accepts `watch-capture/1` too: it is version 2 without `shot`
+and `box`, and may carry neither.
 
 | Field | Meaning |
 |---|---|
@@ -866,6 +869,8 @@ marked `"simulated": true`. `npm --prefix platform run watch:samples` prints wha
 | `httpStatus` | The final HTTP status, or null when no answer came. A complete capture always has one, and it is 2xx. |
 | `outcome: "complete"` + `sections` | The page in order, top to bottom: `type`, `headline`, `text`, `button` (the button's words), the same shape as `SeenSection` in `watch-compare.ts`. Never empty, and at least one section has a heading. |
 | `sectionsCut` | On a complete capture only, and only ever `true`: the page had more sections than a look keeps (the first 40, top to bottom), so `sections` stops before the page does. Left out when every section was kept. `watchObservation()` carries it to the observation, so the comparison can tell a section pushed past the cut from one taken away (BLIMP-70). Additive: every capture valid before is valid still, so the contract stays `watch-capture/1`. |
+| `shot` (version 2) | On a complete capture only, and optional: the one picture taken of the page, as `{ key, width, height }`. `key` is where the JPEG is kept in Watch's private storage (`watch/<profile>/<week>/<check>-<attempt>.jpg`), never an address; width and height are the picture's own pixels, at most 65,000 tall. Left out when no picture was asked for or it could not be taken: the look is still complete. A failed capture never has one. |
+| `sections[].box` (version 2) | Where the section sits on `shot`: `{ top, height }` in the picture's pixels. Only when the capture has a `shot`, and left out for a section the picture does not show. Never on `seen`. Pictures are never compared with each other: only the words are. |
 | `outcome: "failed"` + `failure`, `retry`, `detail`, `seen` | Why it did not work, in one word; whether trying again this week may help; what happened, for staff only; and for `partial` and `other-market` what did load, for staff to look at. A failed capture has no `sections`, so it cannot be read as a page. |
 
 Why a look is skipped, whether it is tried again this week, and the word an account is told once the store is published

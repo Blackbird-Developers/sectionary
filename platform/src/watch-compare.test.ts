@@ -116,3 +116,28 @@ test("a page with no heading cannot be called unchanged", () => {
   assert.equal(compareChecks(null, seen(bare)).outcome, "not-comparable");
   assert.equal(compareChecks(seen(bare), seen(bare)).outcome, "not-comparable");
 });
+
+test("each change says which section of each page it is about, counted in the page as it was read", () => {
+  const at = (c: ReturnType<typeof compareChecks>) => c.findings.map((f) => [f.kind, f.beforeSection, f.afterSection]);
+  // The cookie notice is left out of the comparison and still counts as a place on the page.
+  const cookies = s("unknown", null, "We use cookies to make the site work. Accept all Reject");
+  const hero = s("hero", "Coffee that fits your week", "Roasted in small batches and sent to your door on the day you choose.", "Build your plan");
+  assert.deepEqual(at(compareChecks(seen(PAGE), seen([cookies, ...swap(HERO, hero)]))), [["headline", 1, 2], ["button", 1, 2]]);
+  const banner = s("unknown", "Meet the winter roast", "A darker blend for cold mornings, here until the end of February only.", "Try it");
+  assert.deepEqual(at(compareChecks(seen(PAGE), seen([HEADER, banner, ...PAGE.slice(1)]))), [["section-added", null, 1]]);
+  assert.deepEqual(at(compareChecks(seen(PAGE), seen(PAGE.filter((x) => x !== REVIEWS)))), [["section-removed", 4, null]]);
+  const how = s("unknown", "Three steps to better mornings", "Pick a roast, pick a day, change or cancel whenever you like from your account.");
+  assert.deepEqual(at(compareChecks(seen(PAGE), seen(swap(HOW, how)))), [["section-changed", 2, 2]]);
+  const strip = s("announcement", null, "20% off your first box");
+  assert.deepEqual(at(compareChecks(seen(PAGE), seen([strip, ...PAGE]))), [["offer", null, 0]]);
+  assert.deepEqual(at(compareChecks(seen([strip, ...PAGE]), seen(PAGE))), [["offer", 0, null]]);
+});
+
+test("where a section sits on the picture, and the picture itself, change nothing about what counts as a change", () => {
+  const boxed = PAGE.map((x, i) => ({ ...x, box: { top: i * 700, height: 700 } }));
+  const moved = PAGE.map((x, i) => ({ ...x, box: { top: i * 900 + 40, height: 900 } }));
+  const a = seen(boxed, { shot: { key: "watch/p/2026-11-30/a-1.jpg", width: 2880, height: 4900 } });
+  const b = seen(moved, { shot: { key: "watch/p/2026-12-07/b-1.jpg", width: 2880, height: 6340 } });
+  assert.equal(compareChecks(a, b).outcome, "unchanged");
+  assert.equal(compareChecks(seen(PAGE), b).outcome, "unchanged", "a week with a picture after one without");
+});

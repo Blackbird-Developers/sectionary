@@ -516,17 +516,42 @@ and B watched it that Monday. The week of 7 December read the button version ("T
 knits” to “Find your jumper”."). The publishing run at 7 December 00:00 made 2 quiet issues ("Checked. Nothing material
 changed."), and the one at 14 December 00:00 made 2 issues, each with that one change.
 
-## Going live needs migrations 0060 to 0071 first
+## The weekly picture
 
-The web app refuses to serve until every migration in its build is applied, so apply all twelve before the merge.
+Decided 26 December 2026: Watch keeps one picture of the page with each weekly check, so the history can show before
+and after as pages. Built so far is taking and keeping it; nothing shows a picture yet.
+
+- **Taken by the look** (`src/watch-look.ts`, `WatchAsk.shot`), last, and only when the look is complete: one JPEG of
+  the whole page from its top, as the library takes its own (floating things hidden, people blurred, moving parts
+  still). The capture names it (`shot`) and says where each section sits on it (`sections[].box`). A look that did
+  not work leaves no picture, and a picture that could not be taken does not fail the look.
+- **Kept beside the check** (migration 0072): `watch_checks.shot_key`, `shot_width`, `shot_height`. Only a check
+  waiting for review or approved can have one. The key is `watch/<profile>/<week>/<check>-<attempt>.jpg`, written once
+  and never reused. It is a place in Watch's private storage, never an address, and never the library's public bucket.
+- **Never compared.** Changes come from the words alone, as before. Each change now also says which section of each
+  page it is about (`watch_findings.before_section`, `after_section`), which is where to look on the two pictures.
+- **Deleted** when a person rejects the check (in the same statement), when the check or its profile is deleted, when
+  the store's removal is approved, and when it is older than the 26 weeks the history shows. A profile's last approved
+  check keeps its picture however old, and so does the check a kept week was compared with. The database lists the
+  key (`watch_shot_removals`) and the weekly job removes the file, then the row (`platform/src/watch-shots.ts`); a file
+  that could not be removed stays listed and is tried again.
+
+Not built: a private bucket (the only store is a folder on this computer, `npm run watch-run -- --shots FOLDER`, as
+the weekly job only reads made-up pages), the app route that hands a picture to an account that watches the store, and
+the page that shows it. Still to decide: whether 26 weeks is the right time to keep them.
+
+## Going live needs migrations 0060 to 0072 first
+
+The web app refuses to serve until every migration in its build is applied, so apply all thirteen before the merge.
 
 ## Going back
 
-Roll the code back first, then run `platform/rollback/watch-0060-0071.sql`. It drops the seventeen `watch_*` tables, the
-functions, both triggers and `users.watch_pilot`, and takes the twelve files out of the migration ledger so a later release
+Roll the code back first, then run `platform/rollback/watch-0060-0072.sql`. It drops the eighteen `watch_*` tables, the
+functions, the four triggers and `users.watch_pilot`, and takes the thirteen files out of the migration ledger so a later release
 runs them again. It loses every Watch row and who was invited, and nothing else: the block list itself is two files
-and is not touched. `npm run test:pg` proves it: after the script, a database that held Watch rows has the schema from
-before 0060, and the twelve files apply again.
+and is not touched. The pictures are files in Watch's private storage, which the script cannot reach: empty the
+`watch/` prefix by hand. `npm run test:pg` proves it: after the script, a database that held Watch rows has the schema from
+before 0060, and the thirteen files apply again.
 
 ## Not built yet
 

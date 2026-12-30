@@ -7,7 +7,7 @@ store's home page as a weekly check would read it: `url`, `observedAt` and
 `npm run watch:demo` (web).
 
 `capture/` holds one made-up example of each kind of look the crawler hands to
-Watch (contract `watch-capture/1`, `web/src/contracts/watch-capture.ts`): a
+Watch (contract `watch-capture/2`, `web/src/contracts/watch-capture.ts`): a
 page that loaded in full, a store that refused us, a page that loaded only in
 part, and a page the store served for another market. All four are marked
 `"simulated": true`. Only the first may be compared; the comparison is against

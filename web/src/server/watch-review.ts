@@ -25,8 +25,8 @@ export async function compareWithLast(tx: postgres.TransactionSql, profileId: st
   const result = compareChecks((last?.observation as Observation | undefined) ?? null, seen);
   await tx`DELETE FROM watch_findings WHERE check_id = ${checkId} AND state = 'draft'`;
   for (const f of result.findings) {
-    await tx`INSERT INTO watch_findings (check_id, event_key, kind, before_text, after_text, fact, interpretation)
-      VALUES (${checkId}, ${f.key}, ${f.kind}, ${f.before}, ${f.after}, ${f.fact}, ${f.interpretation}) ON CONFLICT (check_id, event_key) DO NOTHING`;
+    await tx`INSERT INTO watch_findings (check_id, event_key, kind, before_text, after_text, fact, interpretation, before_section, after_section)
+      VALUES (${checkId}, ${f.key}, ${f.kind}, ${f.before}, ${f.after}, ${f.fact}, ${f.interpretation}, ${f.beforeSection}, ${f.afterSection}) ON CONFLICT (check_id, event_key) DO NOTHING`;
   }
   await tx`UPDATE watch_checks SET outcome = ${result.outcome}, problem = ${result.outcome === "not-comparable" ? result.problem : null}, previous_id = ${last?.id ?? null}, updated_at = now()
     WHERE id = ${checkId}`;

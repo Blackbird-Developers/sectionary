@@ -1,22 +1,30 @@
 -- Going back from Competitor Watch: undoes migrations 0060_watch, 0061_watch_review, 0062_watch_pilot,
 -- 0063_watch_cutoff, 0064_watch_removal, 0065_watch_admission, 0066_watch_requests, 0067_watch_unavailable,
 -- 0068_watch_removal_approved, 0069_watch_goal_history,
--- 0070_watch_export_and_overlap and 0071_watch_examples.
+-- 0070_watch_export_and_overlap, 0071_watch_examples and 0072_watch_shots.
 --
 -- When: only after the code that uses them is rolled back. The web app refuses to serve when a migration of its build
 -- is missing, and the account export calls watch_data(): run this under code that still has Watch and the app stops.
 -- What it loses: every Watch row (profiles, checks, findings, reviews, selections and their history, frozen weekly
 -- lists, issues, answers, the record of admissions, what was asked for, the database's copy of the block list, the
--- reviewed examples and the stores' categories) and who
--- was invited to the pilot. The block list itself is two files (config/) and is not touched. Nothing else: the twelve
+-- reviewed examples, the stores' categories and the list of pictures still to delete) and who
+-- was invited to the pilot. The block list itself is two files (config/) and is not touched. The pictures themselves are files in
+-- Watch's private storage, which this script cannot reach: empty the watch/ prefix by hand. Nothing else: the thirteen
 -- migrations changed no other table
 -- but for users.watch_pilot and a trigger on takedown_requests, which holds no data.
 -- It is one transaction, and it fails as a whole if anything outside Watch has come to depend on these (no CASCADE).
 -- Proven by npm run test:pg (migrations.pg.test.ts): the schema afterwards is the one from before 0060.
 --
---   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f platform/rollback/watch-0060-0071.sql
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f platform/rollback/watch-0060-0072.sql
 
 BEGIN;
+
+-- 0072 (the columns it put on watch_checks and watch_findings go with those tables, below)
+DROP TRIGGER watch_shot_gone ON watch_checks;
+DROP TRIGGER watch_shot_drop ON watch_checks;
+DROP FUNCTION watch_shot_gone();
+DROP FUNCTION watch_shot_drop();
+DROP TABLE watch_shot_removals;
 
 -- 0071
 DROP TABLE watch_examples, watch_store_categories;
@@ -63,7 +71,7 @@ DROP FUNCTION watch_data(uuid);
 DROP TABLE watch_feedback, watch_issue_stores, watch_issues, watch_selections, watch_reviews, watch_findings, watch_checks, watch_profiles;
 DROP FUNCTION watch_allowed(uuid);
 
--- So a later release runs the twelve files again.
-DELETE FROM sectionary_migrations WHERE name IN ('0060_watch.sql', '0061_watch_review.sql', '0062_watch_pilot.sql', '0063_watch_cutoff.sql', '0064_watch_removal.sql', '0065_watch_admission.sql', '0066_watch_requests.sql', '0067_watch_unavailable.sql', '0068_watch_removal_approved.sql', '0069_watch_goal_history.sql', '0070_watch_export_and_overlap.sql', '0071_watch_examples.sql');
+-- So a later release runs the thirteen files again.
+DELETE FROM sectionary_migrations WHERE name IN ('0060_watch.sql', '0061_watch_review.sql', '0062_watch_pilot.sql', '0063_watch_cutoff.sql', '0064_watch_removal.sql', '0065_watch_admission.sql', '0066_watch_requests.sql', '0067_watch_unavailable.sql', '0068_watch_removal_approved.sql', '0069_watch_goal_history.sql', '0070_watch_export_and_overlap.sql', '0071_watch_examples.sql', '0072_watch_shots.sql');
 
 COMMIT;

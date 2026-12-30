@@ -1,4 +1,4 @@
-// What the crawler hands to Competitor Watch for one weekly look at one store's home page (contract "watch-capture/1").
+// What the crawler hands to Competitor Watch for one weekly look at one store's home page (contract "watch-capture/2").
 //
 // Written by Lane A (the Watch capture entry point, BLIMP-67), read by Lane B (the weekly job, platform/src/watch-run.ts)
 // and shown by Lane C only through what Lane B makes of it. Samples: fixtures/watch/capture/.
@@ -17,8 +17,29 @@
 // problem sentences (web/src/lib/watch.ts, PROBLEM) are never given as the reason for one: only staff decline a
 // request, with a reason written for the person who asked. Once a store is published, an account is told the problem
 // word of a week that was missed.
+//
+// Version 2 adds the picture, and nothing else: a complete capture may name the one picture taken of the page (`shot`),
+// and each of its sections may say where it sits on that picture (`box`). Both are optional, so a version 1 capture
+// read as version 2 means the same; a version 1 capture never has either. The words are still what is compared. The
+// picture is only shown beside them, and pictures are never compared with each other: a carousel or a timer differs
+// every week. A failed capture never has a picture, so a week that was missed can never show one as its own.
 
-export const WATCH_CAPTURE_CONTRACT = "watch-capture/1";
+export const WATCH_CAPTURE_CONTRACT = "watch-capture/2";
+/** The versions a reader accepts. Version 1 is version 2 without the picture. */
+export const WATCH_CAPTURE_CONTRACTS = ["watch-capture/1", "watch-capture/2"] as const;
+export type WatchCaptureContract = (typeof WATCH_CAPTURE_CONTRACTS)[number];
+
+/** Where a section sits on the capture's picture, in the picture's own pixels from its top. */
+export type WatchCaptureBox = { top: number; height: number };
+
+/**
+ * The one picture of the page, as it settled and from its top: a JPEG, `width` by `height` pixels. `key` is where it is
+ * kept in Watch's private storage ("watch/<profile>/<week>/desktop.jpg"), never an address: nothing may link to it
+ * directly, and only the app hands it out, to an account that watches the store, for a check a person approved.
+ */
+export type WatchCaptureShot = { key: string; width: number; height: number };
+/** The tallest picture a look keeps: a JPEG cannot be taller than 65,535 pixels. */
+export const WATCH_SHOT_MAX_HEIGHT = 65_000;
 
 /** A country as ISO 3166-1 alpha-2, upper case ("IE", "GB", "US"), as in watch_profiles.market. */
 export type WatchMarket = string;
@@ -58,6 +79,9 @@ export type WatchCaptureSection = {
   text: string;
   /** The words on the section's main button or call to action, or null. */
   button: string | null;
+  /** Where the section sits on the capture's `shot`. Only on a complete capture that has one, and left out for a
+   * section the picture does not show (it folded away, or sits past where the picture was cut). */
+  box?: WatchCaptureBox;
 };
 
 /**
@@ -86,7 +110,7 @@ export type WatchCaptureFailure =
 
 /** What every look records, whatever came of it. */
 type WatchCaptureBase = {
-  contract: typeof WATCH_CAPTURE_CONTRACT;
+  contract: WatchCaptureContract;
   /** The store as listed (lowercase, no www.). */
   host: string;
   /** The address the profile asks for. */
@@ -113,6 +137,9 @@ export type WatchCaptureComplete = WatchCaptureBase & {
    * `sections` stops before the page does: a section missing from a cut look may only have been pushed past the cut.
    * Absent when every section was kept. */
   sectionsCut?: true;
+  /** The picture of the page (version 2). Left out when none was asked for or it could not be taken: the look is
+   * still complete, and that week is shown in words only. */
+  shot?: WatchCaptureShot;
 };
 
 /** A look that did not work, or a page that must not be compared. It has no `sections`, so it cannot be read as one.
@@ -143,6 +170,8 @@ export type WatchCaptureObservation = {
   sections: WatchCaptureSection[];
   /** As on the capture: present, and true, only when the look stopped before the page did. */
   sectionsCut?: true;
+  /** As on the capture. The weekly job keeps it beside the check (watch_checks.shot_*), not inside the observation. */
+  shot?: WatchCaptureShot;
 };
 
 /**
@@ -179,6 +208,9 @@ const RETRY: readonly WatchCaptureFailure[] = ["timeout", "partial", "error"];
 const headed = (s: unknown) => typeof s === "object" && s !== null && typeof (s as { headline?: unknown }).headline === "string"
   && ((s as { headline: string }).headline).trim() !== "";
 const MARKET = /^[A-Z]{2}$/;
+/** A storage key: lower case, folders by "/", no "..", ending in .jpg. Never an address. */
+const SHOT_KEY = /^[a-z0-9](?:[a-z0-9_-]|[./](?![./]))*\.jpg$/;
+const whole = (v: unknown, least: number) => Number.isInteger(v) && (v as number) >= least;
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /**
@@ -194,7 +226,8 @@ export function readWatchCapture(input: unknown): { ok: true; capture: WatchCapt
     if (typeof v !== "string") return false;
     try { return /^https?:$/.test(new URL(v).protocol); } catch { return false; }
   };
-  const sectionsOk = (v: unknown, field: string) => {
+  /** `shot`: the capture's picture when sections may say where they sit on it, null when none may (seen, or no picture). */
+  const sectionsOk = (v: unknown, field: string, shot: { height: number } | null = null) => {
     if (!Array.isArray(v)) return bad(`${field} must be a list`);
     v.forEach((s, i) => {
       if (!obj(s)) return bad(`${field}[${i}] must be an object`);
@@ -202,12 +235,17 @@ export function readWatchCapture(input: unknown): { ok: true; capture: WatchCapt
       if (s.headline !== null && typeof s.headline !== "string") bad(`${field}[${i}].headline must be text or null`);
       if (typeof s.text !== "string") bad(`${field}[${i}].text must be text`);
       if (s.button !== null && typeof s.button !== "string") bad(`${field}[${i}].button must be text or null`);
+      if (s.box !== undefined) {
+        if (!shot) bad(`${field}[${i}].box needs the capture's shot: a place on a picture that is not there`);
+        else if (!obj(s.box) || !whole(s.box.top, 0) || !whole(s.box.height, 1)) bad(`${field}[${i}].box must be { top, height } in whole pixels`);
+        else if ((s.box.top as number) + (s.box.height as number) > shot.height) bad(`${field}[${i}].box must lie on the picture`);
+      }
     });
   };
 
   if (!obj(input)) return { ok: false, errors: ["a capture must be an object"] };
   const c = input;
-  if (c.contract !== WATCH_CAPTURE_CONTRACT) bad(`contract must be "${WATCH_CAPTURE_CONTRACT}"`);
+  if (!WATCH_CAPTURE_CONTRACTS.includes(c.contract as WatchCaptureContract)) bad(`contract must be one of ${WATCH_CAPTURE_CONTRACTS.join(", ")}`);
   if (!str(c.host) || c.host !== String(c.host).toLowerCase() || String(c.host).startsWith("www.")) bad("host must be lowercase, without www.");
   if (!url(c.requestedUrl)) bad("requestedUrl must be an http(s) address");
   if (c.effectiveUrl !== null && !url(c.effectiveUrl)) bad("effectiveUrl must be an http(s) address or null");
@@ -237,7 +275,18 @@ export function readWatchCapture(input: unknown): { ok: true; capture: WatchCapt
     if (c.effectiveUrl === null) bad("a complete capture has an effectiveUrl");
     if (c.httpStatus === null || (c.httpStatus as number) < 200 || (c.httpStatus as number) > 299) bad("a complete capture ended on a 2xx answer");
     if (obj(c.market) && c.market.served !== null && c.market.served !== c.market.requested) bad('a page served for another market is a failed capture ("other-market"), never a complete one');
-    sectionsOk(c.sections, "sections");
+    let shot: { height: number } | null = null;
+    if (c.shot !== undefined) {
+      if (c.contract === "watch-capture/1") bad("a watch-capture/1 capture has no shot");
+      else if (!obj(c.shot)) bad("shot must be { key, width, height }");
+      else {
+        if (typeof c.shot.key !== "string" || c.shot.key.length > 200 || !SHOT_KEY.test(c.shot.key)) bad("shot.key must be a storage key ending in .jpg, never an address");
+        if (!whole(c.shot.width, 1)) bad("shot.width must be a whole number of pixels");
+        if (!whole(c.shot.height, 1) || (c.shot.height as number) > WATCH_SHOT_MAX_HEIGHT) bad(`shot.height must be a whole number of pixels, at most ${WATCH_SHOT_MAX_HEIGHT}`);
+        else shot = { height: c.shot.height as number };
+      }
+    }
+    sectionsOk(c.sections, "sections", shot);
     if (Array.isArray(c.sections)) {
       if (c.sections.length === 0) bad("a complete capture has at least one section: an empty page is a failure, never a quiet week");
       else if (!c.sections.some((s) => obj(s) && typeof s.headline === "string" && s.headline.trim() !== "")) bad("a complete capture has at least one section with a heading");
@@ -246,6 +295,7 @@ export function readWatchCapture(input: unknown): { ok: true; capture: WatchCapt
   } else if (c.outcome === "failed") {
     if ("sections" in c) bad('a failed capture has no sections (what loaded goes in "seen")');
     if ("sectionsCut" in c) bad("only a complete capture says its sections were cut");
+    if ("shot" in c) bad("a failed capture has no shot: a look that did not work never shows a picture");
     if (!FAILURES.includes(c.failure as WatchCaptureFailure)) bad(`failure must be one of ${FAILURES.join(", ")}`);
     else if (c.failure === "partial" && c.retry === false) {
       // Not tried again only when blocks loaded and none has a heading (BLIMP-67): they go in seen, for staff.
@@ -292,6 +342,7 @@ export function watchObservation(capture: WatchCapture):
       observedAt: capture.capturedAt,
       sections: capture.sections,
       ...(capture.sectionsCut ? { sectionsCut: true as const } : {}),
+      ...(capture.shot ? { shot: capture.shot } : {}),
     },
   };
 }
