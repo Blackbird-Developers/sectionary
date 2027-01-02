@@ -9,7 +9,11 @@
 // The versions are laid over each other from the top left, never stretched to fit: a version that adds a row is taller,
 // and stretching would make every part of it differ. Where one is taller or wider than another, the part only one of
 // them has counts as differing. No environment and no network: pictures come in as buffers.
-import sharp from 'sharp';
+//
+// The platform's backfill (platform/src/ab-focus.ts) loads this file too, and only the platform's own packages are
+// installed where its tests run: so sharp is not imported at the top. The crawler's own copy is loaded when needed;
+// the platform hands in its own.
+import type Sharp from 'sharp';
 
 export const FOCUS_LIMITS = {
   /** Pictures are compared on cells this many across the widest picture. */
@@ -103,8 +107,9 @@ export function boxWithin(box: Box, size: Size): Box | null {
  * same width, in any order), in the pictures' own pixels. Null when they look the same, differ nearly everywhere, or
  * cannot be read: each small picture is then made as any other.
  */
-export async function focusOf(pictures: Buffer[], limits = FOCUS_LIMITS): Promise<Box | null> {
+export async function focusOf(pictures: Buffer[], limits = FOCUS_LIMITS, lib?: typeof Sharp): Promise<Box | null> {
   if (pictures.length < 2) return null;
+  const sharp = lib ?? (await import('sharp')).default;
   try {
     const sizes: Size[] = [];
     for (const p of pictures) {

@@ -18,8 +18,8 @@
 import { resolve } from "node:path";
 import { PutObjectCommand, S3Client, type ObjectCannedACL } from "@aws-sdk/client-s3";
 import postgres from "postgres";
-import { focusOf, type Box } from "../../src/ab-focus.ts";
-import { encodeImage } from "../../src/images.ts";
+import sharp from "sharp";
+import { boxWithin, focusOf, type Box } from "../../src/ab-focus.ts";
 import { missingS3Settings, s3ClientConfig } from "../../src/s3-settings.ts";
 
 export type ShotRow = { block_id: string; host: string; tool: string; experiment_tool_id: string; variation_tool_id: string; image_key: string; thumbnail_key: string | null };
@@ -53,6 +53,21 @@ export function skipWhy(g: Group): string | null {
   return null;
 }
 
+// As src/images.ts makes a small picture: 600 wide, never enlarged, WebP at 75. That file is not loaded here, since it
+// needs the crawler's packages, and only the platform's are installed where this runs and is tested.
+const THUMB_WIDTH = 600;
+const THUMB_QUALITY = 75;
+
+/** A version's small picture: `box` of its full picture. */
+export async function thumbOf(picture: Buffer, box: Box): Promise<Buffer> {
+  const m = await sharp(picture, { limitInputPixels: false }).metadata();
+  const part = m.width && m.height ? boxWithin(box, { width: m.width, height: m.height }) : null;
+  if (!part) throw new Error("the part the versions differ in is outside this picture");
+  const width = Math.min(THUMB_WIDTH, part.width);
+  const height = Math.max(1, Math.round((part.height * width) / part.width));
+  return sharp(picture, { limitInputPixels: false }).extract(part).resize(width, height, { fit: "fill" }).webp({ quality: THUMB_QUALITY }).toBuffer();
+}
+
 export type FocusCounts = { groups: number; cut: number; same: number; skipped: number; failed: number; written: number };
 export type FocusOptions = {
   host?: string | null; write: boolean; base: string | null;
@@ -66,15 +81,10 @@ export type FocusOptions = {
 /** One group: the part its versions differ in, and each version's new small picture. Null when there is no such part. */
 export async function cutGroup(g: Group, fetchPicture: FocusOptions["fetchPicture"]): Promise<{ box: Box; thumbs: { shot: ShotRow; body: Buffer }[] } | null> {
   const pictures = await Promise.all(g.shots.map((s) => fetchPicture(s.image_key)));
-  const box = await focusOf(pictures);
+  const box = await focusOf(pictures, undefined, sharp);
   if (!box) return null;
   const thumbs: { shot: ShotRow; body: Buffer }[] = [];
-  for (const [i, shot] of g.shots.entries()) {
-    const encoded = await encodeImage(pictures[i], "version.webp", undefined, "version.webp", box);
-    const thumb = encoded.files.find((f) => f.key.endsWith("_thumb.webp"));
-    if (!thumb) throw new Error("no small picture made");
-    thumbs.push({ shot, body: thumb.body });
-  }
+  for (const [i, shot] of g.shots.entries()) thumbs.push({ shot, body: await thumbOf(pictures[i], box) });
   return { box, thumbs };
 }
 
