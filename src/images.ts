@@ -41,6 +41,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { encode as blurhashEncode } from "blurhash";
 import type { Manifest } from "../web/src/contracts/manifest.js";
+import { boxWithin, focusOf, type Box } from "./ab-focus.js";
 
 /** Largest width or height WebP can encode. */
 export const WEBP_MAX_DIMENSION = 16383;
@@ -87,6 +88,11 @@ export interface ImageRecord {
   /** Bytes of every full-size WebP (one file or all slices). */
   bytes: number;
   thumbnailBytes: number;
+  /**
+   * The part of the source the thumbnail shows, in the source's pixels, when it is not the picture from its top: a
+   * version of an A/B test, cut to where the versions differ (src/ab-focus.ts). Absent otherwise.
+   */
+  thumbnailOf?: Box;
 }
 
 /** A block's clip (block.clip.file, an MP4 next to the block's still), uploaded as it is. */
@@ -159,7 +165,7 @@ export interface Encoded {
  * Everything one source image becomes. Pure: nothing is written or uploaded. `keySource` is the path its keys
  * are made from (the source in its capture's folder, see captureFolder); by default the source itself.
  */
-export async function encodeImage(input: Buffer, source: string, sliceHeight = DEFAULT_SLICE_HEIGHT, keySource = source): Promise<Encoded> {
+export async function encodeImage(input: Buffer, source: string, sliceHeight = DEFAULT_SLICE_HEIGHT, keySource = source, focus: Box | null = null): Promise<Encoded> {
   const meta = await sharp(input, SHARP_INPUT).metadata();
   const width = meta.width ?? 0;
   const height = meta.height ?? 0;
@@ -199,13 +205,16 @@ export async function encodeImage(input: Buffer, source: string, sliceHeight = D
     }
   }
 
-  // Thumbnail: 600 wide (never enlarged), the top of the image when it would be taller than 1200.
-  const thumbWidth = Math.min(THUMB_WIDTH, w);
-  const fullThumbHeight = Math.max(1, Math.round((h * thumbWidth) / w));
+  // Thumbnail: 600 wide (never enlarged), the top of the image when it would be taller than 1200. With `focus`
+  // (the part of a test's versions that differs, in the source's pixels), that part of the image instead.
+  const part = focus ? boxWithin({ left: Math.round(focus.left * scale), top: Math.round(focus.top * scale), width: Math.round(focus.width * scale), height: Math.round(focus.height * scale) }, { width: w, height: h }) : null;
+  const from = part ?? { left: 0, top: 0, width: w, height: h };
+  const thumbWidth = Math.min(THUMB_WIDTH, from.width);
+  const fullThumbHeight = Math.max(1, Math.round((from.height * thumbWidth) / from.width));
   const thumbHeight = Math.min(fullThumbHeight, THUMB_MAX_HEIGHT);
-  const sourceRows = Math.min(h, Math.ceil((thumbHeight * w) / thumbWidth));
+  const sourceRows = Math.min(from.height, Math.ceil((thumbHeight * from.width) / thumbWidth));
   const thumb = await sharp(working, SHARP_INPUT)
-    .extract({ left: 0, top: 0, width: w, height: sourceRows })
+    .extract({ left: from.left, top: from.top, width: from.width, height: sourceRows })
     .resize(thumbWidth, thumbHeight, { fit: "fill" })
     .webp({ quality: THUMB_QUALITY })
     .toBuffer();
@@ -223,6 +232,7 @@ export async function encodeImage(input: Buffer, source: string, sliceHeight = D
       blurhash: await blurhashOf(thumb),
       bytes,
       thumbnailBytes: thumb.length,
+      ...(part && focus ? { thumbnailOf: focus } : {}),
     },
     files,
   };
@@ -266,6 +276,35 @@ export function filesOf(manifest: Manifest): { pictures: string[]; clips: string
 }
 
 /**
+ * Where the versions of each A/B test differ on each block they were pictured on (src/ab-focus.ts), by picture file:
+ * the part every version's small picture is cut to, the same for all versions of one test on one block at one width.
+ * A test with one picture of a block, or whose pictures look the same or differ nearly everywhere, has none. Pictures
+ * of whole pages (abPages: a redirect, another template or theme) are other pages, and stay whole.
+ */
+export async function versionFocus(manifest: Manifest, read: (file: string) => Promise<Buffer>): Promise<Map<string, Box>> {
+  const groups = new Map<string, string[]>();
+  for (const v of manifest.abVersions ?? []) {
+    if (!v.file) continue;
+    const key = [v.tool, v.experimentId, v.viewport, v.ref].join("\n");
+    const files = groups.get(key) ?? [];
+    if (!files.includes(v.file)) files.push(v.file);
+    groups.set(key, files);
+  }
+  const out = new Map<string, Box>();
+  for (const files of groups.values()) {
+    if (files.length < 2) continue;
+    try {
+      const box = await focusOf(await Promise.all(files.map(read)));
+      // A picture in two tests keeps the first test's part.
+      if (box) for (const f of files) if (!out.has(f)) out.set(f, box);
+    } catch {
+      // Unreadable here: the loop below reports the file, and its small picture is made as any other.
+    }
+  }
+  return out;
+}
+
+/**
  * One manifest: every viewport screenshot and block image, encoded and uploaded,
  * then images.json written next to the manifest and uploaded beside the images.
  * An image counts as done only when every one of its files uploaded. Failures
@@ -288,6 +327,7 @@ export async function processManifest(manifestPath: string, root: string, storag
   const folder = captureFolder(manifest.page?.capturedAt);
   const keySourceOf = (path: string) => (folder ? `${rel(dir)}/${folder}/${relative(dir, path).split(sep).join("/")}` : rel(path));
   const { pictures, clips } = filesOf(manifest);
+  const focus = await versionFocus(manifest, (file) => readFile(resolve(dir, file)));
   const page: PageImages = { version: 1, sliceHeight, images: {} };
   let failedHere = 0;
 
@@ -298,7 +338,7 @@ export async function processManifest(manifestPath: string, root: string, storag
     let encoded: Encoded;
     try {
       const input = await readFile(path).catch((e) => { throw Object.assign(new Error(errorText(e)), { stage: "read" as const }); });
-      encoded = await encodeImage(input, source, sliceHeight, keySourceOf(path));
+      encoded = await encodeImage(input, source, sliceHeight, keySourceOf(path), focus.get(ref) ?? null);
     } catch (e) {
       audit.images.failed += 1;
       failedHere += 1;

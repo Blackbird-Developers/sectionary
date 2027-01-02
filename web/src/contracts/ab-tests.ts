@@ -147,10 +147,15 @@ export type AbDescribed = {
   /** Each change: the part of the page and what happens to it. */
   items: AbDescribedItem[];
   /**
-   * Whether any change shows or alters a price, a discount, a shipping cost or an offer. Such a description
-   * is kept but never shown, like the price, shipping and offer tests themselves.
+   * True when the version's only changes alter a price, a discount, a shipping cost or an offer: nothing is
+   * kept of them, and the description is never shown, like the price, shipping and offer tests themselves.
    */
   pricing: boolean;
+  /**
+   * How many changes to a price or an offer were left out of `items` (additive; absent when none). Those are
+   * never kept; the rest of the description is shown. Before 2 Jan 2027 one such change held all of it back.
+   */
+  held?: number;
   /**
    * SHA-256 of what it was written from: the variation's part of the configuration, the test's name and pages,
    * the version names, the prompt's version and the model. A variation is described again when it changes.
