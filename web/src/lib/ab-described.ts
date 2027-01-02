@@ -8,8 +8,9 @@ export const DESCRIBED_LIMITS = { summary: 300, part: 120, change: 300, items: 1
 
 /**
  * The kinds of change (AbChange) the app can only name, such as "Restyles part of the page": a version with one of
- * them is described, and its description stands in for those notes. Text it shows as it is; another theme or template
- * cannot be described, since the configuration holds only its name.
+ * them is described, and its description stands in for those notes. Text it shows as it is, with its description
+ * beside it for where on the page the text is; another theme or template cannot be described, since the configuration
+ * holds only its name.
  */
 export const DESCRIBED_KINDS: ReadonlySet<string> = new Set(["script", "style", "hide", "image", "redirect", "other"]);
 

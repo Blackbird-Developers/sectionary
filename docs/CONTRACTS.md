@@ -522,6 +522,14 @@ AB-08.
   characters). At most two tests, four versions each and two blocks a test
   changes, per page and viewport. `_abVersion` in `src/contract-check.ts`
   keeps the crawler's type a `ManifestAbVersion`.
+- **Their small pictures show where the versions differ** (since 2 Jan 2027).
+  The image pipeline compares the versions of one test on one block and cuts
+  each version's thumbnail to the same part, with room around it
+  (`src/ab-focus.ts`; recorded as `thumbnailOf` in `images.json`). The full
+  picture stays whole. Versions that look the same, or differ nearly
+  everywhere, keep the usual thumbnail. `npm run ab-focus` in `platform/`
+  makes the thumbnails of pictures stored before again, from the full pictures
+  in storage.
 - The image pipeline encodes them like block pictures (WebP, `_thumb.webp`,
   blurhash) and lists them in `images.json`. The importer writes
   `ab_version_shots` (migration 0033), one row per picture, keyed by the
@@ -600,8 +608,9 @@ each import, `npm run ab-describe` (platform) asks Claude what such a version
 of a shown test does: one whose changes include a script, styles, a hidden
 part, a swapped image, a redirect or another change we can only name (`script`,
 `style`, `hide`, `image`, `redirect`, `other`; `DESCRIBED_KINDS` in
-`web/src/lib/ab-described.ts`). A text change is shown as it is, so a version
-that only swaps text is not sent. Claude works from that version's own part of
+`web/src/lib/ab-described.ts`), or a text change (since 2 Jan 2027): its words
+are shown as they are, and the description adds where on the page they are.
+Claude works from that version's own part of
 the configuration the pass already read (its code, styles, text edits and
 redirects), the test's name and pages, and the names the store gave the
 versions. Nothing is visited for it.
@@ -611,8 +620,12 @@ versions. Nothing is visited for it.
   - `summary`: one sentence;
   - `items`: `{ part, change, colors }`, the part of the page in plain words,
     what happens to it, and the colours it sets as `#rrggbb`;
-  - `pricing`: true when any change shows or alters a price, a discount, a
-    shipping cost or an offer;
+  - `pricing`: true when the version's only changes alter a price, a
+    discount, a shipping cost or an offer. Claude marks each such change and
+    none is ever kept; `held` (additive, absent when none) counts those left
+    out of a description that still has other changes to show. Showing a price
+    the store already has, in another place or style, is not such a change.
+    Before 2 Jan 2027 one price anywhere held the whole description back;
   - `hash`, `model`, `at`. `hash` is the SHA-256 of what it was written
     from: the variation's part of the configuration, the test's name and
     pages, the version names, the prompt's version and the model. A version is
@@ -625,8 +638,8 @@ versions. Nothing is visited for it.
 - **What the web app shows.** `ab_tests_shown`'s variations carry `described`
   (migration 0037). `AbVariationShown.described` (additive) is `{ summary,
   items }`, or absent or null in three cases: the version is not described
-  yet; `pricing` is true, held back like price, shipping and offer tests
-  themselves; or nothing is left to show, because Claude could not tell or
+  yet; `pricing` is true (it changes nothing but a price or an offer), held
+  back like price, shipping and offer tests themselves; or nothing is left to show, because Claude could not tell or
   declined, or every line read as code (`cleanDescribed` drops them).
   `summary` can be empty while `items` still show: a summary that reads as
   code is emptied, and the items stay. When a version has one, its sentences

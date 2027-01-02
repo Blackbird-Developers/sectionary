@@ -258,6 +258,38 @@ test("pictures of an A/B test's versions are encoded and listed like block pictu
   assert.deepEqual(Object.keys(local.images).sort(), ["blocks/d-03-hero.jpg", "versions/d-03-0a1b2c3d-1.jpg", "versions/d-03-0a1b2c3d-2.jpg"]);
 });
 
+test("the small pictures of a test's versions show the part of the block where the versions differ", async () => {
+  const { root, manifestPath, page } = await captureDir({ "blocks/d-03-buy.jpg": await plainJpeg(1440, 1600) }, ["blocks/d-03-buy.jpg"], null);
+  await mkdir(join(page, "versions"), { recursive: true });
+  // The same block twice, but for one row, 400 x 60 at (900, 620): green in one version, red in the other.
+  const versionJpeg = async (colour: [number, number, number]) => {
+    const raw = Buffer.alloc(1440 * 1600 * 3, 235);
+    for (let y = 620; y < 680; y++) for (let x = 900; x < 1300; x++) raw.set(colour, (y * 1440 + x) * 3);
+    return sharp(raw, { raw: { width: 1440, height: 1600, channels: 3 } }).jpeg({ quality: 90 }).toBuffer();
+  };
+  await writeFile(join(page, "versions/d-03-0a1b2c3d-1.jpg"), await versionJpeg(GREEN));
+  await writeFile(join(page, "versions/d-03-0a1b2c3d-2.jpg"), await versionJpeg(RED));
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  const version = (variationId: string, file: string) => ({ tool: "intelligems", experimentId: "e1", variationId, viewport: "desktop", ref: "b3", captured: false, file, width: 1440, height: 1600, text: "" });
+  manifest.abVersions = [version("v1", "versions/d-03-0a1b2c3d-1.jpg"), version("v2", "versions/d-03-0a1b2c3d-2.jpg")];
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  const { storage, objects } = memoryStorage();
+  const audit = emptyAudit(DEFAULT_SLICE_HEIGHT);
+  await processManifest(manifestPath, root, storage, audit);
+  assert.deepEqual(audit.failures, []);
+  const local = JSON.parse(await readFile(join(page, "images.json"), "utf8")) as PageImages;
+  const one = local.images["versions/d-03-0a1b2c3d-1.jpg"], two = local.images["versions/d-03-0a1b2c3d-2.jpg"];
+  assert.ok(one.thumbnailOf, "the part is recorded");
+  assert.deepEqual(one.thumbnailOf, two.thumbnailOf, "the same part for every version");
+  assert.ok(one.thumbnailOf!.width < 1440 && one.thumbnailOf!.height < 800, "a part of the block, not all of it");
+  assert.equal(local.images["blocks/d-03-buy.jpg"].thumbnailOf, undefined, "the block's own small picture is as before");
+  // The full pictures stay whole; the small ones show the row, so they are mostly its colour's neighbours, not the whole grey block.
+  assert.deepEqual(await dims(objects.get("shop.com/home/versions/d-03-0a1b2c3d-1.webp")!.body), { format: "webp", width: 1440, height: 1600 });
+  const [r1, g1] = await meanColour(objects.get("shop.com/home/versions/d-03-0a1b2c3d-1_thumb.webp")!.body);
+  const [r2, g2] = await meanColour(objects.get("shop.com/home/versions/d-03-0a1b2c3d-2_thumb.webp")!.body);
+  assert.ok(g1 > r1 + 5 && r2 > g2 + 5, "each small picture shows its version's colour large enough to tell");
+});
+
 test("read, conversion and upload failures are counted and reported, the rest still upload", async () => {
   const { root, manifestPath, page } = await captureDir({
     "blocks/d-00-ok.jpg": await plainJpeg(400, 300),

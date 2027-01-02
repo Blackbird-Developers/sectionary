@@ -10,7 +10,7 @@ import postgres from "postgres";
 import type { AbChange, AbExperiment, AbObservation } from "../../web/src/contracts/ab-tests.ts";
 import { importLines } from "./ab-import.ts";
 import {
-  claudeDescriber, describeVersions, inputHash, needsWords, parseArgs, promptFor, SYSTEM,
+  claudeDescriber, describeVersions, inputHash, needsWords, parseArgs, unpriced, promptFor, SYSTEM,
   type Answer, type Describe, type VersionInput,
 } from "./ab-describe.ts";
 import { startLocalDb, type LocalDb } from "./local-db.ts";
@@ -80,7 +80,7 @@ const asked: VersionInput[] = [];
 const standIn = (answers: Record<string, Partial<Answer>> = {}): Describe => async (input) => {
   asked.push(input);
   const a = answers[input.version.name] ?? {};
-  return { words: a.words ?? { summary: `${input.version.name}, in plain words.`, items: [] }, pricing: a.pricing ?? false, declined: a.declined ?? false, usage: { input: 1000, output: 200 } };
+  return { words: a.words ?? { summary: `${input.version.name}, in plain words.`, items: [] }, pricing: a.pricing ?? false, ...(a.held ? { held: a.held } : {}), declined: a.declined ?? false, usage: { input: 1000, output: 200 } };
 };
 const AT = new Date("2026-12-08T10:00:00.000Z");
 const quiet = () => {};
@@ -104,7 +104,7 @@ test("only versions whose changes say less than what they do need words", () => 
   assert.equal(needsWords([{ kind: "style" }]), true);
   assert.equal(needsWords([{ kind: "hide", selector: null }]), true);
   assert.equal(needsWords([{ kind: "redirect", from: null, to: null }]), true);
-  assert.equal(needsWords([{ kind: "text", from: ["a"], to: ["b"] }]), false, "a text edit is shown as it is");
+  assert.equal(needsWords([{ kind: "text", from: ["a"], to: ["b"] }]), true, "a text edit is shown as it is, and described for where on the page it is");
   assert.equal(needsWords([{ kind: "theme", theme: "1" }]), false, "another theme: the configuration holds only its name");
   assert.equal(needsWords([{ kind: "class", on: "html", className: "x" }]), false, "a class alone: the page's own styles decide, and Claude does not have them");
   assert.equal(needsWords([]), false);
@@ -128,12 +128,12 @@ test("a version with code and styles is described from its own part of the confi
       "No bar": { pricing: true, words: { summary: "The bar announcing 20% off is hidden.", items: [] } },
     }),
   });
-  assert.deepEqual(asked.map((i) => i.version.name).sort(), ["Green sticky button", "No bar"], "the headline's text and the other theme are not sent, nor any control");
+  assert.deepEqual(asked.map((i) => i.version.name).sort(), ["Green sticky button", "Multivitamin", "No bar"], "the other theme is not sent, nor any control");
   assert.equal(counts.versions, 8);
-  assert.equal(counts.needed, 2);
-  assert.equal(counts.described, 2);
+  assert.equal(counts.needed, 3);
+  assert.equal(counts.described, 3);
   assert.equal(counts.pricing, 1);
-  assert.equal(counts.inputTokens, 2000);
+  assert.equal(counts.inputTokens, 3000);
 
   const sticky = asked.find((i) => i.version.name === "Green sticky button")!;
   assert.deepEqual(sticky.scripts, [SCRIPT]);
@@ -155,7 +155,7 @@ test("a version with code and styles is described from its own part of the confi
     pricing: false, hash: inputHash(sticky, "test-model"), model: "test-model", at: AT.toISOString(),
   }, "the colour code leaves the words for the colours; an item naming a selector or an address is dropped");
   assert.match(String(stored!.hash), /^[0-9a-f]{64}$/);
-  assert.equal(await describedOf(VAR.headline), null);
+  assert.equal((await describedOf(VAR.headline))?.summary, "Multivitamin, in plain words.", "a text edit is described too");
   assert.equal(await describedOf(VAR.theme), null);
   assert.equal(await describedOf(VAR.stickyControl), null);
 
@@ -172,20 +172,20 @@ test("a version is sent again only when its part of the configuration changes, o
   assert.deepEqual(await describedOf(VAR.sticky), before, "a pass with the same configuration changes nothing");
   let counts = await describeVersions(sql, { model: "test-model", now: () => AT, log: quiet, describe: standIn() });
   assert.equal(asked.length, 0);
-  assert.equal(counts.current, 2);
+  assert.equal(counts.current, 3);
 
   await importDay(5, STYLES.replace("#1a5e3a", "#d62828"));
   assert.deepEqual(await describedOf(VAR.sticky), before, "the importer never writes described");
   counts = await describeVersions(sql, { model: "test-model", now: () => AT, log: quiet, describe: standIn() });
   assert.deepEqual(asked.map((i) => i.version.name), ["Green sticky button"], "the restyled version only");
   assert.match(asked[0].styles[0], /#d62828/, "from the newest configuration");
-  assert.equal(counts.current, 1);
+  assert.equal(counts.current, 2);
   assert.equal((await describedOf(VAR.sticky))?.summary, "Green sticky button, in plain words.");
 
   asked.length = 0;
   counts = await describeVersions(sql, { model: "test-model", now: () => AT, log: quiet, again: true, limit: 1, describe: standIn() });
   assert.equal(asked.length, 1, "--again sends what is current, within --limit");
-  assert.equal(counts.waiting, 1);
+  assert.equal(counts.waiting, 2);
 });
 
 test("one Claude declines or cannot tell is kept empty, shows nothing, and is not sent again", async () => {
@@ -199,16 +199,16 @@ test("one Claude declines or cannot tell is kept empty, shows nothing, and is no
   asked.length = 0;
   const counts = await describeVersions(sql, { model: "test-model", now: () => AT, log: quiet, describe: standIn() });
   assert.equal(asked.length, 0);
-  assert.equal(counts.current, 2);
+  assert.equal(counts.current, 3);
 });
 
 test("a dry run sends and writes nothing", async () => {
   const before = await describedOf(VAR.sticky);
   const lines: string[] = [];
   const counts = await describeVersions(sql, { model: "another-model", dryRun: true, describe: null, log: (l) => lines.push(l) });
-  assert.equal(counts.wouldSend, 2, "another model: both are due again");
+  assert.equal(counts.wouldSend, 3, "another model: all three are due again");
   assert.ok(counts.wouldSendChars > STYLES.length);
-  assert.equal(lines.filter((l) => l.startsWith("would send")).length, 2);
+  assert.equal(lines.filter((l) => l.startsWith("would send")).length, 3);
   assert.deepEqual(await describedOf(VAR.sticky), before);
 });
 
@@ -218,7 +218,7 @@ test("without a key nothing is sent: a description whose version changed since i
   const counts = await describeVersions(sql, { model: "test-model", log: quiet, describe: null });
   assert.equal(counts.cleared, 1);
   assert.equal(counts.waiting, 1, "left for a run with a key");
-  assert.equal(counts.current, 1);
+  assert.equal(counts.current, 2);
   assert.equal(await describedOf(VAR.sticky), null, "out of date: cleared");
   assert.equal((await describedOf(VAR.bar))?.summary, "No bar, in plain words.", "unchanged: kept");
   const later = await describeVersions(sql, { model: "a-newer-model", log: quiet, describe: null });
@@ -245,11 +245,11 @@ test("the real describer asks for the schema at medium effort, and reads a reply
     scripts: [], styles: [STYLES], edits: [], redirects: [], otherTheme: false,
   };
   const describe = claudeDescriber(client, "claude-opus-5-5");
-  reply = message(JSON.stringify({ summary: "The button turns green.", items: [{ part: "Add to cart button", change: "turns green", colors: ["#1a5e3a"] }], pricing: false }), "end_turn");
+  reply = message(JSON.stringify({ summary: "The button turns green.", items: [{ part: "Add to cart button", change: "turns green", colors: ["#1a5e3a"], pricing: false }] }), "end_turn");
   const answer = await describe(input);
   assert.deepEqual(answer, {
-    words: { summary: "The button turns green.", items: [{ part: "Add to cart button", change: "turns green", colors: ["#1a5e3a"] }], pricing: false },
-    pricing: false, declined: false, usage: { input: 1200, output: 300 },
+    words: { summary: "The button turns green.", items: [{ part: "Add to cart button", change: "turns green", colors: ["#1a5e3a"], pricing: false }] },
+    held: 0, pricing: false, declined: false, usage: { input: 1200, output: 300 },
   });
   const body = bodies[0] as { model: string; system: string; output_config: { effort: string; format: { type: string } }; messages: { content: string }[]; thinking?: unknown };
   assert.equal(body.model, "claude-opus-5-5");
@@ -263,6 +263,30 @@ test("the real describer asks for the schema at medium effort, and reads a reply
   assert.deepEqual(await describe(input), { words: null, pricing: false, declined: true, usage: { input: 1200, output: 300 } });
   reply = message('{"summary": "The button tu', "max_tokens");
   await assert.rejects(describe(input), /no answer to read \(stop reason: max_tokens\)/, "a reply cut short is a failure, sent again next run");
+});
+
+test("a change to a price or an offer is left out, and the rest of the description is kept", async () => {
+  const answer = unpriced({
+    summary: "The buy box offers three flavours.",
+    items: [
+      { part: "Flavour picker in the buy box", change: "shows three flavours", colors: [], pricing: false },
+      { part: "Subscription price", change: "drops to $25", colors: [], pricing: true },
+    ],
+  });
+  assert.deepEqual(answer, { words: { summary: "The buy box offers three flavours.", items: [{ part: "Flavour picker in the buy box", change: "shows three flavours", colors: [], pricing: false }] }, held: 1, pricing: false });
+  assert.deepEqual(unpriced({ summary: "The price drops.", items: [{ part: "Price", change: "drops to $25", colors: [], pricing: true }] }),
+    { words: { summary: "", items: [] }, held: 1, pricing: true }, "nothing else to say: held back whole, summary and all");
+  assert.deepEqual(unpriced({ summary: "", items: [] }), { words: { summary: "", items: [] }, held: 0, pricing: false });
+
+  await describeVersions(sql, {
+    model: "test-model", now: () => AT, log: quiet, again: true,
+    describe: standIn({ "Green sticky button": { ...answer, words: answer.words } }),
+  });
+  const stored = await describedOf(VAR.sticky);
+  assert.equal(stored?.held, 1, "how many were left out is kept");
+  assert.equal(stored?.pricing, false);
+  assert.deepEqual(await shownOf(EXP.sticky, "Green sticky button"), { summary: "The buy box offers three flavours.", items: [{ part: "Flavour picker in the buy box", change: "shows three flavours", colors: [] }] }, "the view shows what is left");
+  assert.match(SYSTEM, /only shows a price or an offer the store already has/, "showing an existing price differently is not a price change");
 });
 
 test("the options", () => {
